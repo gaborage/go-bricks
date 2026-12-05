@@ -191,7 +191,7 @@ type RedisContainerConfig struct {
 func DefaultRedisConfig() *RedisContainerConfig {
 	return &RedisContainerConfig{
 		// renovate: datasource=docker depName=redis
-		ImageTag:       "8.12.0-alpine",
+		ImageTag:       "8.12.1-alpine",
 		StartupTimeout: 60 * time.Second,
 	}
 }
