@@ -29,7 +29,7 @@ jobs:
           cache: false
 
       - name: Run full-repo mutation baseline
-        # 26.04's /tmp is a quota-capped tmpfs; gremlins' working copies and go
+        # 26.04's /tmp is a quota-capped tmpfs; the engine's overlay dirs and go
         # build dirs follow TMPDIR to the work disk instead. Step-level because
         # the runner context is unavailable in a job-level env.
         env:

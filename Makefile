@@ -22,21 +22,17 @@ GOSEC_BIN := $(GOSEC_DIR)/gosec
 # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
 GOLANGCI_LINT_VERSION := v2.15.0
 # renovate: datasource=go depName=github.com/go-gremlins/gremlins
-GREMLINS_VERSION := v0.5.1
+GREMLINS_VERSION := v0.8.0
 # renovate: datasource=npm depName=markdownlint-cli2
 MARKDOWNLINT_VERSION := 0.24.2
 GREMLINS_CMD := go run github.com/go-gremlins/gremlins/cmd/gremlins@$(GREMLINS_VERSION)
-# Hosted runners are 4-vCPU/16GB; 2 workers bounds peak memory (each worker keeps its
-# own copy of the module tree).
+# Hosted runners are 4-vCPU/16GB; 2 workers bounds peak memory (each worker is a
+# concurrent `go test`).
 MUTATE_BASELINE_WORKERS ?= 2
 # Delete the GOCACHE files each package's gremlins run adds, once it exits. On
 # by default only on GitHub Actions: a shared GOCACHE also receives concurrent
 # builds' files, which the prune would delete. Only 1, true, yes or on enable it.
 MUTATE_BASELINE_PRUNE ?= $(GITHUB_ACTIONS)
-# Used only when the per-package coefficient cannot be computed. Generous on
-# purpose: too small silently reports every mutant as TIMED OUT, which the
-# advisory baseline would publish as a clean score (wiki/testing.md#timeout-ceiling).
-MUTATE_FALLBACK_COEFFICIENT ?= 600
 # `make mutate` runs on a developer's machine and holds the CPU busy for the whole
 # run, which is what heat-soaks a laptop. MUTATE_WORKERS alone never bounded that:
 # each worker shells out a `go test`, which compiles at `-p=GOMAXPROCS` and runs its
@@ -293,36 +289,34 @@ mutate: ## Diff-scoped mutation gate: mutants on changed lines vs origin/main mu
 # Per-package processes bound memory, let partial results survive an eviction,
 # and the merge prefixes file_name with the package dir (gremlins emits paths
 # relative to the package it was pointed at, which are ambiguous repo-wide).
-# scripts/ excluded: gremlins misverdicts that nested package main
-# (wiki/testing.md#mutation-gate). gremlins walks the whole tree under its
-# target, so each run excludes the listed packages nested under it (their own
-# runs mutate them); unlisted subdirectories such as testdata stay with their
-# nearest listed ancestor.
+# scripts/ excluded: gremlins v0.5.x misverdicted that nested package main, not
+# re-checked since (wiki/testing.md#mutation-gate). gremlins walks the whole tree under its target,
+# so each run excludes the listed packages nested under it (their own runs mutate
+# them); unlisted subdirectories stay with their nearest listed ancestor.
 #
-# The per-package timeout coefficient is not optional: gremlins derives each
-# mutant's ceiling from a CACHE-SERVED replay of the package's tests, while every
-# mutant run is a cache miss that pays the real suite. Left at the default the
-# ceiling lands under what one mutant costs and every mutant reports TIMED OUT —
-# which this job would publish as a clean score. See scripts/mutatediff/timeout.go.
+# The per-mutant timeout flags come from `mutatediff -timeout-args`; see
+# wiki/testing.md#timeout-ceiling.
+#
+# When pruning, the engine and the repo's test dependency closure are built once
+# before the loop, so those objects predate every GOCACHE snapshot and survive
+# the prune; only what each engine run adds is removed.
 mutate-baseline: ## Full-repo mutation baseline, one engine process per package (advisory; consumed by the nightly workflow)
 	@rm -rf .gremlins-reports gremlins-report.json && mkdir -p .gremlins-reports
 	@go list ./... > /dev/null   # fail fast on a broken tree — inside the dirs=$$(...) pipeline a go list failure would vanish into sort's exit status
 	@dirs=$$(go list -f '{{.Dir}}' ./... | sed -e "s|^$$(pwd)/||" -e "s|^$$(pwd)$$|.|" | grep -v '^scripts/' | sort -u); \
-	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); $(GREMLINS_CMD) --version >/dev/null; fi; \
+	targs=$$(go run ./scripts/mutatediff -timeout-args) || { echo "ERROR: could not compute the engine timeout flags — stopping the baseline"; exit 1; }; \
+	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); $(GREMLINS_CMD) --version >/dev/null; go test -count=1 -run '^$$' ./... >/dev/null 2>&1 || echo "WARN: build cache warm-up failed — each package will rebuild its dependencies cold (advisory)"; fi; \
 	i=0; for dir in $$dirs; do \
 		i=$$((i+1)); \
 		echo "== mutating ./$$dir"; \
 		out=".gremlins-reports/$$i-$$(echo "$$dir" | tr / -).json"; \
-		coeff=$$(go run ./scripts/mutatediff -coefficient "./$$dir") \
-			|| { echo "ERROR: coefficient measurement for ./$$dir was canceled or could not run — stopping the baseline"; exit 1; }; \
-		case "$$coeff" in ''|*[!0-9]*) echo "WARN: no coefficient for ./$$dir, falling back to $(MUTATE_FALLBACK_COEFFICIENT)"; coeff=$(MUTATE_FALLBACK_COEFFICIENT);; esac; \
 		case "$$dir" in .) pre=;; *) pre="$$dir/";; esac; \
 		alt=; for sub in $$dirs; do \
 			case "$$sub" in "$$dir") ;; "$$pre"*) alt="$$alt$${alt:+|}$$(printf '%s\n' "$${sub#"$$pre"}" | sed 's/[][\\.^$$*+?(){}|]/\\&/g')";; esac; \
 		done; \
 		snap=; if [ -n "$$prune" ]; then snap=$$(mktemp) && find "$$gc" -type f > "$$snap" && LC_ALL=C sort -o "$$snap" "$$snap" && [ -s "$$snap" ] \
 			|| { echo "WARN: GOCACHE snapshot failed for ./$$dir, prune skipped"; rm -f "$$snap"; snap=; }; fi; \
-		$(GREMLINS_CMD) unleash --workers $(MUTATE_BASELINE_WORKERS) --timeout-coefficient "$$coeff" --output "$$out" $${alt:+--exclude-files "^($$alt)/"} "./$$dir" \
+		$(GREMLINS_CMD) unleash --workers $(MUTATE_BASELINE_WORKERS) $$targs --output "$$out" $${alt:+--exclude-files "^($$alt)/"} "./$$dir" \
 			|| echo "WARN: gremlins exited non-zero for ./$$dir (advisory)"; \
 		if [ -n "$$snap" ]; then find "$$gc" -type f | LC_ALL=C sort | LC_ALL=C comm -13 "$$snap" - | tr '\n' '\0' | xargs -0 rm -f --; rm -f "$$snap"; fi; \
 		if [ -f "$$out" ]; then \

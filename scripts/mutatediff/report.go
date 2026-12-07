@@ -79,9 +79,10 @@ func countOnChangedLines(reportJSON []byte, pkgDir string, changed map[string][]
 }
 
 // SKIPPED is deliberately absent from every branch below, so it reaches the
-// fail-closed default. gremlins emits it for mutants its own `--diff <ref>` mode
-// filtered out, and that mode is unusable here: it marks *everything* SKIPPED on
-// this repo. Passing it would empty the gate; leave it failing closed.
+// fail-closed default. The engine emits it for mutants its own `--diff <ref>`
+// mode or a `//nomutant` directive filtered out, and for mutants a canceled run
+// never reached. The gate uses neither `--diff` nor `//nomutant`, so a SKIPPED
+// mutant on a changed line is unexpected; leave it failing closed.
 //
 // judge buckets the selected mutants: LIVED and ERRORED fail the gate; NOT
 // COVERED warns (SonarCloud owns coverage) and so does TIMED OUT, which is
@@ -111,9 +112,9 @@ func judge(reportJSON []byte, pkgDir string, changed map[string][]lineRange) (fa
 
 // reportTally counts a whole report's mutants by the classes class and
 // noVerdict judge on. It is deliberately taken over the WHOLE report rather than
-// the changed lines, and independently of the ceiling arithmetic in timeout.go,
-// so a mis-scaled coefficient is caught by observation instead of trusted not to
-// happen.
+// the changed lines, and independently of the ceiling flags in timeout.go, so a
+// ceiling too tight for a package is caught by observation instead of trusted
+// not to happen.
 type reportTally struct {
 	decided   int // KILLED or LIVED
 	timedOut  int
