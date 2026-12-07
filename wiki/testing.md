@@ -600,13 +600,22 @@ and applies this policy to mutants that land on changed lines:
 | Status | Verdict | Rationale |
 | --- | --- | --- |
 | `LIVED` | **fail** (exit 1) | A mutant on a line you wrote survived your tests |
+| `ERRORED` | **fail** (exit 1) | The engine could not run the mutant's tests to a verdict; its stderr names the cause |
 | `NOT COVERED` | warn | Coverage is SonarCloud's gate; no double-gating |
 | `TIMED OUT` | warn | Indeterminate — see the timeout ceiling below |
 | `KILLED` | pass | |
 
-Additionally, a package for which the engine returns **timeouts and not one
-`KILLED` or `LIVED`** fails the gate outright. That state means nothing was
-tested, and it is what the ceiling arithmetic below exists to prevent.
+Additionally, a package for which the engine returns **mutants that timed out
+or errored and not one `KILLED` or `LIVED`** fails the gate outright. That state
+means nothing was tested, and it is what the ceiling arithmetic below exists to
+prevent. A package in which **no mutant compiled** (every one `NOT VIABLE`) only
+warns — a package whose sole mutants cannot compile is a legitimate result — but
+nothing in it was tested, so it is never cached and the run never ends on the
+clean-sweep line.
+
+From gremlins v0.8.0 the engine exits non-zero when no mutant reached a verdict.
+`go run` hides the engine's exit status, so the gate recognizes that case from
+the report itself and judges the report rather than aborting.
 
 Each package is dry-run first (mutants enumerated, none executed). If no mutant
 lands on a changed line the package is **skipped and the gate passes** — an
@@ -686,8 +695,9 @@ Because this is a gate, the cache is built to be wrong only in the direction of
 doing work twice:
 
 - **PASS only, and only a *fully* clean pass.** A surviving mutant is never
-  stored — and neither is a `NOT COVERED` or `TIMED OUT` one, nor a vacuous
-  package. A timeout is indeterminate and load-dependent, so freezing one into
+  stored, nor is an `ERRORED` one — and neither is a `NOT COVERED` or
+  `TIMED OUT` one, a vacuous package, or a package in which no mutant compiled.
+  A timeout is indeterminate and load-dependent, so freezing one into
   the cache would let a machine under thermal load mint a permanent pass for a
   mutant that was never evaluated. Refusing every non-clean verdict also keeps
   the report honest: a hit contributes nothing to it, so the final verdict lines
@@ -768,7 +778,7 @@ Further notes for anyone touching it:
   `-timeout` participates in `go test`'s cache key, so adding it to those passes
   warms an entry gremlins never reads — leaving its own coverage run a cache miss
   whose elapsed is the real suite, and multiplying the coefficient by the suite
-  instead of the replay (a 60-minute ceiling on `observability`). `vacuous` cannot
+  instead of the replay (a 60-minute ceiling on `observability`). The vacuous check cannot
   catch that, because it only sees ceilings that are too *tight*. The flag goes on
   the `-count=1` pass only, where caching is already off.
 - **A canceled measurement must not become a number.** `CommandContext` kills the

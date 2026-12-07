@@ -26,8 +26,9 @@ import (
 // gate: a false pass costs far more than a slow run, so the cache is built to be
 // wrong only in the direction of doing work twice.
 //
-//  1. PASS only, and only a *fully* clean pass. A survivor is never stored, and
-//     neither is a NOT COVERED or TIMED OUT mutant or a vacuous package. A
+//  1. PASS only, and only a *fully* clean pass. A survivor or an ERRORED mutant
+//     is never stored, and neither is a NOT COVERED or TIMED OUT mutant, a
+//     vacuous package, or one in which no mutant compiled. A
 //     timeout is indeterminate and load-dependent (timeout.go), so caching one
 //     would let a laptop under thermal load mint a permanent pass for a mutant
 //     that was never evaluated. Refusing every non-clean verdict also means a
@@ -51,7 +52,7 @@ const (
 	// cacheSchema is folded into the key AND stored in the entry. Bump it
 	// whenever the entry format changes or a cached PASS starts meaning
 	// something different.
-	cacheSchema = 1
+	cacheSchema = 2
 	// cacheDirName sits at the repo root. The repo's .gitignore is an allowlist
 	// ("ignore everything, then un-ignore"), so this path is ignored without an
 	// entry of its own — and must stay that way. cache_test.go pins it.
@@ -187,8 +188,8 @@ func (c *resultCache) store(pkg string, changed map[string][]lineRange, out io.W
 
 // keyFor hashes every input that can change pkg's verdict. It deliberately does
 // NOT include the worker count, the CPU budget, or the timeout ceiling: those
-// move timings only, and a run with any timing-sensitive verdict (TIMED OUT, or
-// a vacuous package) is never stored in the first place.
+// move timings only, and a run with any timing-sensitive verdict (TIMED OUT,
+// ERRORED, or a vacuous package) is never stored in the first place.
 func (c *resultCache) keyFor(pkg string) (string, error) {
 	dirs, err := c.graph.closureDirs(pkgDirOf(pkg))
 	if err != nil {

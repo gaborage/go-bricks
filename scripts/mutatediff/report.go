@@ -31,9 +31,13 @@ type mutantVerdict struct {
 // Gremlins verdicts judge and its tests both key off often enough to trip
 // goconst.
 const (
+	statusKilled     = "KILLED"
 	statusLived      = "LIVED"
 	statusNotCovered = "NOT COVERED"
 	statusTimedOut   = "TIMED OUT"
+	statusErrored    = "ERRORED"
+	statusNotViable  = "NOT VIABLE"
+	statusRunnable   = "RUNNABLE"
 )
 
 // changedMutants is the single selector for "mutants that land on changed
@@ -79,10 +83,12 @@ func countOnChangedLines(reportJSON []byte, pkgDir string, changed map[string][]
 // filtered out, and that mode is unusable here: it marks *everything* SKIPPED on
 // this repo. Passing it would empty the gate; leave it failing closed.
 //
-// judge buckets the selected mutants: LIVED fails the gate; NOT COVERED warns
-// (SonarCloud owns coverage) and so does TIMED OUT, which is indeterminate rather
-// than clean — see timeout.go for why the engine reports it for reasons that have
-// nothing to do with the mutant.
+// judge buckets the selected mutants: LIVED and ERRORED fail the gate; NOT
+// COVERED warns (SonarCloud owns coverage) and so does TIMED OUT, which is
+// indeterminate rather than clean — see timeout.go for why the engine reports it
+// for reasons that have nothing to do with the mutant. ERRORED blocks because the
+// mutant was never judged, and gremlins v0.5.1 reported the same
+// signal-terminated runs as LIVED, which blocked too.
 func judge(reportJSON []byte, pkgDir string, changed map[string][]lineRange) (failures, warnings []mutantVerdict, err error) {
 	ms, err := changedMutants(reportJSON, pkgDir, changed)
 	if err != nil {
@@ -90,11 +96,11 @@ func judge(reportJSON []byte, pkgDir string, changed map[string][]lineRange) (fa
 	}
 	for _, v := range ms {
 		switch v.Status {
-		case statusLived:
+		case statusLived, statusErrored:
 			failures = append(failures, v)
 		case statusNotCovered, statusTimedOut:
 			warnings = append(warnings, v)
-		case "KILLED", "NOT VIABLE", "RUNNABLE":
+		case statusKilled, statusNotViable, statusRunnable:
 			// pass: died, didn't compile, or dry-run marker
 		default:
 			return nil, nil, fmt.Errorf("unrecognized mutant status %q at %s:%d — failing closed", v.Status, v.File, v.Line)
@@ -103,31 +109,76 @@ func judge(reportJSON []byte, pkgDir string, changed map[string][]lineRange) (fa
 	return failures, warnings, nil
 }
 
-// vacuous reports whether the engine produced no verdict at all for a package:
-// mutants timed out and not one was killed or survived. That state has no
-// innocent reading — the ceiling was below the cost of running the mutant, so
-// nothing was actually tested — and it is what let the first nightly baseline
-// publish 86% efficacy over packages in which no mutant ran. It is deliberately
-// judged over the WHOLE report rather than the changed lines, and independently
-// of the ceiling arithmetic in timeout.go, so a mis-scaled coefficient is caught
-// by observation instead of trusted not to happen.
-func vacuous(reportJSON []byte) (timedOut int, isVacuous bool, err error) {
+// reportTally counts a whole report's mutants by the classes class and
+// noVerdict judge on. It is deliberately taken over the WHOLE report rather than
+// the changed lines, and independently of the ceiling arithmetic in timeout.go,
+// so a mis-scaled coefficient is caught by observation instead of trusted not to
+// happen.
+type reportTally struct {
+	decided   int // KILLED or LIVED
+	timedOut  int
+	errored   int
+	notViable int
+}
+
+// pkgClass is a package's whole-report verdict.
+type pkgClass int
+
+const (
+	// pkgJudged: at least one mutant was killed or survived, or none ran at all.
+	pkgJudged pkgClass = iota
+	// pkgVacuous: mutants timed out or errored and not one was killed or
+	// survived. Nothing was tested, and it is what let the first nightly baseline
+	// publish 86% efficacy over packages in which no mutant ran; the gate fails.
+	pkgVacuous
+	// pkgNoViable: every mutant the engine tried failed to compile. Nothing was
+	// tested, but a package whose only mutants cannot compile is a legitimate
+	// result; the gate warns.
+	pkgNoViable
+)
+
+func (t reportTally) class() pkgClass {
+	switch {
+	case t.decided > 0:
+		return pkgJudged
+	case t.timedOut+t.errored > 0:
+		return pkgVacuous
+	case t.notViable > 0:
+		return pkgNoViable
+	default:
+		return pkgJudged
+	}
+}
+
+func tallyReport(reportJSON []byte) (reportTally, error) {
 	var rep gremlinsReport
 	if err := json.Unmarshal(reportJSON, &rep); err != nil {
-		return 0, false, err
+		return reportTally{}, err
 	}
-	decided := 0
+	var t reportTally
 	for _, f := range rep.Files {
 		for _, m := range f.Mutations {
 			switch m.Status {
+			case statusKilled, statusLived:
+				t.decided++
 			case statusTimedOut:
-				timedOut++
-			case "KILLED", statusLived:
-				decided++
+				t.timedOut++
+			case statusErrored:
+				t.errored++
+			case statusNotViable:
+				t.notViable++
 			}
 		}
 	}
-	return timedOut, timedOut > 0 && decided == 0, nil
+	return t, nil
+}
+
+// noVerdict reports whether a report holds no KILLED or LIVED mutant and at
+// least one TIMED OUT, ERRORED or NOT VIABLE one — the report shape behind
+// gremlins' non-zero "no verdict" exit. An unparsable report is false.
+func noVerdict(reportJSON []byte) bool {
+	t, err := tallyReport(reportJSON)
+	return err == nil && t.class() != pkgJudged
 }
 
 func inRanges(line int, ranges []lineRange) bool {

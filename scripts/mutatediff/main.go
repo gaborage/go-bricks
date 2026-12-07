@@ -128,7 +128,7 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if gateErr != nil {
 		return fail("%v", gateErr)
 	}
-	return reportVerdict(v.failures, v.warnings, v.unjudged, out)
+	return reportVerdict(&v, out)
 }
 
 // resolveCache keeps the disabled path visible in the transcript: a cached run
@@ -146,7 +146,30 @@ func resolveCache(ctx context.Context, useCache bool, engine, callerGoflags stri
 type verdictSet struct {
 	failures []mutantVerdict
 	warnings []mutantVerdict
-	unjudged []mutantVerdict
+	unjudged []unjudgedPkg
+	noViable int // packages in which no mutant compiled
+}
+
+// unjudgedPkg is a vacuous package, with the counts that pick its remediation.
+type unjudgedPkg struct {
+	pkg      string
+	timedOut int
+	errored  int
+}
+
+// record adds one package's results and reports whether they are clean enough
+// to cache: no failure or warning on changed lines and a judged package.
+func (v *verdictSet) record(pkg string, failures, warnings []mutantVerdict, class pkgClass, t reportTally) bool {
+	v.failures = append(v.failures, failures...)
+	v.warnings = append(v.warnings, warnings...)
+	switch class {
+	case pkgJudged:
+	case pkgVacuous:
+		v.unjudged = append(v.unjudged, unjudgedPkg{pkg: pkg, timedOut: t.timedOut, errored: t.errored})
+	case pkgNoViable:
+		v.noViable++
+	}
+	return len(failures) == 0 && len(warnings) == 0 && class == pkgJudged
 }
 
 // gateRun is the per-run state the package loop threads through.
@@ -163,9 +186,10 @@ type gateRun struct {
 // mutateAll walks the changed packages, consulting the result cache before each
 // one and populating it only from a package whose changed lines came back
 // entirely clean. "Entirely" is the load-bearing word: a survivor fails the
-// gate, and a NOT COVERED or TIMED OUT mutant or a vacuous package would have to
-// be replayed for the report to stay honest — so none of them are stored, and a
-// hit therefore contributes nothing at all to the verdict.
+// gate, and so does an ERRORED mutant; a NOT COVERED or TIMED OUT mutant, a
+// vacuous package or one in which no mutant compiled would have to be replayed
+// for the report to stay honest — so none of them are stored, and a hit
+// therefore contributes nothing at all to the verdict.
 func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, error) {
 	var v verdictSet
 	for i, pkg := range pkgs {
@@ -177,13 +201,8 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 		if mErr != nil {
 			return verdictSet{}, mErr
 		}
-		v.failures = append(v.failures, f...)
-		v.warnings = append(v.warnings, w...)
-		isVacuous := vacuousPkg(pkg, r.reportDir, r.out)
-		if isVacuous {
-			v.unjudged = append(v.unjudged, mutantVerdict{File: pkg})
-		}
-		if len(f) == 0 && len(w) == 0 && !isVacuous {
+		class, t := pkgVerdict(pkg, r.reportDir, r.out)
+		if v.record(pkg, f, w, class, t) {
 			r.cache.store(pkg, r.changed, r.out)
 		}
 		if shouldCool(ran, i, len(pkgs)) {
@@ -198,33 +217,87 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 	return v, nil
 }
 
+// erroredHint is the remediation for ERRORED mutants: the engine never judged
+// them, and its own stderr carries the reason.
+const erroredHint = "the engine's stderr above names the cause (memory, disk, a signal, a build that would not start); fix it and re-run"
+
 // reportVerdict prints every result and returns the process exit code. Vacuous
-// packages are checked before surviving mutants: if the engine judged nothing,
-// an empty failure list means nothing, and saying so is the point.
-func reportVerdict(failures, warnings, unjudged []mutantVerdict, out io.Writer) int {
-	timedOut := reportWarnings(warnings, out)
-	if len(unjudged) > 0 {
-		fmt.Fprintln(out, "FAIL the engine returned no verdict for these packages — every mutant timed out, so nothing was tested:")
-		for _, p := range unjudged {
-			fmt.Fprintf(out, "  %s\n", p.File)
-		}
-		fmt.Fprintf(out, "raise %s (currently %s), or re-run with MUTATE_CPU=0 to lift the CPU budget\n", ceilingFloorEnv, ceilingFloor())
+// packages are reported before failures: if the engine judged nothing, an empty
+// failure list means nothing, and saying so is the point. Failures from other
+// packages are still listed, so one re-run surfaces everything.
+func reportVerdict(v *verdictSet, out io.Writer) int {
+	timedOut := reportWarnings(v.warnings, out)
+	if len(v.unjudged) > 0 {
+		hinted := reportUnjudged(v.unjudged, out)
+		reportFailures(v.failures, hinted, out)
 		return 1
 	}
-	if len(failures) > 0 {
-		fmt.Fprintln(out, "FAIL surviving mutants on changed lines:")
-		for _, f := range failures {
-			fmt.Fprintf(out, "  %s:%d %s\n", f.File, f.Line, f.Operator)
-		}
+	if reportFailures(v.failures, false, out) {
 		return 1
 	}
-	// Never claim a clean sweep while indeterminate mutants are outstanding.
-	if timedOut > 0 {
-		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d timed out without a verdict\n", timedOut)
+	// Never claim a clean sweep while indeterminate mutants or untested packages
+	// are outstanding.
+	if timedOut == 0 && v.noViable == 0 {
+		fmt.Fprintln(out, "mutatediff: all mutants on changed lines killed")
 		return 0
 	}
-	fmt.Fprintln(out, "mutatediff: all mutants on changed lines killed")
+	if timedOut > 0 {
+		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d timed out without a verdict\n", timedOut)
+	}
+	if v.noViable > 0 {
+		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d package(s) produced no viable mutant\n", v.noViable)
+	}
 	return 0
+}
+
+// reportUnjudged names the vacuous packages and prints the remediation that
+// matches their cause: the ceiling for timeouts, the engine's stderr for errors.
+// It reports whether it printed the stderr hint.
+func reportUnjudged(unjudged []unjudgedPkg, out io.Writer) (hinted bool) {
+	fmt.Fprintln(out, "FAIL the engine returned no verdict for these packages — every mutant ended without a verdict (timed out or errored), so nothing was tested:")
+	var timedOut, errored bool
+	for _, p := range unjudged {
+		fmt.Fprintf(out, "  %s\n", p.pkg)
+		timedOut = timedOut || p.timedOut > 0
+		errored = errored || p.errored > 0
+	}
+	if timedOut {
+		fmt.Fprintf(out, "raise %s (currently %s), or re-run with MUTATE_CPU=0 to lift the CPU budget\n", ceilingFloorEnv, ceilingFloor())
+	}
+	if errored {
+		fmt.Fprintln(out, erroredHint)
+	}
+	return errored
+}
+
+// reportFailures prints the blocking verdicts — survivors and ERRORED mutants in
+// separate blocks — and reports whether there were any. hinted skips the stderr
+// hint when reportUnjudged already printed it.
+func reportFailures(failures []mutantVerdict, hinted bool, out io.Writer) bool {
+	var lived, errored []mutantVerdict
+	for _, f := range failures {
+		if f.Status == statusErrored {
+			errored = append(errored, f)
+		} else {
+			lived = append(lived, f)
+		}
+	}
+	if len(lived) > 0 {
+		fmt.Fprintln(out, "FAIL surviving mutants on changed lines:")
+		for _, f := range lived {
+			fmt.Fprintf(out, "  %s:%d %s\n", f.File, f.Line, f.Operator)
+		}
+	}
+	if len(errored) > 0 {
+		fmt.Fprintln(out, "FAIL mutants on changed lines the engine could not run to a verdict (ERRORED):")
+		for _, f := range errored {
+			fmt.Fprintf(out, "  %s:%d %s\n", f.File, f.Line, f.Operator)
+		}
+		if !hinted {
+			fmt.Fprintln(out, erroredHint)
+		}
+	}
+	return len(failures) > 0
 }
 
 // reportWarnings prints every non-blocking verdict and returns how many were
@@ -242,20 +315,28 @@ func reportWarnings(warnings []mutantVerdict, out io.Writer) (timedOut int) {
 	return timedOut
 }
 
-// vacuousPkg re-reads pkg's report to check whether the engine returned any
-// verdict at all. A read or parse failure here is not fatal: mutatePackage has
-// already judged the same file, so this only ever adds a signal.
-func vacuousPkg(pkg, reportDir string, out io.Writer) bool {
+// pkgVerdict re-reads pkg's report and classifies the package over the whole
+// report, logging a vacuous or no-viable-mutant package. A read or parse failure
+// here is not fatal: mutatePackage has already judged the same file (or skipped
+// the package), so this only ever adds a signal.
+func pkgVerdict(pkg, reportDir string, out io.Writer) (pkgClass, reportTally) {
 	reportJSON, err := os.ReadFile(reportPathFor(pkg, reportDir)) // #nosec G304 -- per-run os.MkdirTemp dir + package-derived name
 	if err != nil {
-		return false
+		return pkgJudged, reportTally{}
 	}
-	timedOut, isVacuous, err := vacuous(reportJSON)
-	if err != nil || !isVacuous {
-		return false
+	t, err := tallyReport(reportJSON)
+	if err != nil {
+		return pkgJudged, reportTally{}
 	}
-	fmt.Fprintf(out, "mutatediff: %s produced %d timeouts and zero verdicts\n", pkg, timedOut)
-	return true
+	class := t.class()
+	switch class {
+	case pkgJudged:
+	case pkgVacuous:
+		fmt.Fprintf(out, "mutatediff: %s produced %d timed-out and %d errored mutants and zero verdicts\n", pkg, t.timedOut, t.errored)
+	case pkgNoViable:
+		fmt.Fprintf(out, "WARN %s: no mutant compiled (%d NOT VIABLE) — nothing in this package was tested; check the engine output if that is unexpected\n", pkg, t.notViable)
+	}
+	return class, t
 }
 
 func reportPathFor(pkg, reportDir string) string {
@@ -270,15 +351,28 @@ var errMissingReport = errors.New("engine exited zero without writing a report")
 
 // runEngine invokes gremlins for pkg and returns the report it wrote. extra
 // carries mode-specific flags (--dry-run, the coefficient, the worker count).
+// A non-zero exit whose report holds no KILLED or LIVED mutant but at least one
+// TIMED OUT, ERRORED or NOT VIABLE one is gremlins' "no verdict" exit (19 from
+// v0.8.0); the report is returned for judging. This keys on the report, not the
+// exit status, because `go run` flattens every child exit to 1. It cannot fire on
+// a dry run, which produces no TIMED OUT, ERRORED or NOT VIABLE mutant. Only
+// an engine that ran and exited counts: a failure to start stays fatal whatever
+// file sits at reportPath.
 func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string, extra []string, out io.Writer) ([]byte, error) {
 	args := slices.Concat(engineArgs, []string{"unleash"}, extra, []string{"--output", reportPath, pkg})
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...) // #nosec G204 -- dev tool; engine comes from the Makefile pin, not user input
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
-	if runErr := cmd.Run(); runErr != nil {
+	runErr := cmd.Run()
+	reportJSON, readErr := os.ReadFile(reportPath) // #nosec G304 -- path built from a per-run os.MkdirTemp dir + package-derived name, not user input
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && ctx.Err() == nil && readErr == nil && noVerdict(reportJSON) {
+			fmt.Fprintf(out, "mutatediff: %s engine exited non-zero with no verdict in its report — judging the report\n", pkg)
+			return reportJSON, nil
+		}
 		return nil, fmt.Errorf("engine failed for %s: %w", pkg, runErr)
 	}
-	reportJSON, readErr := os.ReadFile(reportPath) // #nosec G304 -- path built from a per-run os.MkdirTemp dir + package-derived name, not user input
 	if readErr != nil {
 		if errors.Is(readErr, fs.ErrNotExist) {
 			return nil, fmt.Errorf("no report for %s: %w", pkg, errMissingReport)

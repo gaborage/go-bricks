@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -39,17 +41,23 @@ func TestReportWarningsDistinguishesTimeoutsFromUncovered(t *testing.T) {
 
 // TestReportVerdictFailsVacuousBeforeSurvivors pins the ordering: with nothing
 // judged, an empty failure list carries no information, so the vacuous packages
-// must be what the operator is told about.
+// come first — and a survivor in another package is still listed after them, so
+// one re-run surfaces both.
 func TestReportVerdictFailsVacuousBeforeSurvivors(t *testing.T) {
 	var buf bytes.Buffer
-	code := reportVerdict(nil,
-		[]mutantVerdict{{File: "observability/logs.go", Line: 27, Status: statusTimedOut}},
-		[]mutantVerdict{{File: "./observability"}}, &buf)
+	code := reportVerdict(&verdictSet{
+		warnings: []mutantVerdict{{File: "observability/logs.go", Line: 27, Status: statusTimedOut}},
+		failures: []mutantVerdict{{File: "config/injection.go", Line: 27, Operator: "CONDITIONALS_NEGATION", Status: statusLived}},
+		unjudged: []unjudgedPkg{{pkg: "./observability", timedOut: 1}},
+	}, &buf)
 	if code != 1 {
 		t.Errorf("reportVerdict = %d, want 1 for a vacuous package", code)
 	}
-	if !strings.Contains(buf.String(), "no verdict for these packages") {
-		t.Errorf("output must name the vacuous packages, got: %s", buf.String())
+	out := buf.String()
+	unjudgedAt := strings.Index(out, "no verdict for these packages")
+	survivorsAt := strings.Index(out, "FAIL surviving mutants on changed lines:\n  config/injection.go:27 CONDITIONALS_NEGATION\n")
+	if unjudgedAt < 0 || survivorsAt < 0 || unjudgedAt > survivorsAt {
+		t.Errorf("want the vacuous packages, then the survivor in another package; got: %s", out)
 	}
 	if strings.Contains(buf.String(), "all mutants on changed lines killed") {
 		t.Error("must not claim a clean sweep")
@@ -58,19 +66,217 @@ func TestReportVerdictFailsVacuousBeforeSurvivors(t *testing.T) {
 
 func TestReportVerdictCleanSweepOnlyWhenFullyJudged(t *testing.T) {
 	var clean, withTimeout bytes.Buffer
-	if code := reportVerdict(nil, nil, nil, &clean); code != 0 {
+	if code := reportVerdict(&verdictSet{}, &clean); code != 0 {
 		t.Errorf("reportVerdict = %d, want 0", code)
 	}
 	if !strings.Contains(clean.String(), "all mutants on changed lines killed") {
 		t.Errorf("want the clean-sweep line, got: %s", clean.String())
 	}
 	// A timeout without a vacuous package still passes, but not as a clean sweep.
-	code := reportVerdict(nil, []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}, nil, &withTimeout)
+	code := reportVerdict(&verdictSet{warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}}, &withTimeout)
 	if code != 0 {
 		t.Errorf("reportVerdict = %d, want 0 (a timeout alone must not block)", code)
 	}
 	if strings.Contains(withTimeout.String(), "all mutants on changed lines killed") {
 		t.Errorf("must not claim a clean sweep with a timeout outstanding, got: %s", withTimeout.String())
+	}
+}
+
+// TestReportVerdictNoViablePackageIsNotACleanSweep: a package in which no mutant
+// compiled passes, but nothing in it was tested, so the closing line says so —
+// alongside the timeout line when both are outstanding.
+func TestReportVerdictNoViablePackageIsNotACleanSweep(t *testing.T) {
+	cases := []struct {
+		name     string
+		v        verdictSet
+		wantLine []string
+	}{
+		{
+			name:     "no_viable_only",
+			v:        verdictSet{noViable: 1},
+			wantLine: []string{"but 1 package(s) produced no viable mutant"},
+		},
+		{
+			name: "no_viable_and_timed_out",
+			v:    verdictSet{noViable: 2, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
+			wantLine: []string{
+				"but 2 package(s) produced no viable mutant",
+				"but 1 timed out without a verdict",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if code := reportVerdict(&tc.v, &buf); code != 0 {
+				t.Errorf("reportVerdict = %d, want 0", code)
+			}
+			for _, want := range tc.wantLine {
+				if !strings.Contains(buf.String(), want) {
+					t.Errorf("missing %q, got: %s", want, buf.String())
+				}
+			}
+			if strings.Contains(buf.String(), "all mutants on changed lines killed") {
+				t.Errorf("must not claim a clean sweep, got: %s", buf.String())
+			}
+		})
+	}
+}
+
+func TestReportVerdictErroredMutantsBlock(t *testing.T) {
+	const (
+		survivorsBlock = "FAIL surviving mutants on changed lines:"
+		erroredBlock   = "FAIL mutants on changed lines the engine could not run to a verdict (ERRORED):"
+	)
+	lived := mutantVerdict{File: "a.go", Line: 1, Operator: "CONDITIONALS_NEGATION", Status: statusLived}
+	errored := mutantVerdict{File: "b.go", Line: 2, Operator: "ARITHMETIC_BASE", Status: statusErrored}
+	cases := []struct {
+		name          string
+		failures      []mutantVerdict
+		wantSurvivors bool
+	}{
+		{name: "errored_only", failures: []mutantVerdict{errored}, wantSurvivors: false},
+		{name: "survivors_and_errored", failures: []mutantVerdict{lived, errored}, wantSurvivors: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if code := reportVerdict(&verdictSet{failures: tc.failures}, &buf); code != 1 {
+				t.Errorf("reportVerdict = %d, want 1", code)
+			}
+			out := buf.String()
+			// The errored mutant is listed after its own header, never under the survivors'.
+			if !strings.Contains(out, erroredBlock+"\n  b.go:2 ARITHMETIC_BASE\n"+erroredHint+"\n") {
+				t.Errorf("missing the errored block with its hint, got: %s", out)
+			}
+			if got := strings.Contains(out, survivorsBlock); got != tc.wantSurvivors {
+				t.Errorf("survivors block printed = %v, want %v; got: %s", got, tc.wantSurvivors, out)
+			}
+			if n := strings.Count(out, erroredHint); n != 1 {
+				t.Errorf("stderr hint printed %d times, want 1; got: %s", n, out)
+			}
+		})
+	}
+}
+
+func TestReportVerdictUnjudgedHintMatchesCause(t *testing.T) {
+	const ceilingHint = "raise " + ceilingFloorEnv
+	erroredFailure := []mutantVerdict{{File: "a/a.go", Line: 1, Operator: "X", Status: statusErrored}}
+	cases := []struct {
+		name        string
+		unjudged    []unjudgedPkg
+		failures    []mutantVerdict
+		wantCeiling bool
+		wantStderr  int // times the stderr hint is printed
+	}{
+		{name: "timeouts_only", unjudged: []unjudgedPkg{{pkg: "./a", timedOut: 3}}, wantCeiling: true},
+		{name: "errored_only", unjudged: []unjudgedPkg{{pkg: "./a", errored: 2}}, wantStderr: 1},
+		{name: "both_in_one_package", unjudged: []unjudgedPkg{{pkg: "./a", timedOut: 1, errored: 1}}, wantCeiling: true, wantStderr: 1},
+		{name: "both_across_packages", unjudged: []unjudgedPkg{{pkg: "./a", timedOut: 1}, {pkg: "./b", errored: 1}}, wantCeiling: true, wantStderr: 1},
+		// The unjudged package's ERRORED mutants on changed lines are failures too:
+		// the hint is still printed once.
+		{name: "errored_package_with_errored_failures", unjudged: []unjudgedPkg{{pkg: "./a", errored: 1}}, failures: erroredFailure, wantStderr: 1},
+		{name: "timeouts_package_with_errored_failures", unjudged: []unjudgedPkg{{pkg: "./a", timedOut: 1}}, failures: erroredFailure, wantCeiling: true, wantStderr: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if code := reportVerdict(&verdictSet{unjudged: tc.unjudged, failures: tc.failures}, &buf); code != 1 {
+				t.Errorf("reportVerdict = %d, want 1", code)
+			}
+			out := buf.String()
+			if got := strings.Contains(out, ceilingHint); got != tc.wantCeiling {
+				t.Errorf("ceiling hint printed = %v, want %v; got: %s", got, tc.wantCeiling, out)
+			}
+			if got := strings.Count(out, erroredHint); got != tc.wantStderr {
+				t.Errorf("stderr hint printed %d times, want %d; got: %s", got, tc.wantStderr, out)
+			}
+		})
+	}
+}
+
+func TestPkgVerdictClassifiesTheWholeReport(t *testing.T) {
+	cases := []struct {
+		name      string
+		report    string // empty: no report file
+		wantClass pkgClass
+		wantLog   string
+	}{
+		{
+			name:      "no_viable",
+			report:    reportOf(statusNotViable, statusNotViable),
+			wantClass: pkgNoViable,
+			wantLog:   "WARN ./pkg: no mutant compiled (2 NOT VIABLE) — nothing in this package was tested; check the engine output if that is unexpected\n",
+		},
+		{
+			name:      "vacuous",
+			report:    reportOf(statusTimedOut, statusErrored, statusErrored),
+			wantClass: pkgVacuous,
+			wantLog:   "mutatediff: ./pkg produced 1 timed-out and 2 errored mutants and zero verdicts\n",
+		},
+		{name: "judged", report: reportOf(statusKilled, statusNotViable), wantClass: pkgJudged},
+		{name: "no_report", report: "", wantClass: pkgJudged},
+		{name: "unparsable_report", report: `{nope`, wantClass: pkgJudged},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.report != "" {
+				if err := os.WriteFile(reportPathFor("./pkg", dir), []byte(tc.report), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var buf bytes.Buffer
+			class, _ := pkgVerdict("./pkg", dir, &buf)
+			if class != tc.wantClass {
+				t.Errorf("class = %v, want %v", class, tc.wantClass)
+			}
+			if buf.String() != tc.wantLog {
+				t.Errorf("log = %q, want %q", buf.String(), tc.wantLog)
+			}
+		})
+	}
+}
+
+// TestVerdictSetRecordCachesOnlyJudgedCleanPackages is the store decision
+// mutateAll makes per package: a no-viable or vacuous package is never cached,
+// and is carried into the verdict instead.
+func TestVerdictSetRecordCachesOnlyJudgedCleanPackages(t *testing.T) {
+	warn := []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}
+	fail := []mutantVerdict{{File: "a.go", Line: 1, Status: statusErrored}}
+	cases := []struct {
+		name         string
+		failures     []mutantVerdict
+		warnings     []mutantVerdict
+		class        pkgClass
+		wantStore    bool
+		wantNoViable int
+		wantUnjudged []unjudgedPkg
+	}{
+		{name: "judged_clean", class: pkgJudged, wantStore: true},
+		{name: "judged_with_warning", warnings: warn, class: pkgJudged},
+		{name: "judged_with_failure", failures: fail, class: pkgJudged},
+		{name: "no_viable", class: pkgNoViable, wantNoViable: 1},
+		{name: "vacuous", class: pkgVacuous, wantUnjudged: []unjudgedPkg{{pkg: "./pkg", timedOut: 1, errored: 2}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var v verdictSet
+			got := v.record("./pkg", tc.failures, tc.warnings, tc.class, reportTally{timedOut: 1, errored: 2})
+			if got != tc.wantStore {
+				t.Errorf("record = %v, want %v", got, tc.wantStore)
+			}
+			if v.noViable != tc.wantNoViable {
+				t.Errorf("noViable = %d, want %d", v.noViable, tc.wantNoViable)
+			}
+			if !reflect.DeepEqual(v.unjudged, tc.wantUnjudged) {
+				t.Errorf("unjudged = %#v, want %#v", v.unjudged, tc.wantUnjudged)
+			}
+			if len(v.failures) != len(tc.failures) || len(v.warnings) != len(tc.warnings) {
+				t.Errorf("record dropped verdicts: failures %d/%d, warnings %d/%d",
+					len(v.failures), len(tc.failures), len(v.warnings), len(tc.warnings))
+			}
+		})
 	}
 }
 
@@ -153,5 +359,69 @@ func TestMutatePackageReportsFailureAsNotRun(t *testing.T) {
 	}
 	if ran {
 		t.Error("ran = true, want false when the engine never executed mutants")
+	}
+}
+
+func TestRunEngineJudgesNoVerdictReportOnNonZeroExit(t *testing.T) {
+	rep := reportOf(statusErrored)
+	reportPath := filepath.Join(t.TempDir(), "r.json")
+	if err := os.WriteFile(reportPath, []byte(rep), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	got, err := runEngine(t.Context(), []string{"false"}, "./pkg", reportPath, nil, &buf)
+	if err != nil {
+		t.Fatalf("runEngine: %v", err)
+	}
+	if string(got) != rep {
+		t.Errorf("report = %q, want %q", got, rep)
+	}
+	if !strings.Contains(buf.String(), "no verdict in its report") {
+		t.Errorf("missing no-verdict notice, output: %q", buf.String())
+	}
+}
+
+func TestRunEngineNonZeroExitStaysFatal(t *testing.T) {
+	cases := []struct {
+		name   string
+		report string // empty: no report file
+	}{
+		{name: "report_with_killed", report: reportOf(statusTimedOut, statusKilled)},
+		{name: "report_with_lived", report: reportOf(statusLived)},
+		{name: "unparsable_report", report: `{nope`},
+		{name: "no_report", report: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reportPath := filepath.Join(t.TempDir(), "r.json")
+			if tc.report != "" {
+				if err := os.WriteFile(reportPath, []byte(tc.report), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var buf bytes.Buffer
+			_, err := runEngine(t.Context(), []string{"false"}, "./pkg", reportPath, nil, &buf)
+			if err == nil || !strings.Contains(err.Error(), "engine failed") {
+				t.Fatalf("err = %v, want an engine failure", err)
+			}
+			if errors.Is(err, errMissingReport) {
+				t.Errorf("non-zero exit tagged errMissingReport, which the dry run treats as a skip: %v", err)
+			}
+		})
+	}
+}
+
+// TestRunEngineStartFailureStaysFatal: an engine that never started did not
+// write the report sitting at reportPath, so a no-verdict file there must not
+// turn the failure into a judged run.
+func TestRunEngineStartFailureStaysFatal(t *testing.T) {
+	reportPath := filepath.Join(t.TempDir(), "r.json")
+	if err := os.WriteFile(reportPath, []byte(reportOf(statusTimedOut)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "no-such-engine")
+	var buf bytes.Buffer
+	if _, err := runEngine(t.Context(), []string{missing}, "./pkg", reportPath, nil, &buf); err == nil || !strings.Contains(err.Error(), "engine failed") {
+		t.Fatalf("err = %v, want an engine failure for an engine that did not start", err)
 	}
 }
