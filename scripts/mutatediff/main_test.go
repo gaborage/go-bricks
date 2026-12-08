@@ -482,6 +482,8 @@ func TestUnsetGremlinsEnvClearsOnlyGremlinsVariables(t *testing.T) {
 	set := map[string]string{
 		"GREMLINS_VERSION":         "v9", // the Makefile's own knobs, not engine settings
 		"GREMLINS_CMD":             "go run x",
+		"GREMLINS_DIR":             "/x",
+		"GREMLINS_BIN":             "/x/gremlins",
 		"GREMLINS_UNLEASH_WORKERS": "4",
 		"GREMLINS_UNLEASH":         "1", // a parent key would shadow every child key
 		"gremlins_mutants":         "1", // read on Windows, whose names ignore case
@@ -500,7 +502,7 @@ func TestUnsetGremlinsEnvClearsOnlyGremlinsVariables(t *testing.T) {
 			t.Errorf("%s survived", gone)
 		}
 	}
-	for _, kept := range []string{"GREMLINS_VERSION", "GREMLINS_CMD", "GREMLINSX", "MY_GREMLINS_VAR"} {
+	for _, kept := range []string{"GREMLINS_VERSION", "GREMLINS_CMD", "GREMLINS_DIR", "GREMLINS_BIN", "GREMLINSX", "MY_GREMLINS_VAR"} {
 		if _, ok := os.LookupEnv(kept); !ok {
 			t.Errorf("%s was unset", kept)
 		}

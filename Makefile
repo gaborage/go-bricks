@@ -25,7 +25,11 @@ GOLANGCI_LINT_VERSION := v2.15.0
 GREMLINS_VERSION := v0.8.0
 # renovate: datasource=npm depName=markdownlint-cli2
 MARKDOWNLINT_VERSION := 0.24.2
-GREMLINS_CMD := go run github.com/go-gremlins/gremlins/cmd/gremlins@$(GREMLINS_VERSION)
+# gremlins is INSTALLED, not `go run`, so the wrapper's cancel reaches it and its exit
+# code is its own; the path carries the version so a pin bump cannot be served a stale binary.
+GREMLINS_DIR := $(CURDIR)/.tools/gremlins-$(GREMLINS_VERSION)
+GREMLINS_BIN := $(GREMLINS_DIR)/gremlins
+GREMLINS_CMD := $(GREMLINS_BIN)
 # Hosted runners are 4-vCPU/16GB; 2 workers bounds peak memory (each worker is a
 # concurrent `go test`).
 MUTATE_BASELINE_WORKERS ?= 2
@@ -277,11 +281,14 @@ install-gosec: $(GOSEC_BIN) ## Install the pinned gosec binary (no-op when prese
 $(GOSEC_BIN):
 	GOBIN=$(GOSEC_DIR) go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 
+$(GREMLINS_BIN):
+	GOBIN=$(GREMLINS_DIR) go install github.com/go-gremlins/gremlins/cmd/gremlins@$(GREMLINS_VERSION)
+
 # Mutation builds and temp trees are sandboxed away from the machine-shared
 # GOCACHE and system temp, and cleaned by the gate itself; MUTATE_GOCACHE_CAP
 # (MiB, env-only, 0 = uncapped) bounds what the dedicated cache may hold at run
 # start, where an over-cap cache is pruned. See scripts/mutatediff/sandbox.go.
-mutate: ## Diff-scoped mutation gate: mutants on changed lines vs origin/main must die (see wiki/testing.md#mutation-gate)
+mutate: $(GREMLINS_BIN) ## Diff-scoped mutation gate: mutants on changed lines vs origin/main must die (see wiki/testing.md#mutation-gate)
 	go run ./scripts/mutatediff -engine "$(GREMLINS_CMD)" -workers "$(MUTATE_WORKERS)" -cpu "$(MUTATE_CPU)" -cooldown "$(MUTATE_COOLDOWN)" $(if $(MUTATE_NO_CACHE),-no-cache,)
 
 # One gremlins process per package: a single full-repo process with 4 workers
@@ -297,16 +304,16 @@ mutate: ## Diff-scoped mutation gate: mutants on changed lines vs origin/main mu
 # The per-mutant timeout flags come from `mutatediff -timeout-args`; see
 # wiki/testing.md#timeout-ceiling.
 #
-# When pruning, the engine and the repo's test dependency closure are built once
-# before the loop, so those objects predate every GOCACHE snapshot and survive
-# the prune; only what each engine run adds is removed.
-mutate-baseline: ## Full-repo mutation baseline, one engine process per package (advisory; consumed by the nightly workflow)
+# When pruning, the repo's test dependency closure is built once before the loop
+# (the engine is already installed), so those objects predate every GOCACHE
+# snapshot and survive the prune; only what each engine run adds is removed.
+mutate-baseline: $(GREMLINS_BIN) ## Full-repo mutation baseline, one engine process per package (advisory; consumed by the nightly workflow)
 	@rm -rf .gremlins-reports gremlins-report.json && mkdir -p .gremlins-reports
 	@go list ./... > /dev/null   # fail fast on a broken tree — inside the dirs=$$(...) pipeline a go list failure would vanish into sort's exit status
 	@for v in $$(env | sed -n 's/^\(GREMLINS_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$$v"; done; \
 	dirs=$$(go list -f '{{.Dir}}' ./... | sed -e "s|^$$(pwd)/||" -e "s|^$$(pwd)$$|.|" | grep -v '^scripts/' | sort -u); \
 	targs=$$(go run ./scripts/mutatediff -timeout-args) || { echo "ERROR: could not compute the engine timeout flags — stopping the baseline"; exit 1; }; \
-	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); $(GREMLINS_CMD) --version >/dev/null; go test -count=1 -run '^$$' ./... >/dev/null 2>&1 || echo "WARN: build cache warm-up failed — each package will rebuild its dependencies cold (advisory)"; fi; \
+	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); go test -count=1 -run '^$$' ./... >/dev/null 2>&1 || echo "WARN: build cache warm-up failed — each package will rebuild its dependencies cold (advisory)"; fi; \
 	i=0; for dir in $$dirs; do \
 		i=$$((i+1)); \
 		echo "== mutating ./$$dir"; \

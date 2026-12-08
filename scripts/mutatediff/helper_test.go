@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -15,35 +17,42 @@ const (
 	helperModeEnv   = "MUTATEDIFF_TEST_HELPER"
 	helperFileEnv   = "MUTATEDIFF_TEST_FILE"
 	helperReportEnv = "MUTATEDIFF_TEST_REPORT"
+	// helperStubbornEnv makes the wait mode ignore SIGINT.
+	helperStubbornEnv = "MUTATEDIFF_TEST_STUBBORN"
 )
 
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(helperModeEnv); mode != "" {
 		os.Exit(runHelper(mode))
 	}
+	// A -race binary sleeps 1s before a zero exit; spare every fake engine it.
+	race := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+	if err := os.Setenv("GORACE", race); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	os.Exit(m.Run())
 }
 
 // runHelper's modes act on the file helperFileEnv names, if any:
 //   - touch appends to it;
-//   - chtime gives it a new modification time and leaves its content alone.
+//   - chtime gives it a new modification time and leaves its content alone;
+//   - wait creates it, then waits for SIGINT and marks file.sigint.
 //
-// Either then writes the report helperReportEnv holds to the --output path, or
-// no report when it holds none. An unknown mode fails, so a typo cannot pass a
-// test as a skipped package.
+// touch and chtime then write the report helperReportEnv holds to the --output
+// path, or no report when it holds none. An unknown mode fails, so a typo
+// cannot pass a test as a skipped package.
 func runHelper(mode string) int {
 	file := os.Getenv(helperFileEnv)
 	var err error
-	switch {
-	case mode != "touch" && mode != "chtime":
+	switch mode {
+	case "wait":
+		return awaitInterrupt(file)
+	case "touch", "chtime":
+		err = editFile(mode, file)
+	default:
 		fmt.Fprintf(os.Stderr, "fake engine: unknown mode %q\n", mode)
 		return 2
-	case file == "":
-	case mode == "touch":
-		err = appendTo(file)
-	default:
-		stamp := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
-		err = os.Chtimes(file, stamp, stamp)
 	}
 	if err == nil {
 		err = writeReport()
@@ -53,6 +62,47 @@ func runHelper(mode string) int {
 		return 3
 	}
 	return 0
+}
+
+func editFile(mode, file string) error {
+	if file == "" {
+		return nil
+	}
+	if mode == "touch" {
+		return appendTo(file)
+	}
+	stamp := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	return os.Chtimes(file, stamp, stamp)
+}
+
+// awaitInterrupt creates file once its handler is installed, then waits up to
+// a minute for SIGINT.
+func awaitInterrupt(file string) int {
+	interrupted := make(chan os.Signal, 1)
+	if os.Getenv(helperStubbornEnv) != "" {
+		signal.Ignore(os.Interrupt)
+	} else {
+		signal.Notify(interrupted, os.Interrupt)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		return 3
+	}
+	select {
+	case <-interrupted:
+		_ = os.WriteFile(file+".sigint", nil, 0o600)
+		return 130
+	case <-time.After(time.Minute):
+		return 0
+	}
+}
+
+func awaitFile(path string) bool {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func appendTo(file string) error {
