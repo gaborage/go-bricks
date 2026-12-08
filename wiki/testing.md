@@ -878,7 +878,24 @@ so a crashed engine process only loses that package's shard; the artifact
 carries the raw per-package shards alongside the merged report, so even a
 failed merge keeps the run's data) and publishes overall efficacy
 plus a table of files with LIVED / NOT COVERED findings (first 50 rows) to the
-job summary; the JSON artifact is the complete record.
+job summary; the JSON artifact is the complete record. The engine has no
+top-level counter for undecided mutants, so the merge tallies them from the
+per-mutant statuses: the merged report adds `mutants_timed_out`,
+`mutants_errored` and `shards_without_verdict` (packages with no KILLED or
+LIVED mutant but at least one TIMED OUT, ERRORED or NOT VIABLE one). It also
+carries `mutants_not_viable`, summed from the engine's own counter, which
+explains a package without a verdict whose mutants all failed to compile, and
+`shards_skipped`, the per-package reports the merge skipped. The
+summary prints these on one line, and the recipe's last line reads
+`baseline: killed=… lived=… not_covered=… not_viable=… timed_out=… errored=…
+efficacy=…% (from N shards, N skipped, N without a verdict)`. Without them, a package
+whose every mutant timed out looks like one with no mutants. An engine that
+exits 130 or 143 was interrupted: the recipe stops instead of moving on to the
+next package, and make fails, reporting that status in its error line
+(`Error 130`); any other non-zero exit stays advisory. The stop keys on the
+engine's exit status, so a `GREMLINS_CMD` overridden with `go run …`, which
+flattens the status to 1, is not detected. An interrupted baseline does not
+merge the shards already written; they stay in `.gremlins-reports/`.
 
 Operational notes: a real `make mutate` run may leave `go.work.sum` modified
 (gremlins' own module graph); if the file was clean before the run, restore it

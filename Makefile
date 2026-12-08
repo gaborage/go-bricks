@@ -306,14 +306,21 @@ mutate: $(GREMLINS_BIN) ## Diff-scoped mutation gate: mutants on changed lines v
 #
 # When pruning, the repo's test dependency closure is built once before the loop
 # (the engine is already installed), so those objects predate every GOCACHE
-# snapshot and survive the prune; only what each engine run adds is removed.
+# snapshot and survive the prune; only what each engine run adds is removed. A
+# failed warm-up stays advisory and prints the first lines of its output that
+# are not per-package results.
+#
+# An engine exit of 130 or 143 means it was interrupted: the recipe stops rather
+# than moving on, and make fails, reporting that status in its error line. Any
+# other non-zero exit is advisory.
 mutate-baseline: $(GREMLINS_BIN) ## Full-repo mutation baseline, one engine process per package (advisory; consumed by the nightly workflow)
 	@rm -rf .gremlins-reports gremlins-report.json && mkdir -p .gremlins-reports
 	@go list ./... > /dev/null   # fail fast on a broken tree — inside the dirs=$$(...) pipeline a go list failure would vanish into sort's exit status
 	@for v in $$(env | sed -n 's/^\(GREMLINS_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$$v"; done; \
 	dirs=$$(go list -f '{{.Dir}}' ./... | sed -e "s|^$$(pwd)/||" -e "s|^$$(pwd)$$|.|" | grep -v '^scripts/' | sort -u); \
 	targs=$$(go run ./scripts/mutatediff -timeout-args) || { echo "ERROR: could not compute the engine timeout flags — stopping the baseline"; exit 1; }; \
-	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); go test -count=1 -run '^$$' ./... >/dev/null 2>&1 || echo "WARN: build cache warm-up failed — each package will rebuild its dependencies cold (advisory)"; fi; \
+	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); wout=$$(go test -count=1 -run '^$$' ./... 2>&1) \
+		|| { echo "WARN: build cache warm-up failed — each package will rebuild its dependencies cold (advisory)"; printf '%s\n' "$$wout" | grep -Ev '^((ok|\?|FAIL)[[:space:]]|FAIL$$)' | head -n 20; }; fi; \
 	i=0; for dir in $$dirs; do \
 		i=$$((i+1)); \
 		echo "== mutating ./$$dir"; \
@@ -324,8 +331,12 @@ mutate-baseline: $(GREMLINS_BIN) ## Full-repo mutation baseline, one engine proc
 		done; \
 		snap=; if [ -n "$$prune" ]; then snap=$$(mktemp) && find "$$gc" -type f > "$$snap" && LC_ALL=C sort -o "$$snap" "$$snap" && [ -s "$$snap" ] \
 			|| { echo "WARN: GOCACHE snapshot failed for ./$$dir, prune skipped"; rm -f "$$snap"; snap=; }; fi; \
-		$(GREMLINS_CMD) --config "$(CURDIR)/.gremlins.yaml" unleash --workers $(MUTATE_BASELINE_WORKERS) $$targs --output "$$out" $${alt:+--exclude-files "^($$alt)/"} "./$$dir" \
-			|| echo "WARN: gremlins exited non-zero for ./$$dir (advisory)"; \
+		rc=0; $(GREMLINS_CMD) --config "$(CURDIR)/.gremlins.yaml" unleash --workers $(MUTATE_BASELINE_WORKERS) $$targs --output "$$out" $${alt:+--exclude-files "^($$alt)/"} "./$$dir" || rc=$$?; \
+		case "$$rc" in \
+			0) ;; \
+			130|143) echo "ERROR: gremlins was interrupted for ./$$dir — stopping the baseline"; [ -z "$$snap" ] || rm -f "$$snap"; exit "$$rc";; \
+			*) echo "WARN: gremlins exited non-zero for ./$$dir (advisory)";; \
+		esac; \
 		if [ -n "$$snap" ]; then find "$$gc" -type f | LC_ALL=C sort | LC_ALL=C comm -13 "$$snap" - | tr '\n' '\0' | xargs -0 rm -f --; rm -f "$$snap"; fi; \
 		if [ -f "$$out" ]; then \
 			jq --arg d "$$dir" '.files = ((.files // []) | map(.file_name = ($$d + "/" + .file_name)))' "$$out" > "$$out.tmp" && mv "$$out.tmp" "$$out" \
