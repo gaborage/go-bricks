@@ -47,6 +47,22 @@ func isolateGit(t *testing.T) {
 	}
 }
 
+// isolateSandbox gives the test its own setupSandbox roots and restores every
+// variable setupSandbox pins, so a run that reaches it (under a mutant) leaks
+// neither GOCACHE nor the temp variables. TestMain already keeps every test off
+// the real roots.
+func isolateSandbox(t *testing.T) {
+	t.Helper()
+	cacheDir, tempDir := t.TempDir(), t.TempDir()
+	prevCache, prevTemp := userCacheDir, systemTempDir
+	userCacheDir = func() (string, error) { return cacheDir, nil }
+	systemTempDir = func() string { return tempDir }
+	t.Cleanup(func() { userCacheDir, systemTempDir = prevCache, prevTemp })
+	for _, name := range append([]string{"GOCACHE"}, tempEnvVars...) {
+		t.Setenv(name, os.Getenv(name))
+	}
+}
+
 // commitAll commits the whole tree and returns the new HEAD.
 func commitAll(t *testing.T, root string) string {
 	t.Helper()
@@ -113,6 +129,23 @@ func TestTreeAtHeadCountsOnlyGateInputs(t *testing.T) {
 	}
 }
 
+func TestGateInputsInReadsRenameRecordsInPairs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{name: "short_rename_target", raw: "R  a\x00lib/lib.go\x00", want: []string{"lib/lib.go"}},
+		{name: "rename_with_both_names", raw: "R  lib/new.go\x00lib/old.go\x00", want: []string{"lib/new.go", "lib/old.go"}},
+		{name: "rename_missing_its_source", raw: "R  lib/new.go", want: []string{"lib/new.go"}},
+		{name: "short_records_skipped", raw: "\x00?? \x00 M a.go\x00", want: []string{"a.go"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, gateInputsIn([]byte(tc.raw)))
+		})
+	}
+}
+
 // TestTreeAtHeadReadsHeadAfterTheStatus: a switch to another clean commit
 // while the status runs must not pass as a clean tree at the old HEAD. A git
 // shim on PATH moves HEAD as git status starts.
@@ -157,6 +190,7 @@ func TestListPathsQuotesOnlyUnprintableNames(t *testing.T) {
 		{name: "newline", paths: []string{"lib/a\nb.go"}, want: `"lib/a\nb.go"`},
 		{name: "invalid_utf8", paths: []string{"lib/\xffx.go"}, want: `"lib/\xffx.go"`},
 		{name: "bidi_override", paths: []string{"lib/\u202ex.go"}, want: `"lib/\u202ex.go"`},
+		{name: "exactly_three", paths: []string{"a.go", "b.go", "c.go"}, want: "a.go, b.go, c.go"},
 		{name: "quoted_among_more", paths: []string{"a.go", "b\tc.go", "d.go", "e.go"}, want: `a.go, "b\tc.go", d.go, +1 more`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -250,6 +284,7 @@ const refusal = "mutatediff: the working tree differs from HEAD (lib/extra.go): 
 // TestRunRefusesATreeThatIsNotAtHead: the engine never starts on a dirty tree,
 // and the refusal comes before any setup.
 func TestRunRefusesATreeThatIsNotAtHead(t *testing.T) {
+	isolateSandbox(t)
 	t.Setenv(ceilingFloorEnv, "")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", "")
@@ -273,6 +308,7 @@ func TestRunRefusesATreeThatIsNotAtHead(t *testing.T) {
 // TestRunRefusesADirtyTreeWithNothingCommitted: edits that are all still
 // uncommitted would otherwise pass as "no mutatable changes".
 func TestRunRefusesADirtyTreeWithNothingCommitted(t *testing.T) {
+	isolateSandbox(t)
 	t.Setenv(ceilingFloorEnv, "")
 	root, head := committedModule(t)
 	writeFile(t, root, "lib/extra.go", "package lib\n")
@@ -287,6 +323,7 @@ func TestRunRefusesADirtyTreeWithNothingCommitted(t *testing.T) {
 // TestRunRefusesABaseThatLooksLikeAnOption: git merge-base would read it as a
 // flag (--independent prints HEAD), leaving an empty scope that exits 0.
 func TestRunRefusesABaseThatLooksLikeAnOption(t *testing.T) {
+	isolateSandbox(t)
 	t.Setenv(ceilingFloorEnv, "")
 	root, _ := committedModule(t)
 	writeFile(t, root, appSource, moduleFiles()[appSource]+"\n// Twice is n doubled.\nfunc Twice(n int) int { return n * 2 }\n")

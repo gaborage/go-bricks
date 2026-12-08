@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +35,26 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	os.Exit(m.Run())
+	os.Exit(runIsolated(m))
+}
+
+// runIsolated runs the tests with setupSandbox's roots under one temp base, so
+// no test, mutated or not, reaches the real dedicated build cache or temp dir.
+func runIsolated(m *testing.M) int {
+	base, err := os.MkdirTemp("", "mutatediff-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	defer func() { _ = os.RemoveAll(base) }()
+	cacheDir, tempDir := filepath.Join(base, "cache"), filepath.Join(base, "tmp")
+	if err := os.Mkdir(tempDir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	userCacheDir = func() (string, error) { return cacheDir, nil }
+	systemTempDir = func() string { return tempDir }
+	return m.Run()
 }
 
 // runHelper's modes act on the file helperFileEnv names, if any:

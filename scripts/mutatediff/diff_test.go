@@ -66,6 +66,8 @@ func TestMutationScopeFiltersNonTargets(t *testing.T) {
 		"config/injection_test.go":       {{Start: 1, End: 2}},
 		"tools/migration/main.go":        {{Start: 1, End: 2}},
 		"database/testdata/fixture.go":   {{Start: 1, End: 2}},
+		"testdata/x.go":                  {{Start: 1, End: 2}},
+		"internal/foo/mytestdata/gen.go": {{Start: 1, End: 2}},
 		"wiki/testing.md":                {{Start: 1, End: 2}},
 		"scripts/mutatediff/diff.go":     {{Start: 1, End: 2}},
 		"testing/containers/rabbitmq.go": {{Start: 1, End: 2}},
@@ -73,8 +75,10 @@ func TestMutationScopeFiltersNonTargets(t *testing.T) {
 	}
 	got := mutationScope(in)
 	want := map[string][]lineRange{
-		"config/injection.go":       {{Start: 1, End: 2}},
-		"testing/mocks/registry.go": {{Start: 1, End: 2}},
+		"config/injection.go":            {{Start: 1, End: 2}},
+		"internal/foo/mytestdata/gen.go": {{Start: 1, End: 2}},
+		"scripts/mutatediff/diff.go":     {{Start: 1, End: 2}},
+		"testing/mocks/registry.go":      {{Start: 1, End: 2}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("mutationScope = %#v, want %#v", got, want)
@@ -225,6 +229,10 @@ func TestParseUnifiedDiffFailsClosedOnAnUnreadableHeader(t *testing.T) {
 			wantErr: `diff header "+++ \"b/x\\ty.go\"": the file name has characters the gate cannot read (a tab, quote, backslash or newline); rename the file`,
 		},
 		{name: "body_shorter_than_its_header", diff: "--- a/x.go\n+++ b/x.go\n@@ -1,2 +1 @@\n-a\n+b\n", wantErr: "the diff ends inside a hunk"},
+		{name: "removed_line_with_no_old_side", diff: "--- a/x.go\n+++ b/x.go\n@@ -0,0 +1 @@\n-x\n+y\n", wantErr: `hunk body line "-x" does not match its header's counts`},
+		{name: "added_line_with_no_new_side", diff: "--- a/x.go\n+++ b/x.go\n@@ -1 +0,0 @@\n+y\n-x\n", wantErr: `hunk body line "+y" does not match its header's counts`},
+		{name: "context_line_with_no_old_side", diff: "--- a/x.go\n+++ b/x.go\n@@ -0,0 +1 @@\n x\n", wantErr: `hunk body line " x" does not match its header's counts`},
+		{name: "context_line_with_no_new_side", diff: "--- a/x.go\n+++ b/x.go\n@@ -1 +0,0 @@\n x\n", wantErr: `hunk body line " x" does not match its header's counts`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

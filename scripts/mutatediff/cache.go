@@ -284,13 +284,16 @@ type listedError struct {
 	Err string `json:"Err"`
 }
 
-// loadError is the package's own load error, else its closure's first, else "".
+// loadError is the package's own load error, else its closure's first non-nil
+// one, else "".
 func (p *listedPackage) loadError() string {
 	if p.Error != nil {
 		return p.Error.Err
 	}
-	if len(p.DepsErrors) > 0 && p.DepsErrors[0] != nil {
-		return p.DepsErrors[0].Err
+	for _, e := range p.DepsErrors {
+		if e != nil {
+			return e.Err
+		}
 	}
 	return ""
 }
