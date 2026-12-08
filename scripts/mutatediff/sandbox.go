@@ -19,24 +19,24 @@ import (
 // destroys every other session's warm build state. The sandbox scopes both
 // to paths this run owns: a dedicated persistent build cache, pruned at run
 // start when it outgrows its cap, and a per-run temp root that swallows the engine's
-// working copies (gremlins-*), the report dir, and coverage scratch files.
+// temp dir (gremlins-*: its coverage profile and per-worker overlay dirs), the
+// report dir, and go build scratch.
 //
-// The dedicated cache lives under os.UserCacheDir, never inside the repo:
-// gremlins copies the whole module root per worker with an unfiltered
-// filepath.Walk (workdir.go), so an in-repo cache would be hauled into every
-// working copy.
+// The dedicated cache lives under os.UserCacheDir, never inside the repo
+// (wiki/testing.md#disk-sandbox).
 const (
 	// gocacheCapEnv bounds, in MiB, what the dedicated build cache may hold
 	// at run start. An explicit 0 disables the cap; unset or unparsable
-	// falls back to the default (MUTATE_CEILING_FLOOR precedent).
+	// falls back to the default.
 	gocacheCapEnv = "MUTATE_GOCACHE_CAP"
 	// defaultGocacheCapMiB bounds what a run may start on top of while
 	// holding one heavy run's build state (measured: one database-package run
 	// writes ~3.0 GiB, a repeat run grows it to ~5.7 GiB — repeat mutant
-	// builds miss the cache because gremlins' per-run workdir paths enter the
-	// action IDs), so at rest the machine holds the cap plus one run's growth.
-	// At this cap the wipe fires roughly every second heavy run; the ~42s
-	// cold-vs-warm penalty it re-imposes lands inside the measured baseline.
+	// builds missed the cache because gremlins' per-run workdir paths entered
+	// the action IDs), so at rest the machine holds the cap plus one run's
+	// growth. At this cap the wipe fired roughly every second heavy run, and
+	// the ~42s cold-vs-warm penalty it re-imposes lands inside the engine's own
+	// coverage pass, before any mutant runs (measured on v0.5.x).
 	defaultGocacheCapMiB = 4096
 	// runTmpPrefix names the per-run temp root. The stale sweep keys on it:
 	// a run killed with SIGKILL never reaches its defers, so the next run
@@ -73,9 +73,8 @@ func setupSandbox(ctx context.Context, out io.Writer) (*sandbox, error) {
 
 // setupSandboxAt creates both roots and pins them on this process's
 // environment so every descendant inherits them — the same seam budget.apply
-// uses, and for the same reason: measureSuite's warming passes and the
-// engine's coverage read must land in one cache, or the measured baseline is
-// a lie.
+// uses: the engine's coverage pass warms the cache the mutant builds then read,
+// and nothing lands in the machine-shared GOCACHE or system temp.
 func setupSandboxAt(ctx context.Context, cacheBase, sysTmp string, now time.Time, out io.Writer) (*sandbox, error) {
 	// A canceled run must not begin a lifecycle it would immediately abandon.
 	if err := ctx.Err(); err != nil {
@@ -109,12 +108,13 @@ func setupSandboxAt(ctx context.Context, cacheBase, sysTmp string, now time.Time
 
 // pruneGocache enforces the cap before any build runs and reports the cache
 // state on the start banner. Pruning here, not at cleanup, puts the
-// cold-rebuild cost inside measureSuite's baseline passes, which rewarm
-// dependencies and stdlib before the per-mutant ceiling is measured from them;
-// a wipe at cleanup instead left the next run's first mutants paying it
-// against a ceiling measured warm, and they timed out. A failed wipe aborts
-// the run: see wiki/testing.md#mutation-gate for the one-run-per-machine
-// assumption the wipe rests on.
+// cold-rebuild cost inside the engine's coverage pass, which rewarms
+// dependencies and stdlib before any mutant builds; a wipe at cleanup instead
+// left the next run's first mutants paying the cold rebuild inside their own
+// ceilings, and they timed out. A cold rebuild here only lengthens the coverage
+// pass, the suite time every ceiling above the floor is a multiple of. A failed
+// wipe aborts the run: see wiki/testing.md#mutation-gate for the
+// one-run-per-machine assumption the wipe rests on.
 func pruneGocache(gocache string, capBytes int64, out io.Writer) error {
 	size := dirSize(gocache)
 	capLabel := "cap disabled"

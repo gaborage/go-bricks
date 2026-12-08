@@ -622,7 +622,8 @@ lands on a changed line the package is **skipped and the gate passes** — an
 intended pass-without-running, not a vacuous one. gremlins mutates the whole
 subtree it is pointed at while the gate judges only changed lines, so a one-line
 edit in `./database` would otherwise run 616 mutants to rule on a handful; a
-comment-only edit there costs 3.7s instead. The skip is sound because `judge` and
+comment-only edit there costs one coverage pass (the package's real suite)
+instead of mutants × (build + suite). The skip is sound because `judge` and
 the pre-check share one selector (`changedMutants`), so the set skipped is exactly
 the set that would have been discarded.
 
@@ -631,22 +632,17 @@ Knobs (all `?=`, so the environment overrides):
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `MUTATE_CPU` | 6 | Core budget for `make mutate`: it bounds test execution exactly, while build phases can overshoot it because compile processes nest one level. A per-worker share and an effective worker count are derived from it together, so `workers x share` never exceeds it — a budget below `MUTATE_WORKERS` shrinks the worker count rather than handing each worker a core. The share is pinned as `GOMAXPROCS`/`GOFLAGS -p` on every child. Negative values are rejected; `0` opts out. |
-| `MUTATE_WORKERS` | 2 | Concurrent gremlins workers for `make mutate`. **Not** a core count — each worker is a full `go test`, whose own parallelism `MUTATE_CPU` is what bounds. |
+| `MUTATE_WORKERS` | 2 | Concurrent gremlins workers for `make mutate`. **Not** a core count — each worker is a full `go test`, whose own parallelism `MUTATE_CPU` is what bounds. From v0.8.0 the engine drops to one worker for a package whose unmutated test runs write into the module tree (it logs `the tests wrote into the module (…): running one mutant at a time`), so such a package runs slower than the banner's worker count suggests. |
 | `MUTATE_COOLDOWN` | 30s | Pause after each mutated package so the machine sheds heat. Any `time.ParseDuration` string; `0` disables. Skipped after a skipped package and after the last one. |
 | `MUTATE_BASELINE_WORKERS` | 2 | Same as `MUTATE_WORKERS`, for the nightly baseline; also bounds peak memory. Unbudgeted — CI runs at full speed. |
-| `MUTATE_BASELINE_PRUNE` | `$(GITHUB_ACTIONS)` | After each package's gremlins run in the nightly baseline, deletes the `GOCACHE` files that run added; the snapshot is taken after the coefficient pass, so warm-up and coefficient entries stay. On in GitHub Actions, off elsewhere: a shared `GOCACHE` also receives concurrent builds' files, which the prune would delete. Only `1`, `true`, `yes` or `on` enable it; any other value, including `false` and `0`, disables it. A failed or empty snapshot skips that package's prune with a WARN. |
-| `MUTATE_CEILING_FLOOR` | 30s | Minimum per-mutant ceiling (any `time.ParseDuration` string). |
-| `MUTATE_FALLBACK_COEFFICIENT` | 600 | Used only when a package's coefficient cannot be computed. |
+| `MUTATE_BASELINE_PRUNE` | `$(GITHUB_ACTIONS)` | After each package's gremlins run in the nightly baseline, deletes the `GOCACHE` files that run added. A one-time warm-up before the loop builds the engine and the repo's test dependency closure (`go test -count=1 -run '^$' ./...`), so those objects predate every snapshot and survive the prune; only what each engine run adds is removed. A failed warm-up only WARNs, and each package then rebuilds its dependencies cold. On in GitHub Actions, off elsewhere: a shared `GOCACHE` also receives concurrent builds' files, which the prune would delete. Only `1`, `true`, `yes` or `on` enable it; any other value, including `false` and `0`, disables it. A failed or empty snapshot skips that package's prune with a WARN. |
+| `MUTATE_CEILING_FLOOR` | 30s | Raises the per-mutant ceiling floor, passed to the engine as `--timeout-min` by both make targets (a `time.ParseDuration` string with a unit). It cannot lower it: a value below 30s, or one without a unit, stops the run. |
 | `MUTATE_NO_CACHE` | *(empty)* | Any non-empty value bypasses the result cache below and re-mutates every package in the diff. |
 | `MUTATE_GOCACHE_CAP` | 4096 | Cap, in MiB, on the gate's dedicated build cache (below). Env-only — read by `mutatediff`, not declared in the Makefile. `0` removes the cap; unset or unparsable falls back to the default. |
 
-The budget is applied once, on `mutatediff`'s own environment, so gremlins, its
-coverage pass, `measureSuite`'s timing passes, and every mutant's `go test` all
-inherit the same share. That uniformity is load-bearing rather than tidy: the
-per-mutant ceiling divides the real suite by a cache-served replay, so measuring
-the two under different budgets would corrupt every ceiling. The `-coefficient`
-path is deliberately excluded, because it serves `make mutate-baseline`, whose
-mutants run unbudgeted.
+The budget is applied once, on `mutatediff`'s own environment, so every
+descendant — gremlins, its coverage pass, and every mutant's `go test` —
+inherits the same share.
 
 ### Disk sandbox
 
@@ -656,13 +652,13 @@ machine-shared `GOCACHE` — thousands of objects no other build will ever read 
 and the only shared-cache remedy, `go clean -cache`, destroys every other
 session's warm state. Instead the gate pins `GOCACHE` to a dedicated persistent
 cache under the user cache dir (`~/Library/Caches/mutatediff/gocache` on macOS)
-and the temp variables (`TMPDIR`/`TMP`/`TEMP`) to a per-run root, so gremlins'
-working copies, the report dir, and coverage scratch files all land inside one
-tree. The cap is enforced at run **start**: setup measures the dedicated cache
-and, when it exceeds `MUTATE_GOCACHE_CAP`, wipes it there — so the baseline
-suite passes rewarm dependencies and stdlib before the per-mutant ceiling is
-measured, instead of the next run's first mutants paying the cold rebuild and
-timing out. The start banner reports the size, the cap, and `pruned` or
+and the temp variables (`TMPDIR`/`TMP`/`TEMP`) to a per-run root, so the
+engine's temp dir (its coverage profile and per-worker overlay dirs), the report
+dir, and go build scratch all land inside one tree. The cap is enforced at run
+**start**: setup measures the dedicated cache and, when it exceeds
+`MUTATE_GOCACHE_CAP`, wipes it there — so the engine's coverage pass rewarms
+dependencies and stdlib before any mutant builds, instead of the next run's
+first mutants paying the cold rebuild and timing out. The start banner reports the size, the cap, and `pruned` or
 `kept`, and a prune that cannot remove the cache aborts the run before any
 mutant builds. The wipe assumes gate runs on one machine do not overlap — they
 are serialized locally by convention, and a shared cache is not safe to wipe
@@ -670,11 +666,12 @@ under a concurrent run. Cleanup is deferred in `run`, so it fires on failures
 the same as on passes: it removes the per-run root and leaves the persistent
 cache alone. A run killed with `SIGKILL` skips its defers;
 the next run's startup sweep removes orphaned `mutatediff-run-*` roots older
-than 24h. The dedicated cache must stay **outside the repo**: gremlins copies
-the whole module root per worker with an unfiltered `filepath.Walk`, so an
-in-repo cache would be hauled into every working copy. The `-coefficient` and
-`-merge` paths are unsandboxed — they serve `make mutate-baseline` in ephemeral
-CI runners.
+than 24h. The dedicated cache stays **outside the repo**: gremlins v0.5.x copied
+the whole module root per worker, so an in-repo cache was hauled into every
+copy. That location and the cap's sizing figures in `sandbox.go` were observed
+on v0.5.x, not re-validated on v0.8.0, which builds mutants in the live module.
+The `-timeout-args` and `-merge` paths are unsandboxed — they serve
+`make mutate-baseline` in ephemeral CI runners.
 
 The cooldown gives no relief inside a single package — `mutatediff` drives
 gremlins once per package and cannot interrupt its internal mutant loop. For a
@@ -733,68 +730,41 @@ dependency-closure rule doing its job, not a cache miss to debug.
 
 ### Timeout ceiling
 
-gremlins derives each mutant's wall-clock ceiling as
-`baseline_elapsed × unleash.timeout-coefficient` and enforces it with a hard
-deadline that must cover the mutant's whole `go test` invocation — **compiling
-and linking the mutated binary, then running the suite**. With the engine's
-default coefficient of 3 that ceiling routinely lands below what a single mutant
-costs, and every mutant reports `TIMED OUT` without ever being evaluated.
+gremlins derives each mutant's wall-clock ceiling from the suite time its
+coverage pass measured, and enforces it with a hard deadline that must cover
+the mutant's whole `go test` invocation — **compiling and linking the mutated
+binary, then running the suite**. Scaled from the suite alone, that ceiling
+lands below what one mutant of a fast suite costs, and every mutant reports
+`TIMED OUT` without ever being evaluated.
 
 That status is excluded from both of gremlins' published metrics
 (`efficacy = KILLED/(KILLED+LIVED)`, `coverage = (KILLED+LIVED)/(KILLED+LIVED+NOT COVERED)`),
 so the failure is invisible in the score. The first nightly baseline
-(run `30423362023`) hit it in roughly half the repo's packages —
-`observability` produced 241 timeouts and zero verdicts, `messaging` 219 — and
-published a clean 86.2% efficacy over a run in which 38% of mutants never
-produced a verdict. Because the gate treated `TIMED OUT` as a pass, changes to
-those packages went through it vacuously.
+(run `30423362023`) published a clean 86.2% efficacy over a run in which 38% of
+mutants never produced a verdict — `observability` alone produced 241 timeouts
+and zero verdicts. That is why the gate fails a package with no verdict and why
+the ceiling has a floor.
 
-Both entry points therefore compute the coefficient per package and pass
-`--timeout-coefficient`. The arithmetic lives in
-`scripts/mutatediff/timeout.go`; `mutatediff -coefficient <pkg>` prints the
-value so the baseline loop shares one implementation. Retune the minimum with
-`MUTATE_CEILING_FLOOR` (any `time.ParseDuration` string).
+The rule, from gremlins v0.8.0, whose coverage pass runs with `-count=1` and so
+times the real suite: the engine computes `max(suite, 1s) × coefficient`, raises
+it to `--timeout-min`, and caps it at `--timeout-max` when set. Both make targets
+pass coefficient 3 and a 30s floor, so a mutant's ceiling is
+`max(3 × max(suite, 1s), 30s)` — at least `suite + 20s` for every suite, which is
+the headroom the build needs. `MUTATE_CEILING_FLOOR` raises the floor (a
+`time.ParseDuration` string with a unit, such as `45s`); it cannot lower it,
+because below 30s the headroom is gone, so a value below 30s or without a unit
+stops the run. The flags live in `scripts/mutatediff/timeout.go`;
+`mutatediff -timeout-args` prints them so the baseline loop shares one
+implementation; `.gremlins.yaml` carries no timeout keys, so a bare
+`gremlins unleash` runs with the engine's own defaults. From v0.8.0 the engine
+runs each mutant through `go test -overlay` in the live module rather than a
+copy, so the working tree must not be edited while a run is in flight.
 
-**Two timings, not one — this is the whole subtlety.** gremlins' baseline
-command omits `-count=1`, so what it measures is a *cache-served replay* of the
-suite. A mutant edits the source, so its own run is always a cache miss and pays
-the *real* suite. On `./observability` those differ by 70×: 302ms replay versus a
-24.7s suite. The coefficient is therefore
-`ceil((real_suite + build_budget) / cached_replay)` — 148 for that package,
-giving a ~45s ceiling. Scaling a fixed floor by the *suite* instead collapses to
-the engine's default 3 (a 1.03s ceiling) for exactly the packages that need it
-most, which is the trap the first attempt at this fell into.
-
-Further notes for anyone touching it:
-
-- **Use the flag, not the environment variable.** gremlins documents
-  `GREMLINS_UNLEASH_TIMEOUT_COEFFICIENT`, but it is silently ignored:
-  `configuration.Get[T]` does an unchecked `viper.Get(k).(T)`, and viper returns
-  environment values as **strings**, so the assertion for an `int` fails and
-  yields 0 — which the engine reads as unset and replaces with 3. Values in
-  `.gremlins.yaml` are parsed as ints and *do* work; the flag is used because it
-  can vary per package.
-- **Keep the cached measurement passes argv-identical to the engine's.**
-  `-timeout` participates in `go test`'s cache key, so adding it to those passes
-  warms an entry gremlins never reads — leaving its own coverage run a cache miss
-  whose elapsed is the real suite, and multiplying the coefficient by the suite
-  instead of the replay (a 60-minute ceiling on `observability`). The vacuous check cannot
-  catch that, because it only sees ceilings that are too *tight*. The flag goes on
-  the `-count=1` pass only, where caching is already off.
-- **A canceled measurement must not become a number.** `CommandContext` kills the
-  child on Ctrl-C, and a killed process surfaces as `*exec.ExitError` — the same
-  error a red suite produces, which the measurement deliberately tolerates (a red
-  suite is never cached, so its three passes still time correctly). Only
-  `ctx.Err()` separates the two, so `mutatediff -coefficient` consults it, emits
-  nothing, and exits nonzero; otherwise the generous fallback of 600 would reach
-  stdout, pass the loop's numeric guard, and make an interrupted run
-  indistinguishable from a completed one.
-- **Mutation now costs real time.** Those 90 advisory minutes were cheap because
-  nothing ran. A package's mutation cost is roughly
-  `mutants × (build + suite)`, so a slow suite dominates — `observability`'s
-  single 20s `TestNewProviderEnvironmentAwareBatchTimeout` sets the price for all
-  268 of its mutants. Speeding up the slowest tests is the lever, not raising the
-  ceiling.
+**Mutation costs real time.** A package's mutation cost is roughly
+`mutants × (build + suite)`, so a slow suite dominates — `observability`'s
+single 20s `TestNewProviderEnvironmentAwareBatchTimeout` sets the price for all
+268 of its mutants. Speeding up the slowest tests is the lever, not raising the
+ceiling.
 
 A `TIMED OUT` mutant warns rather than passing silently: a mutant that hangs the
 code really is caught by the suite, so it should not block a push, but it carries
@@ -804,8 +774,12 @@ no verdict and must stay visible. A run with outstanding timeouts does not repor
 Excluded from scope: `_test.go` files, `testdata/`, `tools/` (separate Go
 module), `scripts/` (the wrapper itself — see the operational notes), and
 `testing/containers/` (every file there carries `//go:build integration`, so the
-package is empty under the default build and the engine fails to gather coverage
-rather than reporting zero mutants).
+package is empty under the default build; gremlins v0.5.x failed to gather its
+coverage rather than reporting zero mutants, not re-validated on v0.8.0).
+From v0.8.0 the engine also skips every file the default build does not compile
+(another platform's `_windows.go`, a `//go:build` tag the gate does not set): a
+change confined to such a file yields no mutants and reads as "no mutants on
+changed lines", so the file's own platform tests are its only net.
 Engine version is pinned via `GREMLINS_VERSION` in the Makefile;
 runtime knobs live in `.gremlins.yaml`. The nightly `Mutation Baseline`
 workflow runs every package except the excluded `scripts/` in advisory mode
@@ -820,9 +794,10 @@ Operational notes: a real `make mutate` run may leave `go.work.sum` modified
 (gremlins' own module graph); if the file was clean before the run, restore it
 (`git checkout -- go.work.sum`) rather than committing the churn — if it already
 carried changes you made, unpick only the run's additions. `scripts/` is excluded from the gate's scope in
-code: gremlins v0.5.0 misreports some mutants in the wrapper's nested
-`package main` as KILLED (validated during rollout), so a green verdict there
-would be untrustworthy — the wrapper's own unit tests are its safety net.
+code: gremlins v0.5.x misreported some mutants in the wrapper's nested
+`package main` as KILLED (observed during rollout, not re-validated on v0.8.0),
+so a green verdict there would be untrustworthy — the exclusion stays, and the
+wrapper's own unit tests are its safety net.
 Library packages, which the gate actually polices, verdict correctly.
 
 When the gate fails, strengthen the test so the listed mutant dies (assert the

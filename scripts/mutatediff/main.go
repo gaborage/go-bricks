@@ -14,14 +14,15 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func main() {
-	engine := flag.String("engine", "", "mutation engine command prefix, e.g. 'go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.5.0'")
+	engine := flag.String("engine", "", "mutation engine command prefix, e.g. 'go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0'")
 	base := flag.String("base", "origin/main", "ref to compute merge-base against")
 	mergeDir := flag.String("merge", "", "merge mode: directory of per-package shard reports to aggregate (skips the diff gate)")
 	mergeOut := flag.String("out", "gremlins-report.json", "merge mode: output path for the aggregated report")
-	coeffPkg := flag.String("coefficient", "", "coefficient mode: print the engine timeout-coefficient that holds this package's per-mutant ceiling at the floor")
+	timeoutArgs := flag.Bool("timeout-args", false, "print the engine timeout flags both make targets pass, then exit")
 	workers := flag.Int("workers", 0, "engine workers; each is a concurrent `go test`. 0 inherits .gremlins.yaml")
 	cpu := flag.Int("cpu", 0, "whole-run core budget divided across workers; 0 leaves the machine default")
 	cooldown := flag.Duration("cooldown", 0, "pause between packages so the machine sheds heat; 0 disables")
@@ -45,8 +46,14 @@ func main() {
 	switch {
 	case *mergeDir != "":
 		code = mergeShards(*mergeDir, *mergeOut, os.Stdout)
-	case *coeffPkg != "":
-		code = printCoefficient(ctx, *coeffPkg, measureSuite, ceilingFloor(), os.Stdout, os.Stderr)
+	case *timeoutArgs:
+		// A bad floor prints nothing on stdout, so the Makefile's capture stops
+		// the baseline instead of passing an empty or default flag set.
+		if floor, err := ceilingFloor(); err != nil {
+			code = fail("%v", err)
+		} else {
+			fmt.Println(strings.Join(gremlinsTimeoutArgs(floor), " "))
+		}
 	case *engine == "":
 		fmt.Fprintln(os.Stderr, "mutatediff: -engine is required")
 		code = 2
@@ -61,6 +68,12 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	engineArgs := strings.Fields(engine)
 	if len(engineArgs) == 0 {
 		return fail("engine command is blank")
+	}
+	// Read once, before any package is touched, so the banner, the engine flags
+	// and the unjudged hint agree.
+	floor, floorErr := ceilingFloor()
+	if floorErr != nil {
+		return fail("%v", floorErr)
 	}
 	mergeBase, err := gitOutput(ctx, "merge-base", "HEAD", baseRef)
 	if err != nil {
@@ -95,9 +108,11 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 		return fail("%v", budgetErr)
 	}
 	fmt.Fprintln(out, describeBudget(th.cooldown, b))
+	fmt.Fprintln(out, describeCeiling(floor))
 	// After the sandbox env is pinned, every temp path below — the report dir,
-	// gremlins' working copies, measureSuite's coverage scratch — lands inside
-	// the per-run root, and every child build lands in the dedicated cache.
+	// the engine's temp dir (its coverage profile and per-worker overlay dirs),
+	// go build scratch — lands inside the per-run root, and every child build
+	// lands in the dedicated cache.
 	sb, sbErr := setupSandbox(ctx, out)
 	if sbErr != nil {
 		return fail("%v", sbErr)
@@ -119,7 +134,7 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 		engineArgs: engineArgs,
 		reportDir:  reportDir,
 		changed:    changed,
-		workers:    b.workers,
+		realArgs:   realPassArgs(floor, b.workers),
 		th:         th,
 		cache:      resolveCache(ctx, useCache, engine, callerGoflags, out),
 		out:        out,
@@ -128,6 +143,7 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if gateErr != nil {
 		return fail("%v", gateErr)
 	}
+	v.floor = floor
 	return reportVerdict(&v, out)
 }
 
@@ -147,7 +163,8 @@ type verdictSet struct {
 	failures []mutantVerdict
 	warnings []mutantVerdict
 	unjudged []unjudgedPkg
-	noViable int // packages in which no mutant compiled
+	noViable int           // packages in which no mutant compiled
+	floor    time.Duration // the run's ceiling floor, named in the timeout hint
 }
 
 // unjudgedPkg is a vacuous package, with the counts that pick its remediation.
@@ -177,7 +194,7 @@ type gateRun struct {
 	engineArgs []string
 	reportDir  string
 	changed    map[string][]lineRange
-	workers    int
+	realArgs   []string // engine flags of the pass that executes mutants
 	th         throttle
 	cache      *resultCache
 	out        io.Writer
@@ -197,7 +214,7 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 			fmt.Fprintf(r.out, "mutatediff: %s cached PASS (skipped)\n", pkg)
 			continue
 		}
-		f, w, ran, mErr := mutatePackage(ctx, r.engineArgs, pkg, r.reportDir, r.changed, r.workers, r.out)
+		f, w, ran, mErr := mutatePackage(ctx, r.engineArgs, pkg, r.reportDir, r.changed, r.realArgs, r.out)
 		if mErr != nil {
 			return verdictSet{}, mErr
 		}
@@ -219,7 +236,7 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 
 // erroredHint is the remediation for ERRORED mutants: the engine never judged
 // them, and its own stderr carries the reason.
-const erroredHint = "the engine's stderr above names the cause (memory, disk, a signal, a build that would not start); fix it and re-run"
+const erroredHint = "the engine's output above names the cause (a test binary killed by a signal or the memory limit, a go test that exited without a failed test, or one that could not start); fix it and re-run"
 
 // reportVerdict prints every result and returns the process exit code. Vacuous
 // packages are reported before failures: if the engine judged nothing, an empty
@@ -228,7 +245,7 @@ const erroredHint = "the engine's stderr above names the cause (memory, disk, a 
 func reportVerdict(v *verdictSet, out io.Writer) int {
 	timedOut := reportWarnings(v.warnings, out)
 	if len(v.unjudged) > 0 {
-		hinted := reportUnjudged(v.unjudged, out)
+		hinted := reportUnjudged(v.unjudged, v.floor, out)
 		reportFailures(v.failures, hinted, out)
 		return 1
 	}
@@ -253,7 +270,7 @@ func reportVerdict(v *verdictSet, out io.Writer) int {
 // reportUnjudged names the vacuous packages and prints the remediation that
 // matches their cause: the ceiling for timeouts, the engine's stderr for errors.
 // It reports whether it printed the stderr hint.
-func reportUnjudged(unjudged []unjudgedPkg, out io.Writer) (hinted bool) {
+func reportUnjudged(unjudged []unjudgedPkg, floor time.Duration, out io.Writer) (hinted bool) {
 	fmt.Fprintln(out, "FAIL the engine returned no verdict for these packages — every mutant ended without a verdict (timed out or errored), so nothing was tested:")
 	var timedOut, errored bool
 	for _, p := range unjudged {
@@ -262,7 +279,8 @@ func reportUnjudged(unjudged []unjudgedPkg, out io.Writer) (hinted bool) {
 		errored = errored || p.errored > 0
 	}
 	if timedOut {
-		fmt.Fprintf(out, "raise %s (currently %s), or re-run with MUTATE_CPU=0 to lift the CPU budget\n", ceilingFloorEnv, ceilingFloor())
+		fmt.Fprintf(out, "the ceiling is max(%d x suite, %s): raise %s above it, or re-run with MUTATE_CPU=0 to lift the CPU budget\n",
+			engineTimeoutCoefficient, floor, ceilingFloorEnv)
 	}
 	if errored {
 		fmt.Fprintln(out, erroredHint)
@@ -350,7 +368,7 @@ func reportPathFor(pkg, reportDir string) string {
 var errMissingReport = errors.New("engine exited zero without writing a report")
 
 // runEngine invokes gremlins for pkg and returns the report it wrote. extra
-// carries mode-specific flags (--dry-run, the coefficient, the worker count).
+// carries mode-specific flags (--dry-run, the timeout flags, the worker count).
 // A non-zero exit whose report holds no KILLED or LIVED mutant but at least one
 // TIMED OUT, ERRORED or NOT VIABLE one is gremlins' "no verdict" exit (19 from
 // v0.8.0); the report is returned for judging. This keys on the report, not the
@@ -382,22 +400,20 @@ func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string,
 	return reportJSON, nil
 }
 
-func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir string, changed map[string][]lineRange, workers int, out io.Writer) (failures, warnings []mutantVerdict, ran bool, err error) {
+func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir string, changed map[string][]lineRange, realArgs []string, out io.Writer) (failures, warnings []mutantVerdict, ran bool, err error) {
 	// A dry run enumerates mutants without executing any, so it costs one coverage
-	// pass instead of mutants x (build + suite). gremlins mutates the whole subtree
+	// pass (the package's real suite) instead of mutants x (build + suite). gremlins mutates the whole subtree
 	// it is pointed at while the gate only judges changed lines, so most
 	// invocations would otherwise pay for hundreds of mutants to rule on a handful
 	// — a one-line edit in ./database enumerates 616 runnable mutants. Skipping
-	// cannot change the verdict, since judge discards those mutants anyway, and the
-	// coverage pass warms the test cache measureSuite reads next.
-	// One worker: a dry run executes no tests, so extra workers only multiply
-	// copies of the module tree.
+	// cannot change the verdict, since judge discards those mutants anyway.
+	// One worker: a dry run executes no tests, so extra workers buy nothing.
 	dryJSON, err := runEngine(ctx, engineArgs, pkg, reportPathFor(pkg, reportDir)+".dry",
 		[]string{"--dry-run", workersFlag, "1"}, out)
 	if err != nil {
 		// A missing report after a zero exit is gremlins' shape for a package with
-		// no mutatable statements (e.g. constants-only): it prints "No results to
-		// report." and writes nothing. runEngine tags exactly that case with
+		// no mutatable statements (e.g. constants-only): it prints "No mutants in
+		// scope: nothing was tested." and writes nothing. runEngine tags exactly that case with
 		// errMissingReport; every other failure — including an engine binary whose
 		// own error chain wraps ENOENT — stays fatal.
 		if errors.Is(err, errMissingReport) {
@@ -416,9 +432,8 @@ func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir stri
 	}
 
 	fmt.Fprintf(out, "mutatediff: mutating %s (%d mutants on changed lines)\n", pkg, onChanged)
-	coefficient := coefficientFor(ctx, pkg, measureSuite, ceilingFloor(), out)
 	reportJSON, err := runEngine(ctx, engineArgs, pkg, reportPathFor(pkg, reportDir),
-		slices.Concat(gremlinsTimeoutArgs(coefficient), workerArgs(workers)), out)
+		realArgs, out)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -427,6 +442,12 @@ func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir stri
 		return nil, nil, false, fmt.Errorf("parse report for %s: %w", pkg, jerr)
 	}
 	return f, w, true, nil
+}
+
+// realPassArgs is the engine flags of the pass that executes mutants: the
+// ceiling rule, plus the worker count when one was asked for.
+func realPassArgs(floor time.Duration, workers int) []string {
+	return slices.Concat(gremlinsTimeoutArgs(floor), workerArgs(workers))
 }
 
 func fail(format string, a ...any) int {

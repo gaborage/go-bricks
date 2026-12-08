@@ -33,8 +33,9 @@ type mergedReport struct {
 // warned). Identity keys on mutants_total — the baseline loop's jq rewrite
 // normalizes files to [] on any parseable JSON, so files proves nothing.
 // Counter sanity: non-negative, and the verdicted counters cannot exceed the
-// total (killed+lived+not_covered < total is legitimate — the remainder is
-// TIMED OUT / NOT VIABLE, which gremlins reports separately).
+// total. gremlins computes mutants_total = killed + lived + not_viable, so
+// killed+lived < total is legitimate (the remainder is NOT VIABLE); NOT COVERED,
+// TIMED OUT and ERRORED are counted outside the total.
 func readShard(p string, out io.Writer) (shardReport, bool) {
 	var s shardReport
 	data, err := os.ReadFile(p) // #nosec G304 -- paths come from a glob over the loop's own report dir

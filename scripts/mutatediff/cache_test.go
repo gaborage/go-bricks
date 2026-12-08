@@ -350,7 +350,7 @@ func TestMutateAllSkipsTheEngineOnACacheHit(t *testing.T) {
 		engineArgs: []string{"false"},
 		reportDir:  t.TempDir(),
 		changed:    f.changed,
-		workers:    1,
+		realArgs:   realPassArgs(defaultCeilingFloor, 1),
 		cache:      f.cache,
 		out:        &out,
 	}

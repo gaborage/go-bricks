@@ -65,14 +65,9 @@ func appendGoflag(existing, flag string) string {
 	return existing + " " + flag
 }
 
-// apply pins the share on this process's environment so every descendant
-// inherits it: `go run gremlins`, gremlins' own coverage pass, measureSuite's
-// timing passes, and every mutant's `go test`.
-//
-// Uniformity is the point. The per-mutant ceiling is
-// (real suite + build budget) / cached replay, so measuring that ratio under a
-// different budget than the mutants run under makes every ceiling wrong. One
-// environment, set once, makes that desync impossible.
+// apply pins the share on this process's environment, once, so every
+// descendant — `go run gremlins`, its coverage pass, each mutant's `go test` —
+// inherits the same share.
 //
 // Setting GOMAXPROCS here does not change this process's own scheduler, which
 // read the variable at init — it reaches children only, which is the wanted scope.
@@ -91,8 +86,9 @@ func (b budget) apply() error {
 }
 
 // shouldCool reports whether a cooldown belongs after the package at index i of
-// n: a skipped package paid only a dry-run coverage pass, not a mutant loop, so
-// there is nothing to recover from; nothing to protect after the last one either.
+// n: a skipped package paid one suite run (the dry run's coverage pass), not
+// mutants x (build + suite), and that is accepted without a cooldown; nothing to
+// protect after the last one either.
 func shouldCool(ran bool, i, n int) bool {
 	return ran && i < n-1
 }

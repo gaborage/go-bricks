@@ -8,9 +8,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunNoOpDiffExitsCleanWithoutEngine(t *testing.T) {
+	t.Setenv(ceilingFloorEnv, "")
 	var buf bytes.Buffer
 	if got := run(t.Context(), "false", "HEAD", throttle{}, false, &buf); got != 0 {
 		t.Fatalf("run = %d, want 0; output: %s", got, buf.String())
@@ -160,7 +162,7 @@ func TestReportVerdictErroredMutantsBlock(t *testing.T) {
 }
 
 func TestReportVerdictUnjudgedHintMatchesCause(t *testing.T) {
-	const ceilingHint = "raise " + ceilingFloorEnv
+	const ceilingHint = "raise " + ceilingFloorEnv + " above it"
 	erroredFailure := []mutantVerdict{{File: "a/a.go", Line: 1, Operator: "X", Status: statusErrored}}
 	cases := []struct {
 		name        string
@@ -181,12 +183,17 @@ func TestReportVerdictUnjudgedHintMatchesCause(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if code := reportVerdict(&verdictSet{unjudged: tc.unjudged, failures: tc.failures}, &buf); code != 1 {
+			v := verdictSet{unjudged: tc.unjudged, failures: tc.failures, floor: 45 * time.Second}
+			if code := reportVerdict(&v, &buf); code != 1 {
 				t.Errorf("reportVerdict = %d, want 1", code)
 			}
 			out := buf.String()
 			if got := strings.Contains(out, ceilingHint); got != tc.wantCeiling {
 				t.Errorf("ceiling hint printed = %v, want %v; got: %s", got, tc.wantCeiling, out)
+			}
+			// The hint names the floor the run used, not a re-read of the environment.
+			if tc.wantCeiling && !strings.Contains(out, "the ceiling is max(3 x suite, 45s)") {
+				t.Errorf("ceiling hint does not name the run's floor; got: %s", out)
 			}
 			if got := strings.Count(out, erroredHint); got != tc.wantStderr {
 				t.Errorf("stderr hint printed %d times, want %d; got: %s", got, tc.wantStderr, out)
@@ -280,7 +287,22 @@ func TestVerdictSetRecordCachesOnlyJudgedCleanPackages(t *testing.T) {
 	}
 }
 
+// TestRunBadCeilingFloorFailsBeforeAnyWork pins that a floor error stops the
+// run with exit 2 before the diff is read: on a no-op diff the run would
+// otherwise exit 0, so a check placed after that return would let it through.
+func TestRunBadCeilingFloorFailsBeforeAnyWork(t *testing.T) {
+	t.Setenv(ceilingFloorEnv, "10s")
+	var buf bytes.Buffer
+	if got := run(t.Context(), "false", "HEAD", throttle{}, false, &buf); got != 2 {
+		t.Fatalf("run = %d, want 2 for a floor below the minimum; output: %s", got, buf.String())
+	}
+	if buf.Len() != 0 {
+		t.Errorf("run printed %q before failing, want nothing", buf.String())
+	}
+}
+
 func TestRunBlankEngineFailsFast(t *testing.T) {
+	t.Setenv(ceilingFloorEnv, "")
 	var buf bytes.Buffer
 	if got := run(t.Context(), "   ", "HEAD", throttle{}, false, &buf); got != 2 {
 		t.Fatalf("run = %d, want 2 for whitespace-only engine", got)
@@ -290,6 +312,7 @@ func TestRunBlankEngineFailsFast(t *testing.T) {
 // TestRunNoOpDiffLeavesEnvironmentAlone pins the ordering: the budget is applied
 // only once there is work, so a no-op gate does not mutate the caller's GOFLAGS.
 func TestRunNoOpDiffLeavesEnvironmentAlone(t *testing.T) {
+	t.Setenv(ceilingFloorEnv, "")
 	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOMAXPROCS", "sentinel")
 	var buf bytes.Buffer
@@ -313,7 +336,7 @@ func TestRunNoOpDiffLeavesEnvironmentAlone(t *testing.T) {
 func TestMutatePackageSkipsWhenEngineWritesNoDryReport(t *testing.T) {
 	var buf bytes.Buffer
 	_, _, ran, err := mutatePackage(t.Context(), []string{"true"}, "./internal/testutil",
-		t.TempDir(), map[string][]lineRange{}, 1, &buf)
+		t.TempDir(), map[string][]lineRange{}, realPassArgs(defaultCeilingFloor, 1), &buf)
 	if err != nil {
 		t.Fatalf("want nil error for a zero-exit engine with no report, got %v", err)
 	}
@@ -333,7 +356,7 @@ func TestMutatePackageUnavailableEngineStaysFatal(t *testing.T) {
 	var buf bytes.Buffer
 	missing := filepath.Join(t.TempDir(), "no-such-engine")
 	_, _, ran, err := mutatePackage(t.Context(), []string{missing}, "./scripts/mutatediff",
-		t.TempDir(), map[string][]lineRange{}, 1, &buf)
+		t.TempDir(), map[string][]lineRange{}, realPassArgs(defaultCeilingFloor, 1), &buf)
 	if err == nil {
 		t.Fatal("want an error from an engine binary that does not exist")
 	}
@@ -353,7 +376,7 @@ func TestMutatePackageReportsFailureAsNotRun(t *testing.T) {
 	// An engine that cannot run at all fails before any verdict; the point here is
 	// only that the arity carries a ran flag the caller can branch on.
 	_, _, ran, err := mutatePackage(t.Context(), []string{"false"}, "./scripts/mutatediff",
-		t.TempDir(), map[string][]lineRange{}, 1, &buf)
+		t.TempDir(), map[string][]lineRange{}, realPassArgs(defaultCeilingFloor, 1), &buf)
 	if err == nil {
 		t.Fatal("want an error from an engine that cannot produce a report")
 	}
@@ -423,5 +446,19 @@ func TestRunEngineStartFailureStaysFatal(t *testing.T) {
 	var buf bytes.Buffer
 	if _, err := runEngine(t.Context(), []string{missing}, "./pkg", reportPath, nil, &buf); err == nil || !strings.Contains(err.Error(), "engine failed") {
 		t.Fatalf("err = %v, want an engine failure for an engine that did not start", err)
+	}
+}
+
+// TestRealPassArgsCarriesTheFloor pins that the pass which executes mutants
+// carries the ceiling rule, and the worker flag only when one was asked for.
+func TestRealPassArgsCarriesTheFloor(t *testing.T) {
+	floor := 45 * time.Second
+	got := realPassArgs(floor, 2)
+	want := []string{coefficientFlag, "3", timeoutMinFlag, "45s", workersFlag, "2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("realPassArgs(45s, 2) = %v, want %v", got, want)
+	}
+	if got := realPassArgs(floor, 0); !reflect.DeepEqual(got, gremlinsTimeoutArgs(floor)) {
+		t.Errorf("realPassArgs(45s, 0) = %v, want exactly %v", got, gremlinsTimeoutArgs(floor))
 	}
 }
