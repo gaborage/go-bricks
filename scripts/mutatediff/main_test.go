@@ -462,3 +462,28 @@ func TestRealPassArgsCarriesTheFloor(t *testing.T) {
 		t.Errorf("realPassArgs(45s, 0) = %v, want exactly %v", got, gremlinsTimeoutArgs(floor))
 	}
 }
+
+// TestReportVerdictOfAnIncompleteRunNeverCloses: a run that stopped early lists
+// what it judged but never prints a summary line, clean or otherwise.
+func TestReportVerdictOfAnIncompleteRunNeverCloses(t *testing.T) {
+	for _, v := range []verdictSet{
+		{incomplete: true},
+		{incomplete: true, noViable: 1, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
+	} {
+		var buf bytes.Buffer
+		reportVerdict(&v, &buf)
+		if strings.Contains(buf.String(), "mutatediff:") {
+			t.Errorf("incomplete run printed a summary line: %q", buf.String())
+		}
+	}
+}
+
+// TestFakeEngineRejectsAnUnknownMode: a mistyped mode must fail, not pass a
+// test as a package the engine skipped.
+func TestFakeEngineRejectsAnUnknownMode(t *testing.T) {
+	var buf bytes.Buffer
+	_, err := runEngine(t.Context(), helperEngine(t, "no-such-mode"), "./pkg", filepath.Join(t.TempDir(), "r.json"), nil, &buf)
+	if err == nil || errors.Is(err, errMissingReport) {
+		t.Errorf("err = %v, want an engine failure", err)
+	}
+}

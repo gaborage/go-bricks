@@ -75,40 +75,40 @@ type cacheEntry struct {
 	Stored  time.Time              `json:"stored"`
 }
 
-// resultCache is nil when caching is off or could not be initialized. Every
-// method tolerates a nil receiver, so the caller never branches on it: a
-// disabled cache simply never hits and never stores.
-type resultCache struct {
+// fingerprinter hashes the inputs that decide a package's verdict. The cache
+// keys entries by it, and mutateAll compares it before and after each package
+// to catch a working tree that moved under the engine.
+type fingerprinter struct {
 	root   string
-	dir    string
 	static string
 	graph  *packageGraph
-	// keys memoizes each package's key from the lookup, so store can detect a
-	// working tree that moved while the engine was running.
-	keys map[string]string
 }
 
-// newResultCache builds the fingerprinting machinery once per run. Any failure
-// returns nil — a run without a cache, never a run that skips on a guess.
-func newResultCache(ctx context.Context, engine, callerGoflags string, out io.Writer) *resultCache {
+// newFingerprinter builds the fingerprinting machinery once per run.
+func newFingerprinter(ctx context.Context, engine, callerGoflags string) (*fingerprinter, error) {
 	root, err := repoRoot(ctx)
 	if err != nil {
-		fmt.Fprintf(out, "WARN: result cache disabled (%v)\n", err)
-		return nil
+		return nil, err
 	}
 	graph, err := loadPackageGraph(ctx, root)
 	if err != nil {
-		fmt.Fprintf(out, "WARN: result cache disabled (%v)\n", err)
-		return nil
+		return nil, err
 	}
-	static, err := staticFingerprint(root, engine, callerGoflags)
-	if err != nil {
-		fmt.Fprintf(out, "WARN: result cache disabled (%v)\n", err)
-		return nil
-	}
+	return &fingerprinter{root: root, static: staticFingerprint(engine, callerGoflags), graph: graph}, nil
+}
+
+// resultCache is nil when caching is off or could not be initialized. Every
+// method tolerates a nil receiver and an empty key, so the caller never
+// branches on either: a disabled cache or an unkeyed package simply never hits
+// and is never stored.
+type resultCache struct {
+	dir string
+}
+
+func newResultCache(root string) *resultCache {
 	dir := filepath.Join(root, cacheDirName)
 	pruneCache(dir)
-	return &resultCache{root: root, dir: dir, static: static, graph: graph, keys: map[string]string{}}
+	return &resultCache{dir: dir}
 }
 
 // repoRoot is the git top-level rather than the working directory, because the
@@ -133,17 +133,11 @@ func repoRoot(ctx context.Context) (string, error) {
 }
 
 // hit reports whether pkg's mutants on the lines this run would judge have
-// already been judged clean under identical inputs.
-func (c *resultCache) hit(pkg string, changed map[string][]lineRange, out io.Writer) bool {
-	if c == nil {
+// already been judged clean under identical inputs, which key fingerprints.
+func (c *resultCache) hit(pkg, key string, changed map[string][]lineRange) bool {
+	if c == nil || key == "" {
 		return false
 	}
-	key, err := c.keyFor(pkg)
-	if err != nil {
-		fmt.Fprintf(out, "WARN: could not fingerprint %s for the result cache (%v) — running it\n", pkg, err)
-		return false
-	}
-	c.keys[pkg] = key
 	entry, err := readCacheEntry(filepath.Join(c.dir, key+".json"))
 	if err != nil {
 		return false
@@ -159,19 +153,10 @@ func (c *resultCache) hit(pkg string, changed map[string][]lineRange, out io.Wri
 	return rangesCovered(scopedRanges(pkg, changed), entry.Ranges)
 }
 
-// store records a clean verdict. The caller decides what "clean" means; store's
-// own job is to refuse a write whose inputs no longer match the ones hit looked
-// up, because the engine reads the working tree and that tree can move under it.
-func (c *resultCache) store(pkg string, changed map[string][]lineRange, out io.Writer) {
-	if c == nil {
-		return
-	}
-	key, err := c.keyFor(pkg)
-	if err != nil {
-		return
-	}
-	if prev, ok := c.keys[pkg]; !ok || prev != key {
-		fmt.Fprintf(out, "WARN: %s changed while it was being mutated — not caching the result\n", pkg)
+// store records a clean verdict under key. The caller decides what "clean"
+// means, and that key still fingerprints the tree the verdict came from.
+func (c *resultCache) store(pkg, key string, changed map[string][]lineRange, out io.Writer) {
+	if c == nil || key == "" {
 		return
 	}
 	entry := cacheEntry{
@@ -186,43 +171,54 @@ func (c *resultCache) store(pkg string, changed map[string][]lineRange, out io.W
 	}
 }
 
-// keyFor hashes every input that can change pkg's verdict. It deliberately does
-// NOT include the worker count, the CPU budget, or the timeout ceiling: those
-// move timings only, and a run with any timing-sensitive verdict (TIMED OUT,
-// ERRORED, or a vacuous package) is never stored in the first place.
-func (c *resultCache) keyFor(pkg string) (string, error) {
-	dirs, err := c.graph.closureDirs(pkgDirOf(pkg))
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	fmt.Fprintf(h, "mutatediff\x00schema=%d\x00pkg=%s\x00static=%s\n", cacheSchema, pkg, c.static)
-	for _, d := range dirs {
-		fmt.Fprintf(h, "dir=%s\n", d)
-		if dirErr := hashPackageDir(h, c.root, d); dirErr != nil {
-			return "", dirErr
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+// snapshot is one package's fingerprint. key hashes content and is the cache
+// key; stamp adds the size and modification time of the same source files, so
+// an edit put back before the engine exits still moves the snapshot. The zero
+// snapshot marks a package that could not be fingerprinted.
+type snapshot struct {
+	key   string
+	stamp string
 }
 
-// staticFingerprint folds in what lives outside the package graph: the pinned
-// engine command (its @version is part of the string), the toolchain and target
-// platform that compiled the mutants, the caller's GOFLAGS — which can carry
-// -tags and so decide which files exist at all — and the repo-level files that
-// select the mutator set and pin every dependency version.
-func staticFingerprint(root, engine, callerGoflags string) (string, error) {
+// keyFor fingerprints every input that can change pkg's verdict. It deliberately
+// does NOT include the worker count, the CPU budget, or the timeout ceiling:
+// those move timings only, and a run with any timing-sensitive verdict (TIMED
+// OUT, ERRORED, or a vacuous package) is never stored in the first place.
+func (f *fingerprinter) keyFor(pkg string) (snapshot, error) {
+	dirs, err := f.graph.closureDirs(pkgDirOf(pkg))
+	if err != nil {
+		return snapshot{}, err
+	}
+	h, stamp := sha256.New(), sha256.New()
+	fmt.Fprintf(h, "mutatediff\x00schema=%d\x00pkg=%s\x00static=%s\n", cacheSchema, pkg, f.static)
+	// Not go.work.sum: it holds checksums only, and the engine's own toolchain
+	// resolution rewrites it during a run.
+	for _, name := range []string{"go.mod", "go.sum", "go.work", ".gremlins.yaml"} {
+		if err := hashOptionalFile(h, stamp, filepath.Join(f.root, name), name); err != nil {
+			return snapshot{}, err
+		}
+	}
+	for _, d := range dirs {
+		fmt.Fprintf(h, "dir=%s\n", d)
+		if dirErr := hashPackageDir(h, stamp, f.root, d); dirErr != nil {
+			return snapshot{}, dirErr
+		}
+	}
+	return snapshot{key: hex.EncodeToString(h.Sum(nil)), stamp: hex.EncodeToString(stamp.Sum(nil))}, nil
+}
+
+// staticFingerprint folds in what is fixed for the run: the pinned engine
+// command (its @version is part of the string), the toolchain and target
+// platform that compiled the mutants, and the caller's GOFLAGS — which can
+// carry -tags and so decide which files exist at all. keyFor reads the
+// repo-level files on every call.
+func staticFingerprint(engine, callerGoflags string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "schema=%d\n", cacheSchema)
 	fmt.Fprintf(h, "engine=%s\n", engine)
 	fmt.Fprintf(h, "toolchain=%s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(h, "goflags=%s\n", callerGoflags)
-	for _, name := range []string{"go.mod", "go.sum", "go.work", "go.work.sum", ".gremlins.yaml"} {
-		if err := hashOptionalFile(h, filepath.Join(root, name), name); err != nil {
-			return "", err
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // scopedRanges narrows the repo-wide changed-line map to the files this
@@ -283,9 +279,26 @@ func pkgDirOf(pkg string) string {
 
 // listedPackage is the slice of `go list` output the cache reads.
 type listedPackage struct {
-	ImportPath string   `json:"ImportPath"`
-	Dir        string   `json:"Dir"`
-	Deps       []string `json:"Deps"`
+	ImportPath string         `json:"ImportPath"`
+	Dir        string         `json:"Dir"`
+	Deps       []string       `json:"Deps"`
+	Error      *listedError   `json:"Error"`
+	DepsErrors []*listedError `json:"DepsErrors"`
+}
+
+type listedError struct {
+	Err string `json:"Err"`
+}
+
+// loadError is the package's own load error, else its closure's first, else "".
+func (p *listedPackage) loadError() string {
+	if p.Error != nil {
+		return p.Error.Err
+	}
+	if len(p.DepsErrors) > 0 && p.DepsErrors[0] != nil {
+		return p.DepsErrors[0].Err
+	}
+	return ""
 }
 
 // packageGraph indexes one `go list -deps -test ./...` so every package's
@@ -302,6 +315,8 @@ type packageGraph struct {
 	inDir map[string][]string
 	// dirs is inDir's key set, sorted, for subtree prefix scans.
 	dirs []string
+	// loadErr maps an import path to the load error on it or its closure.
+	loadErr map[string]string
 }
 
 // loadPackageGraph lists the module with test dependencies included. -test is
@@ -309,18 +324,17 @@ type packageGraph struct {
 // it changes what the package's own tests do, and the package's own tests are
 // what decide whether a mutant lives.
 //
-// Load failures cannot hide a change, which is why -e is not needed. A package
-// `go list` cannot parse keeps its directory in the listing but loses its Deps,
-// so it drops out of its dependents' closures — that changes their keys and
-// forces a miss instead of masking the edit. A dependency that vanishes from the
-// listing altogether is rejected outright by closureDirs. The command itself
-// fails only when the module cannot be resolved at all, and that disables the
-// cache for the whole run.
+// -e keeps one broken package from failing the whole listing: a package whose
+// own entry or dependency closure carries a load error is recorded, and
+// closureDirs refuses to fingerprint it, while every other package keeps its
+// key. A dependency that vanishes from the listing altogether is rejected the
+// same way. Only a module the command cannot resolve at all — no first-party
+// package listed — disables the cache and mid-run edit detection for the run.
 func loadPackageGraph(ctx context.Context, root string) (*packageGraph, error) {
-	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "-test", "-json=ImportPath,Dir,Deps", "./...")
+	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-deps", "-test", "-json=ImportPath,Dir,Deps,Error,DepsErrors", "./...")
 	cmd.Dir = root
-	// Without this, the WARN in newResultCache — the one diagnostic a developer
-	// gets when the cache turns itself off — reads only "exit status 1".
+	// Without this, the WARN that reports fingerprinting turned off — the one
+	// diagnostic a developer gets — reads only "exit status 1".
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
@@ -329,13 +343,15 @@ func loadPackageGraph(ctx context.Context, root string) (*packageGraph, error) {
 		if detail != "" {
 			detail = ": " + detail
 		}
-		return nil, fmt.Errorf("go list for the result cache: %w%s", err, detail)
+		return nil, fmt.Errorf("go list for the package fingerprint: %w%s", err, detail)
 	}
 	g := &packageGraph{
-		dirOf:  map[string]string{},
-		depsOf: map[string][]string{},
-		inDir:  map[string][]string{},
+		dirOf:   map[string]string{},
+		depsOf:  map[string][]string{},
+		inDir:   map[string][]string{},
+		loadErr: map[string]string{},
 	}
+	var firstErr string
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	for {
 		var p listedPackage
@@ -344,15 +360,8 @@ func loadPackageGraph(ctx context.Context, root string) (*packageGraph, error) {
 		} else if decErr != nil {
 			return nil, fmt.Errorf("parse go list output: %w", decErr)
 		}
-		if p.Dir == "" {
-			// Unresolvable: leave it out of dirOf so any dependent fails its key.
-			continue
-		}
-		rel := relativeDir(root, p.Dir)
-		g.dirOf[p.ImportPath] = rel
-		g.depsOf[p.ImportPath] = p.Deps
-		if rel != "" {
-			g.inDir[rel] = append(g.inDir[rel], p.ImportPath)
+		if msg := g.add(root, &p); msg != "" && firstErr == "" {
+			firstErr = ": " + msg
 		}
 	}
 	for d := range g.inDir {
@@ -360,9 +369,28 @@ func loadPackageGraph(ctx context.Context, root string) (*packageGraph, error) {
 	}
 	sort.Strings(g.dirs)
 	if len(g.dirs) == 0 {
-		return nil, errors.New("go list produced no first-party packages")
+		return nil, fmt.Errorf("go list for the package fingerprint produced no first-party packages%s", firstErr)
 	}
 	return g, nil
+}
+
+// add records one listed package and returns its load error, if any.
+func (g *packageGraph) add(root string, p *listedPackage) string {
+	msg := p.loadError()
+	if msg != "" {
+		g.loadErr[p.ImportPath] = msg
+	}
+	if p.Dir == "" {
+		// Unresolvable: leave it out of dirOf so any dependent fails its key.
+		return msg
+	}
+	rel := relativeDir(root, p.Dir)
+	g.dirOf[p.ImportPath] = rel
+	g.depsOf[p.ImportPath] = p.Deps
+	if rel != "" {
+		g.inDir[rel] = append(g.inDir[rel], p.ImportPath)
+	}
+	return msg
 }
 
 // relativeDir returns dir relative to root in slash form, or "" when dir is
@@ -396,6 +424,9 @@ func (g *packageGraph) closureDirs(pkgDir string) ([]string, error) {
 	}
 	set := map[string]bool{}
 	for _, importPath := range targets {
+		if loadErr := g.loadFailure(importPath); loadErr != nil {
+			return nil, loadErr
+		}
 		set[g.dirOf[importPath]] = true
 		for _, dep := range g.depsOf[importPath] {
 			dir, ok := g.dirOf[dep]
@@ -414,6 +445,19 @@ func (g *packageGraph) closureDirs(pkgDir string) ([]string, error) {
 	}
 	sort.Strings(dirs)
 	return dirs, nil
+}
+
+// loadFailure reports a load error on importPath or on any of its dependencies.
+func (g *packageGraph) loadFailure(importPath string) error {
+	if msg, broken := g.loadErr[importPath]; broken {
+		return fmt.Errorf("%s does not load: %s", importPath, msg)
+	}
+	for _, dep := range g.depsOf[importPath] {
+		if msg, broken := g.loadErr[dep]; broken {
+			return fmt.Errorf("dependency %s of %s does not load: %s", dep, importPath, msg)
+		}
+	}
+	return nil
 }
 
 // subtree lists every import path declared at or below pkgDir. "." is the whole
@@ -435,7 +479,11 @@ func (g *packageGraph) subtree(pkgDir string) []string {
 // because they are what kills mutants; testdata is included because a golden
 // file decides an outcome exactly as source does. Build-excluded .go files are
 // hashed too — over-invalidation costs a re-run, under-invalidation costs the gate.
-func hashPackageDir(h io.Writer, root, relDir string) error {
+//
+// stamp, when not nil, receives the size and modification time of every .go
+// file; testdata/ stays content-only, because a test may rewrite a fixture with
+// identical bytes while the engine runs it.
+func hashPackageDir(h, stamp io.Writer, root, relDir string) error {
 	dir := filepath.Join(root, filepath.FromSlash(relDir))
 	entries, err := os.ReadDir(dir) // sorted by name, so the digest is order-stable
 	if err != nil {
@@ -451,7 +499,7 @@ func hashPackageDir(h io.Writer, root, relDir string) error {
 				return walkErr
 			}
 		case strings.HasSuffix(e.Name(), ".go"):
-			if fileErr := hashFile(h, filepath.Join(dir, e.Name()), path.Join(relDir, e.Name())); fileErr != nil {
+			if fileErr := hashFile(h, stamp, filepath.Join(dir, e.Name()), path.Join(relDir, e.Name())); fileErr != nil {
 				return fileErr
 			}
 		}
@@ -473,30 +521,39 @@ func hashTree(h io.Writer, absRoot, label string) error {
 		if relErr != nil {
 			return relErr
 		}
-		return hashFile(h, p, path.Join(label, filepath.ToSlash(rel)))
+		return hashFile(h, nil, p, path.Join(label, filepath.ToSlash(rel)))
 	})
 }
 
 // hashOptionalFile folds a repo-level file in, recording its absence explicitly
 // so "no go.work" and "an empty go.work" are different keys.
-func hashOptionalFile(h io.Writer, abs, label string) error {
-	err := hashFile(h, abs, label)
+func hashOptionalFile(h, stamp io.Writer, abs, label string) error {
+	err := hashFile(h, stamp, abs, label)
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintf(h, "%s absent\n", label)
+		fmt.Fprintf(stamp, "%s absent\n", label)
 		return nil
 	}
 	return err
 }
 
-// hashFile writes "<label> <sha256>" into h. Digesting per file rather than
-// streaming raw bytes keeps the path and the content unambiguously separated,
-// so renaming a file cannot produce the same digest as editing it.
-func hashFile(h io.Writer, abs, label string) error {
+// hashFile writes "<label> <sha256>" into h, and "<label> <size> <mtime>" into
+// stamp when stamp is not nil. Digesting per file rather than streaming raw
+// bytes keeps the path and the content unambiguously separated, so renaming a
+// file cannot produce the same digest as editing it.
+func hashFile(h, stamp io.Writer, abs, label string) error {
 	f, err := os.Open(abs) // #nosec G304 -- paths come from `go list` output under the repo root, not user input
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	if stamp != nil {
+		info, statErr := f.Stat()
+		if statErr != nil {
+			return statErr
+		}
+		fmt.Fprintf(stamp, "%s %d %d\n", label, info.Size(), info.ModTime().UnixNano())
+	}
 	fileHash := sha256.New()
 	if _, copyErr := io.Copy(fileHash, f); copyErr != nil {
 		return copyErr
@@ -560,6 +617,6 @@ func pruneCache(dir string) {
 		if infoErr != nil || info.ModTime().After(cutoff) {
 			continue
 		}
-		_ = os.Remove(filepath.Join(dir, e.Name()))
+		_ = os.Remove(filepath.Join(dir, e.Name())) // #nosec G703 -- dir is <repo root>/.mutatediff-cache and the name comes from its own listing
 	}
 }
