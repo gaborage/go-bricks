@@ -97,7 +97,7 @@ func writeFile(t *testing.T, root, rel, body string) {
 func (f *cacheFixture) reload(t *testing.T) {
 	t.Helper()
 	f.out.Reset()
-	fp, err := newFingerprinter(t.Context(), f.engine, "")
+	fp, err := newFingerprinter(t.Context(), f.root, f.engine, "")
 	require.NoError(t, err)
 	f.fp = fp
 	f.cache = newResultCache(f.root)
@@ -319,9 +319,10 @@ func TestResultCacheDisablesItselfOnAnUnlistableTree(t *testing.T) {
 	files := moduleFiles()
 	delete(files, "go.mod") // no module: `go list ./...` cannot resolve anything
 
-	t.Chdir(writeModule(t, files))
+	root := writeModule(t, files)
+	t.Chdir(root)
 
-	fp, err := newFingerprinter(t.Context(), testEngine, "")
+	fp, err := newFingerprinter(t.Context(), root, testEngine, "")
 	require.Error(t, err, "a tree go list cannot resolve must not produce a fingerprinter")
 	// Attribution: the failure must come from the `go list` seam this test names,
 	// not from an earlier step failing for its own reasons. The second assertion
@@ -335,7 +336,7 @@ func TestResultCacheDisablesItselfOnAnUnlistableTree(t *testing.T) {
 	assert.False(t, cache.hit(appPkg, "key", map[string][]lineRange{}), "a disabled cache must never hit")
 
 	// run's wrapper turns the same failure into one WARN and goes on.
-	assert.Nil(t, fingerprintOrWarn(t.Context(), testEngine, "", &out))
+	assert.Nil(t, fingerprintOrWarn(t.Context(), root, testEngine, "", &out))
 	assert.Contains(t, out.String(), "WARN: cannot fingerprint the tree (go list for the package fingerprint")
 	assert.Contains(t, out.String(), "edits made during the run cannot be detected")
 }
@@ -349,10 +350,10 @@ func TestResultCacheRootsAtTheRepositoryTopLevel(t *testing.T) {
 	root := writeModule(t, moduleFiles())
 	t.Chdir(filepath.Join(root, "app"))
 
-	fp, err := newFingerprinter(t.Context(), testEngine, "")
+	got, err := repoRoot(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, root, fp.root, "the root must be the repository top level, not the working directory")
-	assert.Equal(t, filepath.Join(root, cacheDirName), newResultCache(fp.root).dir, "one cache directory at the top level, not one per invocation directory")
+	assert.Equal(t, root, got, "the root must be the repository top level, not the working directory")
+	assert.Equal(t, filepath.Join(root, cacheDirName), newResultCache(got).dir, "one cache directory at the top level, not one per invocation directory")
 }
 
 // TestMutateAllFailsWhenThePackageMovesMidRun: the engine tests mutants in the

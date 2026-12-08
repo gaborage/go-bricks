@@ -9,7 +9,8 @@ import (
 )
 
 // The test binary doubles as a fake engine: with helperModeEnv set, TestMain
-// runs the named mode instead of the tests.
+// runs the named mode instead of the tests. None of these names may start with
+// GREMLINS_, which run unsets.
 const (
 	helperModeEnv   = "MUTATEDIFF_TEST_HELPER"
 	helperFileEnv   = "MUTATEDIFF_TEST_FILE"

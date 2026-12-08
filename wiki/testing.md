@@ -644,6 +644,16 @@ The budget is applied once, on `mutatediff`'s own environment, so every
 descendant — gremlins, its coverage pass, and every mutant's `go test` —
 inherits the same share.
 
+Both make targets unset `GREMLINS_*` variables before the first engine call
+and pass `--config` with the repository's `.gremlins.yaml`. The engine reads
+typed settings from those variables, and one named for a parent key, such as
+`GREMLINS_UNLEASH`, zeroes every setting under it. Without `--config`, a config
+file in `/etc/gremlins` or the home directory would win over the repository's.
+`make mutate` names the variables it ignored, once per run, and leaves the
+Makefile's own `GREMLINS_VERSION` and `GREMLINS_CMD` set.
+`make mutate-baseline` unsets them in its recipe, after make has already
+expanded those two.
+
 ### Disk sandbox
 
 The same set-once-on-own-environment seam isolates the gate's disk footprint
