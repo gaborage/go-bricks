@@ -82,7 +82,8 @@ func TestJudgeWarnsRatherThanSilentlyPassingTimedOut(t *testing.T) {
 // TestClassDetectsAnAllTimeoutPackage covers the state the first nightly
 // baseline shipped 249 times in ./observability alone: mutants ran, every one
 // timed out, and gremlins still published a score. No verdict exists, so the
-// package cannot be reported as clean.
+// package cannot be reported as clean, and its class is not pkgJudged, which
+// keeps runEngine judging the engine's non-zero "no verdict" exit.
 func TestClassDetectsAnAllTimeoutPackage(t *testing.T) {
 	const allTimeout = `{"files":[{"file_name":"metrics.go","mutations":[
 		{"line":24,"type":"CONDITIONALS_NEGATION","status":"TIMED OUT"},
@@ -92,8 +93,8 @@ func TestClassDetectsAnAllTimeoutPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tallyReport: %v", err)
 	}
-	if tally.timedOut != 2 || tally.class() != pkgVacuous {
-		t.Errorf("tally = %+v class %v, want 2 timed out and pkgVacuous", tally, tally.class())
+	if tally.timedOut != 2 || tally.class() != pkgTimedOut {
+		t.Errorf("tally = %+v class %v, want 2 timed out and pkgTimedOut", tally, tally.class())
 	}
 }
 
@@ -186,52 +187,40 @@ func TestJudgePkgDirFormsEquivalent(t *testing.T) {
 	}
 }
 
-// TestJudgeFailsClosedOnSkipped guards a live footgun. gremlins' --diff mode
-// marks filtered-out mutants SKIPPED, and on this repo it marks EVERY mutant
-// SKIPPED because it matches git paths against the engine's temp workdir
-// (v0.5.1: --diff HEAD~1 over a committed one-line change in ./database skipped
-// all 747). If SKIPPED ever becomes a pass, adding that flag silently empties the
-// gate. It must stay an error.
+// TestJudgeFailsClosedOnSkipped: the engine's --diff marks every mutant outside
+// its own diff SKIPPED (v0.5.1 marked all 747 in ./database so, matching git
+// paths against its temp workdir). One on a changed line means the engine's
+// diff and the gate's disagree; if SKIPPED ever became a pass, that
+// disagreement would silently empty the gate.
 func TestJudgeFailsClosedOnSkipped(t *testing.T) {
 	const rep = `{"files":[{"file_name":"injection.go","mutations":[{"line":27,"type":"CONDITIONALS_NEGATION","status":"SKIPPED"}]}]}`
 	changed := map[string][]lineRange{"config/injection.go": {{Start: 26, End: 29}}}
-	if _, _, err := judge([]byte(rep), "./config", changed); err == nil {
-		t.Error("SKIPPED must fail closed, not pass — see the comment on judge")
+	_, _, err := judge([]byte(rep), "./config", changed)
+	const want = "the engine skipped a mutant on a changed line (config/injection.go:27): " +
+		"a //nomutant directive suppresses it, or the engine's diff disagrees with the gate's (a diff.external in git config does this)"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want the diff-disagreement failure", err)
 	}
 }
 
-// TestCountOnChangedLinesGatesTheExpensivePass backs the dry-run pre-check: only
-// mutants inside a changed range justify paying mutants x (build + suite).
-func TestCountOnChangedLinesGatesTheExpensivePass(t *testing.T) {
-	const dry = `{"files":[
-		{"file_name":"injection.go","mutations":[
-			{"line":27,"type":"CONDITIONALS_NEGATION","status":"RUNNABLE"},
-			{"line":44,"type":"CONDITIONALS_BOUNDARY","status":"NOT COVERED"},
-			{"line":900,"type":"ARITHMETIC_BASE","status":"RUNNABLE"}]},
-		{"file_name":"untouched.go","mutations":[
-			{"line":5,"type":"CONDITIONALS_NEGATION","status":"RUNNABLE"}]}]}`
-	changed := map[string][]lineRange{"config/injection.go": {{Start: 26, End: 29}, {Start: 44, End: 45}}}
-	got, err := countOnChangedLines([]byte(dry), "./config", changed)
-	if err != nil {
-		t.Fatalf("countOnChangedLines: %v", err)
-	}
-	// Lines 27 and 44 count; line 900 and the untouched file do not.
-	if got != 2 {
-		t.Errorf("countOnChangedLines = %d, want 2", got)
-	}
-	none, err := countOnChangedLines([]byte(dry), "./config", map[string][]lineRange{
-		"config/injection.go": {{Start: 100, End: 200}},
-	})
-	if err != nil || none != 0 {
-		t.Errorf("countOnChangedLines = (%d, %v), want (0, nil) so the package is skipped", none, err)
-	}
-}
-
+// TestJudgeFailsClosedOnUnknownStatus: RUNNABLE only ever came from a dry run,
+// which the gate no longer makes, so it is as unknown as a status from a future
+// engine.
 func TestJudgeFailsClosedOnUnknownStatus(t *testing.T) {
-	const rep = `{"files":[{"file_name":"injection.go","mutations":[{"line":27,"type":"CONDITIONALS_NEGATION","status":"SOMETHING NEW"}]}]}`
-	changed := map[string][]lineRange{"config/injection.go": {{Start: 26, End: 29}}}
-	if _, _, err := judge([]byte(rep), "./config", changed); err == nil {
-		t.Error("expected error for unrecognized mutant status")
+	changed := map[string][]lineRange{"pkg/a.go": {{Start: 1, End: 2}}}
+	for _, tc := range []struct {
+		name   string
+		status string
+	}{
+		{name: "runnable", status: "RUNNABLE"},
+		{name: "something_new", status: "SOMETHING NEW"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := judge([]byte(reportOf(tc.status)), "./pkg", changed)
+			if err == nil || !strings.Contains(err.Error(), "unrecognized mutant status") {
+				t.Errorf("err = %v, want an unrecognized-status failure", err)
+			}
+		})
 	}
 }
 
@@ -255,18 +244,38 @@ func TestJudgeErroredBlocks(t *testing.T) {
 	}
 }
 
+// judge is changedMutants then classify over a raw report.
+func judge(reportJSON []byte, pkgDir string, changed map[string][]lineRange) (failures, warnings []mutantVerdict, err error) {
+	rep, err := parseReport(reportJSON)
+	if err != nil {
+		return nil, nil, err
+	}
+	return classify(changedMutants(rep, pkgDir, changed))
+}
+
 // reportOf builds a one-file report with one mutant per status, on lines 1..n.
 func reportOf(statuses ...string) string {
+	return reportAt("a.go", 1, statuses...)
+}
+
+// reportAt builds a one-file report with one mutant per status, on consecutive
+// lines from first.
+func reportAt(file string, first int, statuses ...string) string {
 	ms := make([]string, len(statuses))
 	for i, st := range statuses {
-		ms[i] = fmt.Sprintf(`{"line":%d,"type":"X","status":%q}`, i+1, st)
+		ms[i] = fmt.Sprintf(`{"line":%d,"type":"X","status":%q}`, first+i, st)
 	}
-	return `{"files":[{"file_name":"a.go","mutations":[` + strings.Join(ms, ",") + `]}]}`
+	return `{"files":[{"file_name":` + fmt.Sprintf("%q", file) + `,"mutations":[` + strings.Join(ms, ",") + `]}]}`
+}
+
+// appReport puts its mutants on the cache fixture's changed lines of app/app.go.
+func appReport(statuses ...string) string {
+	return reportAt("app.go", 5, statuses...)
 }
 
 func TestTallyReportCountsEachStatus(t *testing.T) {
 	got, err := tallyReport([]byte(reportOf(statusKilled, statusLived, statusTimedOut, statusErrored, statusErrored,
-		statusNotViable, statusNotViable, statusNotViable, statusNotCovered)))
+		statusNotViable, statusNotViable, statusNotViable, statusNotCovered, statusSkipped, statusSkipped)))
 	if err != nil {
 		t.Fatalf("tallyReport: %v", err)
 	}
@@ -282,7 +291,9 @@ func TestReportTallyClass(t *testing.T) {
 		tally reportTally
 		want  pkgClass
 	}{
-		{name: "all_timed_out", tally: reportTally{timedOut: 2}, want: pkgVacuous},
+		{name: "all_timed_out", tally: reportTally{timedOut: 2}, want: pkgTimedOut},
+		{name: "timed_out_and_not_viable", tally: reportTally{timedOut: 1, notViable: 3}, want: pkgTimedOut},
+		{name: "timed_out_and_errored", tally: reportTally{timedOut: 3, errored: 1}, want: pkgVacuous},
 		{name: "all_errored", tally: reportTally{errored: 2}, want: pkgVacuous},
 		{name: "timed_out_errored_and_not_viable", tally: reportTally{timedOut: 1, errored: 1, notViable: 4}, want: pkgVacuous},
 		{name: "all_not_viable", tally: reportTally{notViable: 3}, want: pkgNoViable},
@@ -312,6 +323,8 @@ func TestNoVerdictMatchesOnlyVerdictlessReports(t *testing.T) {
 		{name: "killed_present", report: reportOf(statusTimedOut, statusKilled), want: false},
 		{name: "lived_present", report: reportOf(statusErrored, statusLived), want: false},
 		{name: "only_not_covered", report: reportOf(statusNotCovered), want: false},
+		{name: "all_skipped", report: reportOf(statusSkipped, statusSkipped), want: false},
+		{name: "timed_out_among_skipped", report: reportOf(statusSkipped, statusTimedOut), want: true},
 		{name: "empty_report", report: `{"files":[]}`, want: false},
 		{name: "unparsable_report", report: `{nope`, want: false},
 	}

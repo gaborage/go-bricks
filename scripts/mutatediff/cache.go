@@ -52,7 +52,7 @@ const (
 	// cacheSchema is folded into the key AND stored in the entry. Bump it
 	// whenever the entry format changes or a cached PASS starts meaning
 	// something different.
-	cacheSchema = 2
+	cacheSchema = 3
 	// cacheDirName sits at the repo root. The repo's .gitignore is an allowlist
 	// ("ignore everything, then un-ignore"), so this path is ignored without an
 	// entry of its own — and must stay that way. cache_test.go pins it.

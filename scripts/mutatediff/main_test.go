@@ -2,14 +2,25 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// testMergeBase stands in for the merge-base sha run computes.
+const testMergeBase = "0123456789abcdef0123456789abcdef01234567"
 
 func TestRunNoOpDiffExitsCleanWithoutEngine(t *testing.T) {
 	committedModule(t)
@@ -96,12 +107,17 @@ func TestReportVerdictNoViablePackageIsNotACleanSweep(t *testing.T) {
 	}{
 		{
 			name:     "no_viable_only",
-			v:        verdictSet{noViable: 1},
+			v:        verdictSet{noViablePkgs: 1},
 			wantLine: []string{"but 1 package(s) produced no viable mutant"},
 		},
 		{
+			name:     "every_mutant_timed_out",
+			v:        verdictSet{allTimedOutPkgs: 1},
+			wantLine: []string{"but 1 package(s) decided no mutant (every one timed out)"},
+		},
+		{
 			name: "no_viable_and_timed_out",
-			v:    verdictSet{noViable: 2, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
+			v:    verdictSet{noViablePkgs: 2, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
 			wantLine: []string{
 				"but 2 package(s) produced no viable mutant",
 				"but 1 timed out without a verdict",
@@ -214,7 +230,7 @@ func TestPkgVerdictClassifiesTheWholeReport(t *testing.T) {
 			name:      "no_viable",
 			report:    reportOf(statusNotViable, statusNotViable),
 			wantClass: pkgNoViable,
-			wantLog:   "WARN ./pkg: no mutant compiled (2 NOT VIABLE) — nothing in this package was tested; check the engine output if that is unexpected\n",
+			wantLog:   "WARN ./pkg: no mutant on the changed lines compiled (2 NOT VIABLE) — nothing was decided\n",
 		},
 		{
 			name:      "vacuous",
@@ -222,20 +238,21 @@ func TestPkgVerdictClassifiesTheWholeReport(t *testing.T) {
 			wantClass: pkgVacuous,
 			wantLog:   "mutatediff: ./pkg produced 1 timed-out and 2 errored mutants and zero verdicts\n",
 		},
+		{
+			name:      "timed_out",
+			report:    reportOf(statusTimedOut, statusSkipped, statusNotViable),
+			wantClass: pkgTimedOut,
+			wantLog:   "WARN ./pkg: every mutant the engine ran timed out (1 TIMED OUT) — nothing in this package was decided\n",
+		},
 		{name: "judged", report: reportOf(statusKilled, statusNotViable), wantClass: pkgJudged},
-		{name: "no_report", report: "", wantClass: pkgJudged},
-		{name: "unparsable_report", report: `{nope`, wantClass: pkgJudged},
+		{name: "nothing_ran", report: `{"files":[]}`, wantClass: pkgJudged},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tc.report != "" {
-				if err := os.WriteFile(reportPathFor("./pkg", dir), []byte(tc.report), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			tally, err := tallyReport([]byte(tc.report))
+			require.NoError(t, err)
 			var buf bytes.Buffer
-			class, _ := pkgVerdict("./pkg", dir, &buf)
+			class := pkgVerdict("./pkg", tally, &buf)
 			if class != tc.wantClass {
 				t.Errorf("class = %v, want %v", class, tc.wantClass)
 			}
@@ -259,31 +276,26 @@ func TestVerdictSetRecordCachesOnlyJudgedCleanPackages(t *testing.T) {
 		class        pkgClass
 		wantStore    bool
 		wantNoViable int
+		wantTimedOut int
 		wantUnjudged []unjudgedPkg
 	}{
 		{name: "judged_clean", class: pkgJudged, wantStore: true},
 		{name: "judged_with_warning", warnings: warn, class: pkgJudged},
 		{name: "judged_with_failure", failures: fail, class: pkgJudged},
 		{name: "no_viable", class: pkgNoViable, wantNoViable: 1},
+		{name: "every_mutant_timed_out", class: pkgTimedOut, wantTimedOut: 1},
 		{name: "vacuous", class: pkgVacuous, wantUnjudged: []unjudgedPkg{{pkg: "./pkg", timedOut: 1, errored: 2}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var v verdictSet
 			got := v.record("./pkg", tc.failures, tc.warnings, tc.class, reportTally{timedOut: 1, errored: 2})
-			if got != tc.wantStore {
-				t.Errorf("record = %v, want %v", got, tc.wantStore)
-			}
-			if v.noViable != tc.wantNoViable {
-				t.Errorf("noViable = %d, want %d", v.noViable, tc.wantNoViable)
-			}
-			if !reflect.DeepEqual(v.unjudged, tc.wantUnjudged) {
-				t.Errorf("unjudged = %#v, want %#v", v.unjudged, tc.wantUnjudged)
-			}
-			if len(v.failures) != len(tc.failures) || len(v.warnings) != len(tc.warnings) {
-				t.Errorf("record dropped verdicts: failures %d/%d, warnings %d/%d",
-					len(v.failures), len(tc.failures), len(v.warnings), len(tc.warnings))
-			}
+			assert.Equal(t, tc.wantStore, got, "record")
+			assert.Equal(t, tc.wantNoViable, v.noViablePkgs, "noViablePkgs")
+			assert.Equal(t, tc.wantTimedOut, v.allTimedOutPkgs, "allTimedOutPkgs")
+			assert.Equal(t, tc.wantUnjudged, v.unjudged, "unjudged")
+			assert.Len(t, v.failures, len(tc.failures), "record dropped failures")
+			assert.Len(t, v.warnings, len(tc.warnings), "record dropped warnings")
 		})
 	}
 }
@@ -331,21 +343,21 @@ func TestRunNoOpDiffLeavesEnvironmentAlone(t *testing.T) {
 	}
 }
 
-// TestMutatePackageSkipsWhenEngineWritesNoDryReport pins the constants-only
+// TestMutatePackageSkipsWhenEngineWritesNoReport pins the constants-only
 // package case: gremlins exits 0 without writing a report when a package has
 // no mutatable statements, and the gate must skip it rather than abort the
 // whole run. `true` reproduces that shape — zero exit, no report file.
-func TestMutatePackageSkipsWhenEngineWritesNoDryReport(t *testing.T) {
+func TestMutatePackageSkipsWhenEngineWritesNoReport(t *testing.T) {
 	var buf bytes.Buffer
-	_, _, ran, err := mutatePackage(t.Context(), []string{"true"}, "./internal/testutil",
-		t.TempDir(), map[string][]lineRange{}, realPassArgs(defaultCeilingFloor, 1), &buf)
+	res, err := mutatePackage(t.Context(), []string{"true"}, "./internal/testutil",
+		t.TempDir(), map[string][]lineRange{}, engineFlags(defaultCeilingFloor, 1, testMergeBase), &buf)
 	if err != nil {
 		t.Fatalf("want nil error for a zero-exit engine with no report, got %v", err)
 	}
-	if ran {
+	if res.ran {
 		t.Error("ran = true, want false when no mutants were executed")
 	}
-	if !strings.Contains(buf.String(), "no dry-run report") {
+	if !strings.Contains(buf.String(), "./internal/testutil produced no report (no mutatable statements), skipping") {
 		t.Errorf("skip reason not reported, output: %q", buf.String())
 	}
 }
@@ -357,12 +369,12 @@ func TestMutatePackageSkipsWhenEngineWritesNoDryReport(t *testing.T) {
 func TestMutatePackageUnavailableEngineStaysFatal(t *testing.T) {
 	var buf bytes.Buffer
 	missing := filepath.Join(t.TempDir(), "no-such-engine")
-	_, _, ran, err := mutatePackage(t.Context(), []string{missing}, "./scripts/mutatediff",
-		t.TempDir(), map[string][]lineRange{}, realPassArgs(defaultCeilingFloor, 1), &buf)
+	res, err := mutatePackage(t.Context(), []string{missing}, "./scripts/mutatediff",
+		t.TempDir(), map[string][]lineRange{}, engineFlags(defaultCeilingFloor, 1, testMergeBase), &buf)
 	if err == nil {
 		t.Fatal("want an error from an engine binary that does not exist")
 	}
-	if ran {
+	if res.ran {
 		t.Error("ran = true, want false when the engine never started")
 	}
 	if strings.Contains(buf.String(), "skipping") {
@@ -376,33 +388,34 @@ func TestMutatePackageUnavailableEngineStaysFatal(t *testing.T) {
 func TestMutatePackageReportsFailureAsNotRun(t *testing.T) {
 	var buf bytes.Buffer
 	// An engine that cannot run at all fails before any verdict; the point here is
-	// only that the arity carries a ran flag the caller can branch on.
-	_, _, ran, err := mutatePackage(t.Context(), []string{"false"}, "./scripts/mutatediff",
-		t.TempDir(), map[string][]lineRange{}, realPassArgs(defaultCeilingFloor, 1), &buf)
+	// only that the result carries a ran flag the caller can branch on.
+	res, err := mutatePackage(t.Context(), []string{"false"}, "./scripts/mutatediff",
+		t.TempDir(), map[string][]lineRange{}, engineFlags(defaultCeilingFloor, 1, testMergeBase), &buf)
 	if err == nil {
 		t.Fatal("want an error from an engine that cannot produce a report")
 	}
-	if ran {
+	if res.ran {
 		t.Error("ran = true, want false when the engine never executed mutants")
 	}
 }
 
 func TestRunEngineJudgesNoVerdictReportOnNonZeroExit(t *testing.T) {
-	rep := reportOf(statusErrored)
-	reportPath := filepath.Join(t.TempDir(), "r.json")
-	if err := os.WriteFile(reportPath, []byte(rep), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	got, err := runEngine(t.Context(), []string{"false"}, "./pkg", reportPath, nil, &buf)
-	if err != nil {
-		t.Fatalf("runEngine: %v", err)
-	}
-	if string(got) != rep {
-		t.Errorf("report = %q, want %q", got, rep)
-	}
-	if !strings.Contains(buf.String(), "no verdict in its report") {
-		t.Errorf("missing no-verdict notice, output: %q", buf.String())
+	for _, rep := range []string{reportOf(statusErrored), reportOf(statusSkipped, statusTimedOut)} {
+		reportPath := filepath.Join(t.TempDir(), "r.json")
+		if err := os.WriteFile(reportPath, []byte(rep), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		got, err := runEngine(t.Context(), []string{"false"}, "./pkg", reportPath, nil, &buf)
+		if err != nil {
+			t.Fatalf("runEngine: %v", err)
+		}
+		if string(got) != rep {
+			t.Errorf("report = %q, want %q", got, rep)
+		}
+		if !strings.Contains(buf.String(), "no verdict in its report") {
+			t.Errorf("missing no-verdict notice, output: %q", buf.String())
+		}
 	}
 }
 
@@ -430,7 +443,7 @@ func TestRunEngineNonZeroExitStaysFatal(t *testing.T) {
 				t.Fatalf("err = %v, want an engine failure", err)
 			}
 			if errors.Is(err, errMissingReport) {
-				t.Errorf("non-zero exit tagged errMissingReport, which the dry run treats as a skip: %v", err)
+				t.Errorf("non-zero exit tagged errMissingReport, which mutatePackage treats as a skip: %v", err)
 			}
 		})
 	}
@@ -451,17 +464,18 @@ func TestRunEngineStartFailureStaysFatal(t *testing.T) {
 	}
 }
 
-// TestRealPassArgsCarriesTheFloor pins that the pass which executes mutants
-// carries the ceiling rule, and the worker flag only when one was asked for.
-func TestRealPassArgsCarriesTheFloor(t *testing.T) {
+// TestEngineFlagsCarryTheFloorAndTheDiff pins that the gate's run carries the
+// ceiling rule and the diff, and the worker flag only when one was asked for.
+func TestEngineFlagsCarryTheFloorAndTheDiff(t *testing.T) {
 	floor := 45 * time.Second
-	got := realPassArgs(floor, 2)
-	want := []string{coefficientFlag, "3", timeoutMinFlag, "45s", workersFlag, "2"}
+	got := engineFlags(floor, 2, testMergeBase)
+	want := []string{coefficientFlag, "3", timeoutMinFlag, "45s", diffFlag, testMergeBase, workersFlag, "2"}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("realPassArgs(45s, 2) = %v, want %v", got, want)
+		t.Errorf("engineFlags(45s, 2) = %v, want %v", got, want)
 	}
-	if got := realPassArgs(floor, 0); !reflect.DeepEqual(got, gremlinsTimeoutArgs(floor)) {
-		t.Errorf("realPassArgs(45s, 0) = %v, want exactly %v", got, gremlinsTimeoutArgs(floor))
+	want = append(gremlinsTimeoutArgs(floor), diffFlag, testMergeBase)
+	if got := engineFlags(floor, 0, testMergeBase); !reflect.DeepEqual(got, want) {
+		t.Errorf("engineFlags(45s, 0) = %v, want exactly %v", got, want)
 	}
 }
 
@@ -549,7 +563,7 @@ func TestReportPathForIsInjectiveAndContained(t *testing.T) {
 func TestReportVerdictOfAnIncompleteRunNeverCloses(t *testing.T) {
 	for _, v := range []verdictSet{
 		{incomplete: true},
-		{incomplete: true, noViable: 1, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
+		{incomplete: true, noViablePkgs: 1, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
 	} {
 		var buf bytes.Buffer
 		reportVerdict(&v, &buf)
@@ -567,4 +581,376 @@ func TestFakeEngineRejectsAnUnknownMode(t *testing.T) {
 	if err == nil || errors.Is(err, errMissingReport) {
 		t.Errorf("err = %v, want an engine failure", err)
 	}
+}
+
+// TestMutateAllRunsTheEngineOncePerPackageWithTheDiff: one engine run per
+// package, narrowed to the merge-base by --diff, and no dry run.
+func TestMutateAllRunsTheEngineOncePerPackageWithTheDiff(t *testing.T) {
+	f := newCacheFixture(t)
+	engine := helperEngine(t, "touch")
+	t.Setenv(helperReportEnv, appReport(statusKilled))
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv(helperArgsEnv, argsFile)
+	var out bytes.Buffer
+	gr := &gateRun{engineArgs: engine, reportDir: t.TempDir(), changed: f.changed, engineFlags: engineFlags(defaultCeilingFloor, 1, testMergeBase), fp: f.fp, cache: f.cache, out: &out}
+
+	v, err := gr.mutateAll(t.Context(), []string{appPkg, "./lib"})
+	require.NoError(t, err, "output: %s", out.String())
+	assert.Empty(t, v.failures)
+	raw, err := os.ReadFile(argsFile) // #nosec G304 -- test-owned temp path
+	require.NoError(t, err)
+	calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	require.Len(t, calls, 2, "one engine run per package")
+	for _, call := range calls {
+		assert.Contains(t, call, " "+diffFlag+" "+testMergeBase+" ")
+		assert.NotContains(t, call, "--dry-run")
+	}
+	assert.Contains(t, out.String(), "mutatediff: mutating ./app\nmutatediff: ./app has 1 mutants on changed lines\n")
+	assert.Contains(t, out.String(), "mutatediff: mutating ./lib\nmutatediff: ./lib has no mutants on changed lines, skipping\n")
+}
+
+// TestMutatePackageFailsWhenTheEngineSkipsAChangedLine: SKIPPED on a changed
+// line means the engine's diff and the gate's disagree; SKIPPED anywhere else is
+// the narrowing working.
+func TestMutatePackageFailsWhenTheEngineSkipsAChangedLine(t *testing.T) {
+	changed := map[string][]lineRange{"pkg/a.go": {{Start: 1, End: 2}}}
+	cases := []struct {
+		name    string
+		report  string
+		wantErr string
+	}{
+		{
+			name:   "skipped_on_a_changed_line",
+			report: reportOf(statusSkipped, statusKilled),
+			wantErr: "judge report for ./pkg: the engine skipped a mutant on a changed line (pkg/a.go:1): " +
+				"a //nomutant directive suppresses it, or the engine's diff disagrees with the gate's (a diff.external in git config does this)",
+		},
+		{name: "skipped_off_the_changed_lines", report: reportOf(statusKilled, statusSkipped, statusSkipped)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := helperEngine(t, "touch")
+			t.Setenv(helperReportEnv, tc.report)
+			var out bytes.Buffer
+			res, err := mutatePackage(t.Context(), engine, "./pkg", t.TempDir(), changed, nil, &out)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				assert.False(t, res.ran)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, res.ran)
+			assert.Empty(t, res.failures)
+			assert.Empty(t, res.warnings)
+		})
+	}
+}
+
+// TestMutateAllSkipsAPackageWithNoMutantsOnChangedLines: the engine may decide
+// mutants outside the gate's lines (a survivor here), but with none on them the
+// package is skipped: no verdict and no cooldown, and cached as a clean pass.
+func TestMutateAllSkipsAPackageWithNoMutantsOnChangedLines(t *testing.T) {
+	f := newCacheFixture(t)
+	engine := helperEngine(t, "touch")
+	t.Setenv(helperReportEnv, reportAt("app.go", 20, statusSkipped, statusLived, statusTimedOut))
+	cooled := 0
+	th := throttle{cooldown: time.Minute, sleep: func(context.Context, time.Duration) error {
+		cooled++
+		return nil
+	}}
+	var out bytes.Buffer
+	gr := &gateRun{engineArgs: engine, reportDir: t.TempDir(), changed: f.changed, th: th, fp: f.fp, cache: f.cache, out: &out}
+
+	v, err := gr.mutateAll(t.Context(), []string{appPkg, "./lib"})
+	require.NoError(t, err, "output: %s", out.String())
+	assert.Contains(t, out.String(), "mutatediff: ./app has no mutants on changed lines, skipping\n")
+	assert.Zero(t, cooled, "a skipped package costs no cooldown")
+	assert.Equal(t, verdictSet{}, v, "a skipped package records no verdict")
+	f.reload(t)
+	assert.True(t, f.cache.hit(appPkg, f.key(t), f.changed), "the skip is stored as a clean pass")
+}
+
+// TestMutateAllVerdictPerPackageShape runs one package through the gate and
+// its closing verdict. A package whose only decided mutants timed out warns and
+// is never cached or called clean, while ERRORED still blocks.
+func TestMutateAllVerdictPerPackageShape(t *testing.T) {
+	const clean = "mutatediff: all mutants on changed lines killed"
+	cases := []struct {
+		name       string
+		report     string
+		wantCode   int
+		wantLines  []string
+		wantAbsent []string
+		wantCached bool
+	}{
+		{
+			name:       "killed",
+			report:     appReport(statusKilled),
+			wantLines:  []string{clean},
+			wantCached: true,
+		},
+		{
+			name:   "every_mutant_timed_out",
+			report: reportAt("app.go", 8, statusTimedOut, statusSkipped),
+			wantLines: []string{
+				"WARN timed out (indeterminate — the mutant may hang the code, or the ceiling was too tight): app/app.go:8 X",
+				"WARN ./app: every mutant the engine ran timed out (1 TIMED OUT) — nothing in this package was decided",
+				"but 1 package(s) decided no mutant (every one timed out)",
+			},
+			wantAbsent: []string{clean, "FAIL"},
+		},
+		{
+			name:       "timed_out_off_the_changed_lines_is_not_judged",
+			report:     reportAt("app.go", 8, statusNotCovered, statusTimedOut),
+			wantLines:  []string{"WARN not covered: app/app.go:8 X"},
+			wantAbsent: []string{"decided no mutant", "nothing in this package was decided"},
+		},
+		{
+			name:       "errored_in_an_excluded_path_is_not_judged",
+			report:     `{"files":[{"file_name":"app.go","mutations":[{"line":5,"type":"X","status":"KILLED"}]},{"file_name":"containers/c.go","mutations":[{"line":5,"type":"X","status":"ERRORED"}]}]}`,
+			wantLines:  []string{clean},
+			wantCached: true,
+		},
+		{
+			name:       "killed_off_the_changed_lines_hides_no_not_viable_set",
+			report:     `{"files":[{"file_name":"app.go","mutations":[{"line":5,"type":"X","status":"NOT VIABLE"},{"line":30,"type":"X","status":"KILLED"}]}]}`,
+			wantLines:  []string{"WARN ./app: no mutant on the changed lines compiled (1 NOT VIABLE) — nothing was decided", "but 1 package(s) produced no viable mutant"},
+			wantAbsent: []string{clean},
+		},
+		{
+			name:       "killed_off_the_changed_lines_hides_no_timed_out_set",
+			report:     `{"files":[{"file_name":"app.go","mutations":[{"line":5,"type":"X","status":"TIMED OUT"},{"line":30,"type":"X","status":"KILLED"}]}]}`,
+			wantLines:  []string{"WARN ./app: every mutant the engine ran timed out (1 TIMED OUT) — nothing in this package was decided", "but 1 package(s) decided no mutant (every one timed out)"},
+			wantAbsent: []string{clean},
+		},
+		{
+			name:       "killed_and_timed_out",
+			report:     appReport(statusKilled, statusTimedOut),
+			wantLines:  []string{"WARN timed out", "but 1 timed out without a verdict"},
+			wantAbsent: []string{clean, "decided no mutant", "nothing in this package was decided"},
+		},
+		{
+			name:       "errored",
+			report:     appReport(statusErrored, statusTimedOut),
+			wantCode:   1,
+			wantLines:  []string{"FAIL the engine returned no verdict for these packages", "FAIL mutants on changed lines the engine could not run to a verdict (ERRORED):\n  app/app.go:5 X"},
+			wantAbsent: []string{clean},
+		},
+		{
+			name:      "not_covered",
+			report:    appReport(statusKilled, statusNotCovered),
+			wantLines: []string{"WARN not covered: app/app.go:6 X"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCacheFixture(t)
+			engine := helperEngine(t, "touch")
+			t.Setenv(helperReportEnv, tc.report)
+			var out bytes.Buffer
+			gr := &gateRun{engineArgs: engine, reportDir: t.TempDir(), changed: f.changed, fp: f.fp, cache: f.cache, out: &out}
+
+			v, err := gr.mutateAll(t.Context(), []string{appPkg})
+			require.NoError(t, err, "output: %s", out.String())
+			assert.Equal(t, tc.wantCode, reportVerdict(&v, &out))
+			for _, line := range tc.wantLines {
+				assert.Contains(t, out.String(), line)
+			}
+			for _, line := range tc.wantAbsent {
+				assert.NotContains(t, out.String(), line)
+			}
+			matches, globErr := filepath.Glob(filepath.Join(f.root, cacheDirName, "*.json"))
+			require.NoError(t, globErr)
+			assert.Equal(t, tc.wantCached, len(matches) == 1, "cache entries: %v", matches)
+		})
+	}
+}
+
+func TestGitViewEnvAppendsAfterTheCallersConfig(t *testing.T) {
+	overridesFrom := func(first int) []string {
+		pairs := [][2]string{
+			{"color.diff", "false"},
+			{"color.ui", "false"},
+			{"diff.noprefix", "false"},
+			{"diff.mnemonicPrefix", "false"},
+			{"diff.srcPrefix", "a/"},
+			{"diff.dstPrefix", "b/"},
+			{"diff.renames", "false"},
+			{"diff.interHunkContext", "0"},
+			{"core.quotePath", "false"},
+		}
+		var kv []string
+		for i, pair := range pairs {
+			kv = append(kv, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", first+i, pair[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", first+i, pair[1]))
+		}
+		return append(kv, fmt.Sprintf("GIT_CONFIG_COUNT=%d", first+len(pairs)))
+	}
+	callerKeys := []string{"GIT_CONFIG_KEY_0=core.pager", "GIT_CONFIG_VALUE_0=cat", "GIT_CONFIG_KEY_1=diff.noprefix", "GIT_CONFIG_VALUE_1=true"}
+	cases := []struct {
+		name    string
+		environ []string
+		want    []string
+	}{
+		{
+			name:    "after_the_callers_count",
+			environ: slices.Concat([]string{"PATH=/bin", "GIT_CONFIG_COUNT=2"}, callerKeys, []string{"GIT_EXTERNAL_DIFF=difft", "GIT_DIFF_OPTS=-u9", "GIT_CONFIG_PARAMETERS='diff.dstprefix'='z/'"}),
+			want:    slices.Concat([]string{"PATH=/bin"}, callerKeys, overridesFrom(2)),
+		},
+		{name: "no_count", environ: []string{"PATH=/bin"}, want: slices.Concat([]string{"PATH=/bin"}, overridesFrom(0))},
+		// git reads an empty count as zero and ignores the keys behind it.
+		{name: "empty_count", environ: []string{"GIT_CONFIG_COUNT=", "GIT_CONFIG_KEY_0=diff.noprefix"}, want: slices.Concat([]string{"GIT_CONFIG_KEY_0=diff.noprefix"}, overridesFrom(0))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, gitViewEnv(tc.environ))
+		})
+	}
+}
+
+// TestGitViewEnvMatchesNamesAsTheOSDoes: git on Windows reads environment names
+// case-insensitively, elsewhere it ignores a lower-case variant.
+func TestGitViewEnvMatchesNamesAsTheOSDoes(t *testing.T) {
+	got := gitViewEnv([]string{"git_external_diff=difft", "git_config_count=3"})
+	if runtime.GOOS == "windows" {
+		assert.Equal(t, "GIT_CONFIG_KEY_3=color.diff", got[0])
+		assert.Equal(t, "GIT_CONFIG_COUNT=12", got[len(got)-1])
+		return
+	}
+	assert.Equal(t, []string{"git_external_diff=difft", "git_config_count=3"}, got[:2])
+	assert.Equal(t, "GIT_CONFIG_COUNT=9", got[len(got)-1])
+}
+
+// TestGitViewEnvRestoresAPlainDiff runs git itself under a hostile diff setup:
+// the patch must come back with a/ and b/ prefixes, uncolored, from git's own
+// diff rather than an external tool.
+func TestGitViewEnvRestoresAPlainDiff(t *testing.T) {
+	root, _ := committedModule(t)
+	writeFile(t, root, libSource, moduleFiles()[libSource]+"\n// Triple returns n tripled.\nfunc Triple(n int) int { return n * 3 }\n")
+	commitAll(t, root)
+	t.Setenv("GIT_EXTERNAL_DIFF", "echo external")
+	t.Setenv("GIT_DIFF_OPTS", "--unified=9")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'diff.dstprefix'='z/'")
+	hostile := [][2]string{
+		{"diff.mnemonicPrefix", "true"},
+		{"diff.noprefix", "true"},
+		{"color.ui", "always"},
+		{"color.diff", "always"},
+		{"diff.srcPrefix", "x/"},
+		{"diff.interHunkContext", "10"},
+		{"core.quotePath", "true"},
+	}
+	t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(hostile)))
+	for i, kv := range hostile {
+		t.Setenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", i), kv[0])
+		t.Setenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", i), kv[1])
+	}
+
+	got, err := gitOutput(t.Context(), "diff", "HEAD~1", "HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, got, "--- a/lib/lib.go\n+++ b/lib/lib.go\n@@ -2,3 +2,6 @@")
+	assert.NotContains(t, got, "external")
+	assert.NotContains(t, got, "\x1b[")
+}
+
+func TestCheckGitConfigCountAcceptsOnlyPlainNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		ok    bool
+	}{
+		{name: "empty", value: "", ok: true},
+		{name: "digits", value: "2", ok: true},
+		{name: "leading_zero", value: "007", ok: true},
+		{name: "leading_space", value: " 1"},
+		{name: "trailing_space", value: "1 "},
+		{name: "plus_sign", value: "+1"},
+		{name: "negative", value: "-1"},
+		{name: "word", value: "x"},
+		{name: "overflow", value: "99999999999999999999"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(gitConfigCount, tc.value)
+			err := checkGitConfigCount()
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, fmt.Sprintf("GIT_CONFIG_COUNT=%q is not a plain number; unset it and re-run", tc.value))
+		})
+	}
+}
+
+// TestRunRefusesAnAmbiguousGitConfigCount: the check comes before any git call
+// or setup.
+func TestRunRefusesAnAmbiguousGitConfigCount(t *testing.T) {
+	t.Setenv(ceilingFloorEnv, "")
+	t.Setenv(gitConfigCount, "+1")
+	var out bytes.Buffer
+	var code int
+	stderr := captureStderr(t, func() { code = run(t.Context(), "false", "HEAD", throttle{}, false, &out) })
+	assert.Equal(t, 2, code)
+	assert.Equal(t, "mutatediff: GIT_CONFIG_COUNT=\"+1\" is not a plain number; unset it and re-run\n", stderr)
+	assert.Empty(t, out.String())
+}
+
+// TestGateDiffAndTheEngineDiffAgreeOnAMovedFile: a file renamed into scope with
+// one edit is wholly changed for the gate (whose *.go pathspec cannot pair the
+// rename) and must be for the engine's pathspec-free diff too, or every other
+// line's mutants come back SKIPPED on lines the gate judges.
+func TestGateDiffAndTheEngineDiffAgreeOnAMovedFile(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root, _ := committedModule(t)
+	var body strings.Builder
+	body.WriteString("package lib\n")
+	for i := range 20 {
+		fmt.Fprintf(&body, "\n// F%d returns %d.\nfunc F%d() int { return %d }\n", i, i, i, i)
+	}
+	writeFile(t, root, "lib/gen.go.txt", body.String())
+	base := commitAll(t, root)
+	git(t, root, "mv", "lib/gen.go.txt", "lib/gen.go")
+	writeFile(t, root, "lib/gen.go", strings.Replace(body.String(), "return 3 }", "return 33 }", 1))
+	head := commitAll(t, root)
+	lines := strings.Count(body.String(), "\n")
+
+	gate, err := gateDiff(t.Context(), base, head)
+	require.NoError(t, err)
+	assert.Equal(t, []lineRange{{Start: 1, End: lines + 1}}, gate["lib/gen.go"])
+
+	engineView, err := gitOutput(t.Context(), "-C", filepath.Join(root, "lib"), "diff", "--relative", "--merge-base", base)
+	require.NoError(t, err)
+	engine, err := parseUnifiedDiff(engineView)
+	require.NoError(t, err)
+	assert.Equal(t, gate["lib/gen.go"], engine["gen.go"])
+}
+
+// TestGateDiffKeepsNearbyEditsApartAndReadsUnusualNames runs git with a
+// configured inter-hunk context, under which -U0 alone fuses edits on lines 2
+// and 5 into one hunk that takes in lines the engine never tests, and over a
+// non-ASCII name, which git otherwise quotes.
+func TestGateDiffKeepsNearbyEditsApartAndReadsUnusualNames(t *testing.T) {
+	root, _ := committedModule(t)
+	const before = "package lib\n\nvar a = 1\nvar b = 2\nvar c = 3\nvar d = 4\n"
+	writeFile(t, root, "lib/near.go", before)
+	base := commitAll(t, root)
+	writeFile(t, root, "lib/near.go", strings.NewReplacer("a = 1", "a = 10", "d = 4", "d = 40").Replace(before))
+	writeFile(t, root, "lib/café.go", "package lib\n\nvar e = 5\n")
+	head := commitAll(t, root)
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", "diff.interHunkContext")
+	t.Setenv("GIT_CONFIG_VALUE_0", "10")
+	t.Setenv("GIT_CONFIG_KEY_1", "core.quotePath")
+	t.Setenv("GIT_CONFIG_VALUE_1", "true")
+
+	got, err := gateDiff(t.Context(), base, head)
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]lineRange{
+		"lib/near.go": {{Start: 3, End: 4}, {Start: 6, End: 7}},
+		"lib/café.go": {{Start: 1, End: 4}},
+	}, got)
+
+	engineView, err := gitOutput(t.Context(), "-C", filepath.Join(root, "lib"), "diff", "--relative", "--merge-base", base)
+	require.NoError(t, err)
+	engine, err := parseUnifiedDiff(engineView)
+	require.NoError(t, err)
+	assert.Equal(t, got["lib/café.go"], engine["café.go"], "the engine's diff names the file the same way")
 }

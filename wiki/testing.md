@@ -604,28 +604,51 @@ and applies this policy to mutants that land on changed lines:
 | `NOT COVERED` | warn | Coverage is SonarCloud's gate; no double-gating |
 | `TIMED OUT` | warn | Indeterminate — see the timeout ceiling below |
 | `KILLED` | pass | |
+| `SKIPPED` | **fail** (exit 2) | A `//nomutant` directive suppresses it, or the engine's diff disagrees with the gate's (a `diff.external` in git config does this) |
 
-Additionally, a package for which the engine returns **mutants that timed out
-or errored and not one `KILLED` or `LIVED`** fails the gate outright. That state
-means nothing was tested, and it is what the ceiling arithmetic below exists to
-prevent. A package in which **no mutant compiled** (every one `NOT VIABLE`) only
-warns — a package whose sole mutants cannot compile is a legitimate result — but
-nothing in it was tested, so it is never cached and the run never ends on the
-clean-sweep line.
+Additionally, a package for which the engine returns **errored mutants and not
+one `KILLED` or `LIVED`** fails the gate outright: nothing was tested. A package
+in which **every mutant the engine ran timed out** only warns — under the
+narrowed run that is often a single indeterminate mutant — and so does one in
+which **no mutant the engine ran compiled** (every one `NOT VIABLE`). In
+both, nothing was decided, so the package is never cached and the run never
+ends on the clean-sweep line.
 
 From gremlins v0.8.0 the engine exits non-zero when no mutant reached a verdict.
 The gate recognizes that case from the report itself, not the exit status
 (which `go run` would flatten), and judges the report rather than aborting.
 
-Each package is dry-run first (mutants enumerated, none executed). If no mutant
-lands on a changed line the package is **skipped and the gate passes** — an
-intended pass-without-running, not a vacuous one. gremlins mutates the whole
-subtree it is pointed at while the gate judges only changed lines, so a one-line
-edit in `./database` would otherwise run 616 mutants to rule on a handful; a
-comment-only edit there costs one coverage pass (the package's real suite)
-instead of mutants × (build + suite). The skip is sound because `judge` and
-the pre-check share one selector (`changedMutants`), so the set skipped is exactly
-the set that would have been discarded.
+Each package gets one engine run with `--diff <merge-base>`: gremlins tests only
+the mutants on lines its own `git diff --merge-base` reports changed and writes
+every other one as `SKIPPED`, so a one-line edit in `./database` runs a handful
+of mutants instead of 616. The gate still judges only the lines of its own
+`merge-base..HEAD` diff (`changedMutants`) and ignores anything else the engine
+decided, including when it classes a package as all-timed-out or no-viable.
+gremlins prints `Warning: --diff without --fail-on …` on every narrowed run;
+the wrapper judges `TIMED OUT` and `ERRORED` itself, so the warning does not
+apply. When no mutant lands on a changed line the package is **skipped and
+the gate passes** — an intended pass-without-running, not a vacuous one — at
+the cost of one coverage pass, with no cooldown, and it is cached as a clean
+pass.
+
+Both diffs must read the same hunks, so `mutatediff` runs its own git calls and
+the engine with `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS` and `GIT_CONFIG_PARAMETERS`
+removed, and with `color.diff`, `color.ui`, `diff.noprefix`,
+`diff.mnemonicPrefix`, `diff.renames` and `core.quotePath` forced off,
+`diff.interHunkContext` forced to 0 and `diff.srcPrefix`/`diff.dstPrefix`
+forced to `a/`/`b/` through `GIT_CONFIG_COUNT` overrides numbered after any the
+caller set. Removing `GIT_CONFIG_PARAMETERS` also means settings given as
+`git -c … <command>` around `make mutate` (`safe.directory`, say) reach neither
+the gate's git calls nor the engine and its test children. A `GIT_CONFIG_COUNT` that is set but not
+plain digits stops the run, since git and the wrapper could number it
+differently. Its own diff also passes `--no-ext-diff`, `--no-renames`,
+`--inter-hunk-context=0` and the two prefixes, and reads each hunk's body by
+the counts in its header; a header with any other prefix, or a file name git
+still quotes (one holding a tab, quote, backslash or newline), stops the run. With renames
+off, a moved file counts as wholly changed on both sides. A `diff.external` in
+git config cannot be overridden this way (git runs an empty value as a
+command), so the `SKIPPED` rule is the backstop. `make mutate-baseline` never
+passes `--diff`: the nightly baseline mutates whole packages.
 
 Knobs (all `?=`, so the environment overrides):
 
@@ -703,7 +726,9 @@ doing work twice:
 
 - **PASS only, and only a *fully* clean pass.** A surviving mutant is never
   stored, nor is an `ERRORED` one — and neither is a `NOT COVERED` or
-  `TIMED OUT` one, a vacuous package, or a package in which no mutant compiled.
+  `TIMED OUT` one, a vacuous package, or a package in which every mutant timed
+  out or none compiled. A package with no mutant on a changed line is stored:
+  that is read from the report's full enumeration, so it is a clean pass.
   A timeout is indeterminate and load-dependent, so freezing one into
   the cache would let a machine under thermal load mint a permanent pass for a
   mutant that was never evaluated. Refusing every non-clean verdict also keeps
@@ -756,8 +781,10 @@ That status is excluded from both of gremlins' published metrics
 so the failure is invisible in the score. The first nightly baseline
 (run `30423362023`) published a clean 86.2% efficacy over a run in which 38% of
 mutants never produced a verdict — `observability` alone produced 241 timeouts
-and zero verdicts. That is why the gate fails a package with no verdict and why
-the ceiling has a floor.
+and zero verdicts. That is why the ceiling has a floor, and why a package with no
+`KILLED` or `LIVED` mutant never passes silently: it fails when one `ERRORED`,
+and when they all timed out or none compiled it warns, is never cached, and the
+run does not end on the clean-sweep line.
 
 The rule, from gremlins v0.8.0, whose coverage pass runs with `-count=1` and so
 times the real suite: the engine computes `max(suite, 1s) × coefficient`, raises

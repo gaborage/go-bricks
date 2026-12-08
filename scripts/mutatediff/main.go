@@ -14,7 +14,9 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -78,6 +80,9 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if floorErr != nil {
 		return fail("%v", floorErr)
 	}
+	if countErr := checkGitConfigCount(); countErr != nil {
+		return fail("%v", countErr)
+	}
 	head, err := gitOutput(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		return fail("%v", err)
@@ -86,13 +91,9 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if err != nil {
 		return fail("%v", err)
 	}
-	diff, err := gitOutput(ctx, "diff", "-U0", "--no-color", mergeBase, head, "--", "*.go")
+	parsed, err := gateDiff(ctx, mergeBase, head)
 	if err != nil {
 		return fail("%v", err)
-	}
-	parsed, perr := parseUnifiedDiff(diff)
-	if perr != nil {
-		return fail("%v", perr)
 	}
 	if atErr := requireTreeAtHead(ctx, head); atErr != nil {
 		return fail("%v", atErr)
@@ -137,15 +138,15 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	}
 	fp := fingerprintOrWarn(ctx, root, engine, callerGoflags, out)
 	gr := &gateRun{
-		engineArgs: pinnedArgs,
-		reportDir:  reportDir,
-		changed:    changed,
-		realArgs:   realPassArgs(floor, b.workers),
-		th:         th,
-		fp:         fp,
-		head:       head,
-		cache:      resolveCache(useCache, fp, out),
-		out:        out,
+		engineArgs:  pinnedArgs,
+		reportDir:   reportDir,
+		changed:     changed,
+		engineFlags: engineFlags(floor, b.workers, mergeBase),
+		th:          th,
+		fp:          fp,
+		head:        head,
+		cache:       resolveCache(useCache, fp, out),
+		out:         out,
 	}
 	v, gateErr := gr.mutateAll(ctx, packagesOf(changed))
 	v.floor = floor
@@ -157,6 +158,18 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 		return fail("%v", gateErr)
 	}
 	return reportVerdict(&v, out)
+}
+
+// gateDiff is the changed lines of mergeBase..head. Renames and inter-hunk
+// context are off and the prefixes pinned, as gitViewEnv sets them for the
+// engine's diff, so a moved file is wholly changed on both sides, nearby edits
+// stay separate hunks, and parseUnifiedDiff reads every header.
+func gateDiff(ctx context.Context, mergeBase, head string) (map[string][]lineRange, error) {
+	diff, err := gitOutput(ctx, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", mergeBase, head, "--", "*.go")
+	if err != nil {
+		return nil, err
+	}
+	return parseUnifiedDiff(diff)
 }
 
 // fingerprintOrWarn returns nil, after one WARN, when the tree cannot be
@@ -185,11 +198,12 @@ func resolveCache(useCache bool, fp *fingerprinter, out io.Writer) *resultCache 
 // verdictSet is one run's accumulated judgment, split the way reportVerdict
 // consumes it.
 type verdictSet struct {
-	failures []mutantVerdict
-	warnings []mutantVerdict
-	unjudged []unjudgedPkg
-	noViable int           // packages in which no mutant compiled
-	floor    time.Duration // the run's ceiling floor, named in the timeout hint
+	failures        []mutantVerdict
+	warnings        []mutantVerdict
+	unjudged        []unjudgedPkg
+	noViablePkgs    int           // packages in which no mutant compiled
+	allTimedOutPkgs int           // packages in which every mutant the engine ran timed out
+	floor           time.Duration // the run's ceiling floor, named in the timeout hint
 	// incomplete marks a run that stopped early: its verdict never closes with
 	// a summary line.
 	incomplete bool
@@ -212,31 +226,34 @@ func (v *verdictSet) record(pkg string, failures, warnings []mutantVerdict, clas
 	case pkgVacuous:
 		v.unjudged = append(v.unjudged, unjudgedPkg{pkg: pkg, timedOut: t.timedOut, errored: t.errored})
 	case pkgNoViable:
-		v.noViable++
+		v.noViablePkgs++
+	case pkgTimedOut:
+		v.allTimedOutPkgs++
 	}
 	return len(failures) == 0 && len(warnings) == 0 && class == pkgJudged
 }
 
 // gateRun is the per-run state the package loop threads through.
 type gateRun struct {
-	engineArgs []string
-	reportDir  string
-	changed    map[string][]lineRange
-	realArgs   []string // engine flags of the pass that executes mutants
-	th         throttle
-	fp         *fingerprinter // nil when the tree could not be fingerprinted
-	head       string         // the HEAD the scope came from; empty skips the at-HEAD checks
-	cache      *resultCache
-	out        io.Writer
+	engineArgs  []string
+	reportDir   string
+	changed     map[string][]lineRange
+	engineFlags []string // --diff included
+	th          throttle
+	fp          *fingerprinter // nil when the tree could not be fingerprinted
+	head        string         // the HEAD the scope came from; empty skips the at-HEAD checks
+	cache       *resultCache
+	out         io.Writer
 }
 
 // mutateAll walks the changed packages, consulting the result cache before each
 // one and populating it only from a package whose changed lines came back
 // entirely clean. "Entirely" is the load-bearing word: a survivor fails the
 // gate, and so does an ERRORED mutant; a NOT COVERED or TIMED OUT mutant, a
-// vacuous package or one in which no mutant compiled would have to be replayed
-// for the report to stay honest — so none of them are stored, and a hit
-// therefore contributes nothing at all to the verdict.
+// vacuous or all-timed-out package or one in which no mutant compiled would have
+// to be replayed for the report to stay honest — so none of them are stored, and
+// a hit therefore contributes nothing at all to the verdict. A package skipped
+// for having no mutant on a changed line is stored as the clean pass it is.
 //
 // The engine tests every mutant in the live module, so a package whose inputs
 // moved while the engine ran voids the whole run. On any error the verdicts of
@@ -252,15 +269,18 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 			fmt.Fprintf(r.out, "mutatediff: %s cached PASS (skipped)\n", pkg)
 			continue
 		}
-		f, w, ran, mErr := r.mutateUnmoved(ctx, pkg, before)
+		res, mErr := r.mutateUnmoved(ctx, pkg, before)
 		if mErr != nil {
 			return v, mErr
 		}
-		class, t := pkgVerdict(pkg, r.reportDir, r.out)
-		if v.record(pkg, f, w, class, t) {
+		if !res.ran {
+			// No mutant on a changed line is a clean pass. It paid one coverage
+			// pass, not mutants x (build + suite), and costs no cooldown.
 			r.cache.store(pkg, before.key, r.changed, r.out)
+			continue
 		}
-		if shouldCool(ran, i, len(pkgs)) {
+		r.recordAndStore(&v, pkg, before.key, &res)
+		if shouldCool(i, len(pkgs)) {
 			// A cooldown cut short means the run was canceled, not that the next
 			// package is ready: reporting a verdict over packages that never ran
 			// would call an interrupted gate clean.
@@ -270,6 +290,14 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 		}
 	}
 	return v, r.checkAtHead(ctx, "after the last package was mutated")
+}
+
+// recordAndStore adds a package the engine ran to v, caching it when it came
+// back clean.
+func (r *gateRun) recordAndStore(v *verdictSet, pkg, key string, res *pkgRun) {
+	if v.record(pkg, res.failures, res.warnings, pkgVerdict(pkg, res.tally, r.out), res.tally) {
+		r.cache.store(pkg, key, r.changed, r.out)
+	}
 }
 
 // requireTreeAtHead fails when HEAD is no longer head or a gate input differs
@@ -308,7 +336,7 @@ func treeAtHead(ctx context.Context, head string) ([]string, error) {
 		return nil, fmt.Errorf("HEAD moved from %.7s to %.7s during the run; re-run", head, now)
 	}
 	// Not gitOutput: its trim would eat the status column of the first record.
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "-z") // #nosec G204 -- literal arguments
+	cmd := gitCommand(ctx, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "-z")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
@@ -390,21 +418,21 @@ func (r *gateRun) fingerprint(pkg string) snapshot {
 // mutateUnmoved mutates pkg and then checks its inputs did not move. A moved
 // tree is reported even when the engine failed, since the edit may be why; a
 // cancel leads instead, since a stopped engine can leave the tree mid-state.
-func (r *gateRun) mutateUnmoved(ctx context.Context, pkg string, before snapshot) (failures, warnings []mutantVerdict, ran bool, err error) {
-	failures, warnings, ran, err = mutatePackage(ctx, r.engineArgs, pkg, r.reportDir, r.changed, r.realArgs, r.out)
+func (r *gateRun) mutateUnmoved(ctx context.Context, pkg string, before snapshot) (pkgRun, error) {
+	res, err := mutatePackage(ctx, r.engineArgs, pkg, r.reportDir, r.changed, r.engineFlags, r.out)
 	if err != nil && ctx.Err() != nil {
 		if r.checkUnmoved(pkg, before) != nil {
 			err = fmt.Errorf("%w; the tree may have been left changed (git status shows what moved)", err)
 		}
-		return nil, nil, false, err
+		return pkgRun{}, err
 	}
 	if movedErr := r.checkUnmoved(pkg, before); movedErr != nil {
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("%w; the engine also failed: %w", movedErr, err)
+			return pkgRun{}, fmt.Errorf("%w; the engine also failed: %w", movedErr, err)
 		}
-		return nil, nil, false, movedErr
+		return pkgRun{}, movedErr
 	}
-	return failures, warnings, ran, err
+	return res, err
 }
 
 // checkUnmoved fails when pkg's inputs, by content or by the size and
@@ -447,15 +475,18 @@ func reportVerdict(v *verdictSet, out io.Writer) int {
 	}
 	// Never claim a clean sweep while indeterminate mutants or untested packages
 	// are outstanding.
-	if timedOut == 0 && v.noViable == 0 {
+	if timedOut == 0 && v.noViablePkgs == 0 && v.allTimedOutPkgs == 0 {
 		fmt.Fprintln(out, "mutatediff: all mutants on changed lines killed")
 		return 0
 	}
 	if timedOut > 0 {
 		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d timed out without a verdict\n", timedOut)
 	}
-	if v.noViable > 0 {
-		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d package(s) produced no viable mutant\n", v.noViable)
+	if v.noViablePkgs > 0 {
+		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d package(s) produced no viable mutant\n", v.noViablePkgs)
+	}
+	if v.allTimedOutPkgs > 0 {
+		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d package(s) decided no mutant (every one timed out)\n", v.allTimedOutPkgs)
 	}
 	return 0
 }
@@ -526,28 +557,20 @@ func reportWarnings(warnings []mutantVerdict, out io.Writer) (timedOut int) {
 	return timedOut
 }
 
-// pkgVerdict re-reads pkg's report and classifies the package over the whole
-// report, logging a vacuous or no-viable-mutant package. A read or parse failure
-// here is not fatal: mutatePackage has already judged the same file (or skipped
-// the package), so this only ever adds a signal.
-func pkgVerdict(pkg, reportDir string, out io.Writer) (pkgClass, reportTally) {
-	reportJSON, err := os.ReadFile(reportPathFor(pkg, reportDir)) // #nosec G304 -- per-run os.MkdirTemp dir + package-derived name
-	if err != nil {
-		return pkgJudged, reportTally{}
-	}
-	t, err := tallyReport(reportJSON)
-	if err != nil {
-		return pkgJudged, reportTally{}
-	}
+// pkgVerdict classifies a package over its whole report's tally, logging a
+// package in which nothing was decided.
+func pkgVerdict(pkg string, t reportTally, out io.Writer) pkgClass {
 	class := t.class()
 	switch class {
 	case pkgJudged:
 	case pkgVacuous:
 		fmt.Fprintf(out, "mutatediff: %s produced %d timed-out and %d errored mutants and zero verdicts\n", pkg, t.timedOut, t.errored)
 	case pkgNoViable:
-		fmt.Fprintf(out, "WARN %s: no mutant compiled (%d NOT VIABLE) — nothing in this package was tested; check the engine output if that is unexpected\n", pkg, t.notViable)
+		fmt.Fprintf(out, "WARN %s: no mutant on the changed lines compiled (%d NOT VIABLE) — nothing was decided\n", pkg, t.notViable)
+	case pkgTimedOut:
+		fmt.Fprintf(out, "WARN %s: every mutant the engine ran timed out (%d TIMED OUT) — nothing in this package was decided\n", pkg, t.timedOut)
 	}
-	return class, t
+	return class
 }
 
 // reportPathFor escapes the package path, so distinct packages never share a
@@ -576,17 +599,17 @@ func stopSignals(hupIgnored bool) []os.Signal {
 var errMissingReport = errors.New("engine exited zero without writing a report")
 
 // runEngine invokes gremlins for pkg and returns the report it wrote. extra
-// carries mode-specific flags (--dry-run, the timeout flags, the worker count).
+// carries the engine flags (--diff, the timeout flags, the worker count).
 // A non-zero exit whose report holds no KILLED or LIVED mutant but at least one
 // TIMED OUT, ERRORED or NOT VIABLE one is gremlins' "no verdict" exit (19 from
 // v0.8.0); the report is returned for judging. This keys on the report, not the
-// exit status, which `go run` flattens to 1 when it wraps the engine. It cannot fire on
-// a dry run, which produces no TIMED OUT, ERRORED or NOT VIABLE mutant. Only
+// exit status, which `go run` flattens to 1 when it wraps the engine. Only
 // an engine that ran and exited counts: a failure to start stays fatal whatever
 // file sits at reportPath.
 func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string, extra []string, out io.Writer) ([]byte, error) {
 	args := slices.Concat(engineArgs, []string{"unleash"}, extra, []string{"--output", reportPath, pkg})
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...) // #nosec G204 -- dev tool; engine comes from the Makefile pin, not user input
+	cmd.Env = gitViewEnv(os.Environ())
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
 	// gremlins traps SIGINT and kills each mutant's go test, which a bare kill
@@ -620,16 +643,21 @@ func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string,
 	return reportJSON, nil
 }
 
-func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir string, changed map[string][]lineRange, realArgs []string, out io.Writer) (failures, warnings []mutantVerdict, ran bool, err error) {
-	// A dry run enumerates mutants without executing any, so it costs one coverage
-	// pass (the package's real suite) instead of mutants x (build + suite). gremlins mutates the whole subtree
-	// it is pointed at while the gate only judges changed lines, so most
-	// invocations would otherwise pay for hundreds of mutants to rule on a handful
-	// — a one-line edit in ./database enumerates 616 runnable mutants. Skipping
-	// cannot change the verdict, since judge discards those mutants anyway.
-	// One worker: a dry run executes no tests, so extra workers buy nothing.
-	dryJSON, err := runEngine(ctx, engineArgs, pkg, reportPathFor(pkg, reportDir)+".dry",
-		[]string{"--dry-run", workersFlag, "1"}, out)
+// pkgRun is one package's engine run: its verdicts on changed lines and their
+// tally.
+type pkgRun struct {
+	failures, warnings []mutantVerdict
+	tally              reportTally
+	ran                bool
+}
+
+// mutatePackage makes one engine run, which --diff in flags narrows to the
+// mutants on the branch's changed lines; the rest come back SKIPPED. ran is
+// false when the engine wrote no report or no mutant landed on a changed line;
+// such a package costs no cooldown and is cached as a clean pass.
+func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir string, changed map[string][]lineRange, flags []string, out io.Writer) (pkgRun, error) {
+	fmt.Fprintf(out, "mutatediff: mutating %s\n", pkg)
+	reportJSON, err := runEngine(ctx, engineArgs, pkg, reportPathFor(pkg, reportDir), flags, out)
 	if err != nil {
 		// A missing report after a zero exit is gremlins' shape for a package with
 		// no mutatable statements (e.g. constants-only): it prints "No mutants in
@@ -637,31 +665,26 @@ func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir stri
 		// errMissingReport; every other failure — including an engine binary whose
 		// own error chain wraps ENOENT — stays fatal.
 		if errors.Is(err, errMissingReport) {
-			fmt.Fprintf(out, "mutatediff: %s produced no dry-run report (no mutatable statements), skipping\n", pkg)
-			return nil, nil, false, nil
+			fmt.Fprintf(out, "mutatediff: %s produced no report (no mutatable statements), skipping\n", pkg)
+			return pkgRun{}, nil
 		}
-		return nil, nil, false, err
+		return pkgRun{}, err
 	}
-	onChanged, cErr := countOnChangedLines(dryJSON, pkg, changed)
-	if cErr != nil {
-		return nil, nil, false, fmt.Errorf("parse dry-run report for %s: %w", pkg, cErr)
-	}
-	if onChanged == 0 {
-		fmt.Fprintf(out, "mutatediff: %s has no mutants on changed lines, skipping\n", pkg)
-		return nil, nil, false, nil
-	}
-
-	fmt.Fprintf(out, "mutatediff: mutating %s (%d mutants on changed lines)\n", pkg, onChanged)
-	reportJSON, err := runEngine(ctx, engineArgs, pkg, reportPathFor(pkg, reportDir),
-		realArgs, out)
+	rep, err := parseReport(reportJSON)
 	if err != nil {
-		return nil, nil, false, err
+		return pkgRun{}, fmt.Errorf("parse report for %s: %w", pkg, err)
 	}
-	f, w, jerr := judge(reportJSON, pkg, changed)
-	if jerr != nil {
-		return nil, nil, false, fmt.Errorf("parse report for %s: %w", pkg, jerr)
+	onChanged := changedMutants(rep, pkg, changed)
+	if len(onChanged) == 0 {
+		fmt.Fprintf(out, "mutatediff: %s has no mutants on changed lines, skipping\n", pkg)
+		return pkgRun{}, nil
 	}
-	return f, w, true, nil
+	fmt.Fprintf(out, "mutatediff: %s has %d mutants on changed lines\n", pkg, len(onChanged))
+	f, w, err := classify(onChanged)
+	if err != nil {
+		return pkgRun{}, fmt.Errorf("judge report for %s: %w", pkg, err)
+	}
+	return pkgRun{failures: f, warnings: w, tally: tallyOf(onChanged), ran: true}, nil
 }
 
 // pinEngineInvocation fixes what every engine invocation reads beyond the
@@ -730,10 +753,79 @@ func withEngineConfig(engineArgs []string, root string) []string {
 	return append(slices.Clip(engineArgs), "--config="+filepath.Join(root, engineConfigName))
 }
 
-// realPassArgs is the engine flags of the pass that executes mutants: the
-// ceiling rule, plus the worker count when one was asked for.
-func realPassArgs(floor time.Duration, workers int) []string {
-	return slices.Concat(gremlinsTimeoutArgs(floor), workerArgs(workers))
+// engineFlags is the engine flags of the gate's run: the ceiling rule, the
+// diff against mergeBase, plus the worker count when one was asked for.
+func engineFlags(floor time.Duration, workers int, mergeBase string) []string {
+	return slices.Concat(gremlinsTimeoutArgs(floor), []string{diffFlag, mergeBase}, workerArgs(workers))
+}
+
+// diffFlag narrows the engine to the mutants on lines `git diff --merge-base`
+// reports changed.
+const diffFlag = "--diff"
+
+// gitViewEnv is environ minus what reroutes git's diff output, plus config
+// overrides numbered after the caller's own, so the gate's diff and the engine's
+// read the same hunks.
+// diff.external has no override: git runs an empty value as a command and dies.
+func gitViewEnv(environ []string) []string {
+	overrides := []string{
+		"color.diff=false",
+		"color.ui=false",
+		"diff.noprefix=false",
+		"diff.mnemonicPrefix=false",
+		"diff.srcPrefix=a/",
+		"diff.dstPrefix=b/",
+		"diff.renames=false",
+		"diff.interHunkContext=0",
+		"core.quotePath=false",
+	}
+	env := make([]string, 0, len(environ)+2*len(overrides)+1)
+	count := 0
+	for _, kv := range environ {
+		name, value, _ := strings.Cut(kv, "=")
+		switch {
+		// GIT_CONFIG_PARAMETERS (git -c, exported to hooks) applies after the
+		// numbered entries and would beat the overrides.
+		case envNameIs(name, "GIT_EXTERNAL_DIFF"), envNameIs(name, "GIT_DIFF_OPTS"), envNameIs(name, "GIT_CONFIG_PARAMETERS"):
+			continue
+		case envNameIs(name, gitConfigCount):
+			// checkGitConfigCount has vetted it; empty reads as zero, as in git.
+			count, _ = strconv.Atoi(value)
+			continue
+		}
+		env = append(env, kv)
+	}
+	for i, kv := range overrides {
+		key, value, _ := strings.Cut(kv, "=")
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count+i, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", count+i, value))
+	}
+	return append(env, fmt.Sprintf("%s=%d", gitConfigCount, count+len(overrides)))
+}
+
+const gitConfigCount = "GIT_CONFIG_COUNT"
+
+// checkGitConfigCount accepts an unset, empty or all-digit GIT_CONFIG_COUNT:
+// git and strconv read those alike, while git also takes " 1" and "+1" and
+// rejects "1 ", which the overrides' numbering would have to guess at.
+func checkGitConfigCount() error {
+	v := os.Getenv(gitConfigCount)
+	if v == "" {
+		return nil
+	}
+	if strings.Trim(v, "0123456789") == "" {
+		if _, err := strconv.Atoi(v); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s=%q is not a plain number; unset it and re-run", gitConfigCount, v)
+}
+
+// envNameIs matches an environment name as the OS does: Windows ignores case.
+func envNameIs(name, want string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(name, want)
+	}
+	return name == want
 }
 
 func fail(format string, a ...any) int {
@@ -741,8 +833,15 @@ func fail(format string, a ...any) int {
 	return 2
 }
 
+// gitCommand is every git child the wrapper starts, under gitViewEnv.
+func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- call-site literals plus the -base flag value, not user input
+	cmd.Env = gitViewEnv(os.Environ())
+	return cmd
+}
+
 func gitOutput(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", args...).Output() // #nosec G204 -- call-site literals plus the -base flag value, not user input
+	out, err := gitCommand(ctx, args...).Output()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
