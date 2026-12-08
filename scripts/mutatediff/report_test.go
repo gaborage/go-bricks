@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -77,25 +79,25 @@ func TestJudgeWarnsRatherThanSilentlyPassingTimedOut(t *testing.T) {
 	}
 }
 
-// TestVacuousDetectsAnAllTimeoutPackage covers the state the first nightly
+// TestClassDetectsAnAllTimeoutPackage covers the state the first nightly
 // baseline shipped 249 times in ./observability alone: mutants ran, every one
 // timed out, and gremlins still published a score. No verdict exists, so the
 // package cannot be reported as clean.
-func TestVacuousDetectsAnAllTimeoutPackage(t *testing.T) {
+func TestClassDetectsAnAllTimeoutPackage(t *testing.T) {
 	const allTimeout = `{"files":[{"file_name":"metrics.go","mutations":[
 		{"line":24,"type":"CONDITIONALS_NEGATION","status":"TIMED OUT"},
 		{"line":30,"type":"CONDITIONALS_NEGATION","status":"TIMED OUT"},
 		{"line":34,"type":"CONDITIONALS_NEGATION","status":"NOT COVERED"}]}]}`
-	timedOut, isVacuous, err := vacuous([]byte(allTimeout))
+	tally, err := tallyReport([]byte(allTimeout))
 	if err != nil {
-		t.Fatalf("vacuous: %v", err)
+		t.Fatalf("tallyReport: %v", err)
 	}
-	if timedOut != 2 || !isVacuous {
-		t.Errorf("vacuous = (%d, %v), want (2, true)", timedOut, isVacuous)
+	if tally.timedOut != 2 || tally.class() != pkgVacuous {
+		t.Errorf("tally = %+v class %v, want 2 timed out and pkgVacuous", tally, tally.class())
 	}
 }
 
-func TestVacuousAcceptsAnyRealVerdict(t *testing.T) {
+func TestClassAcceptsAnyRealVerdict(t *testing.T) {
 	cases := map[string]string{
 		// One kill is enough to prove the ceiling cleared the build cost, so the
 		// remaining timeouts are the engine catching real hangs.
@@ -111,15 +113,16 @@ func TestVacuousAcceptsAnyRealVerdict(t *testing.T) {
 	}
 	for name, rep := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, isVacuous, err := vacuous([]byte(rep)); err != nil || isVacuous {
-				t.Errorf("vacuous = (%v, %v), want (false, nil)", isVacuous, err)
+			tally, err := tallyReport([]byte(rep))
+			if err != nil || tally.class() != pkgJudged {
+				t.Errorf("class = %v (err %v), want pkgJudged", tally.class(), err)
 			}
 		})
 	}
 }
 
-func TestVacuousRejectsMalformedJSON(t *testing.T) {
-	if _, _, err := vacuous([]byte("{nope")); err == nil {
+func TestTallyReportRejectsMalformedJSON(t *testing.T) {
+	if _, err := tallyReport([]byte("{nope")); err == nil {
 		t.Error("expected error for malformed JSON")
 	}
 }
@@ -229,5 +232,94 @@ func TestJudgeFailsClosedOnUnknownStatus(t *testing.T) {
 	changed := map[string][]lineRange{"config/injection.go": {{Start: 26, End: 29}}}
 	if _, _, err := judge([]byte(rep), "./config", changed); err == nil {
 		t.Error("expected error for unrecognized mutant status")
+	}
+}
+
+// TestJudgeErroredBlocks: an ERRORED mutant was never judged, and unlike TIMED
+// OUT there is no reading in which the suite caught it.
+func TestJudgeErroredBlocks(t *testing.T) {
+	const rep = `{"files":[{"file_name":"injection.go","mutations":[{"line":27,"type":"CONDITIONALS_NEGATION","status":"ERRORED"}]}]}`
+	changed := map[string][]lineRange{"config/injection.go": {{Start: 26, End: 29}}}
+	failures, warnings, err := judge([]byte(rep), "./config", changed)
+	if err != nil {
+		t.Fatalf("judge: %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %#v, want none — ERRORED blocks", warnings)
+	}
+	want := []mutantVerdict{
+		{File: "config/injection.go", Line: 27, Operator: "CONDITIONALS_NEGATION", Status: statusErrored},
+	}
+	if !reflect.DeepEqual(failures, want) {
+		t.Errorf("failures = %#v, want %#v", failures, want)
+	}
+}
+
+// reportOf builds a one-file report with one mutant per status, on lines 1..n.
+func reportOf(statuses ...string) string {
+	ms := make([]string, len(statuses))
+	for i, st := range statuses {
+		ms[i] = fmt.Sprintf(`{"line":%d,"type":"X","status":%q}`, i+1, st)
+	}
+	return `{"files":[{"file_name":"a.go","mutations":[` + strings.Join(ms, ",") + `]}]}`
+}
+
+func TestTallyReportCountsEachStatus(t *testing.T) {
+	got, err := tallyReport([]byte(reportOf(statusKilled, statusLived, statusTimedOut, statusErrored, statusErrored,
+		statusNotViable, statusNotViable, statusNotViable, statusNotCovered)))
+	if err != nil {
+		t.Fatalf("tallyReport: %v", err)
+	}
+	want := reportTally{decided: 2, timedOut: 1, errored: 2, notViable: 3}
+	if got != want {
+		t.Errorf("tally = %+v, want %+v", got, want)
+	}
+}
+
+func TestReportTallyClass(t *testing.T) {
+	cases := []struct {
+		name  string
+		tally reportTally
+		want  pkgClass
+	}{
+		{name: "all_timed_out", tally: reportTally{timedOut: 2}, want: pkgVacuous},
+		{name: "all_errored", tally: reportTally{errored: 2}, want: pkgVacuous},
+		{name: "timed_out_errored_and_not_viable", tally: reportTally{timedOut: 1, errored: 1, notViable: 4}, want: pkgVacuous},
+		{name: "all_not_viable", tally: reportTally{notViable: 3}, want: pkgNoViable},
+		{name: "one_decided_among_errored", tally: reportTally{decided: 1, errored: 5}, want: pkgJudged},
+		{name: "one_decided_among_not_viable", tally: reportTally{decided: 1, notViable: 5}, want: pkgJudged},
+		{name: "decided_only", tally: reportTally{decided: 3}, want: pkgJudged},
+		{name: "nothing_ran", tally: reportTally{}, want: pkgJudged},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.tally.class(); got != tc.want {
+				t.Errorf("class = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNoVerdictMatchesOnlyVerdictlessReports(t *testing.T) {
+	cases := []struct {
+		name   string
+		report string
+		want   bool
+	}{
+		{name: "all_timed_out", report: reportOf(statusTimedOut), want: true},
+		{name: "all_errored", report: reportOf(statusErrored), want: true},
+		{name: "all_not_viable", report: reportOf(statusNotViable), want: true},
+		{name: "killed_present", report: reportOf(statusTimedOut, statusKilled), want: false},
+		{name: "lived_present", report: reportOf(statusErrored, statusLived), want: false},
+		{name: "only_not_covered", report: reportOf(statusNotCovered), want: false},
+		{name: "empty_report", report: `{"files":[]}`, want: false},
+		{name: "unparsable_report", report: `{nope`, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := noVerdict([]byte(tc.report)); got != tc.want {
+				t.Errorf("noVerdict = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

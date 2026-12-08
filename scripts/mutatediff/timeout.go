@@ -39,7 +39,7 @@ const (
 	// adding it to the cached passes would warm an entry gremlins never reads,
 	// leaving its own coverage run a cache miss whose Elapsed is the real suite.
 	// The coefficient is then multiplied by the suite instead of the replay —
-	// 148 x 24.7s is a 60-minute ceiling on ./observability, and `vacuous` cannot
+	// 148 x 24.7s is a 60-minute ceiling on ./observability, and the vacuous check cannot
 	// see it because it only catches ceilings that are too tight. -count=1 already
 	// disables caching, so the flag is free exactly where it is needed.
 	measureTimeout = "20m"
