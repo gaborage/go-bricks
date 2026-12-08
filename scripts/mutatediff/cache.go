@@ -531,7 +531,8 @@ func hashTree(h io.Writer, absRoot, label string) error {
 // hashEntry hashes the file at p, read through a live symlink. A dangling
 // symlink, which cannot be opened (an editor's lock file often is one), is
 // recorded by its target; a named pipe, socket or device, which an open could
-// block on, by its type.
+// block on, by its type. Every record quotes its name, and a link its target,
+// so a newline in either cannot pass for a second record.
 func hashEntry(h, stamp io.Writer, p string, typ fs.FileMode, label string) error {
 	if typ&fs.ModeSymlink != 0 {
 		info, statErr := os.Stat(p)
@@ -541,14 +542,14 @@ func hashEntry(h, stamp io.Writer, p string, typ fs.FileMode, label string) erro
 			if linkErr != nil {
 				return linkErr
 			}
-			writeBothf(h, stamp, "%s -> %s\n", label, target)
+			writeBothf(h, stamp, "%q -> %q\n", label, target)
 			return nil
 		case statErr == nil:
 			typ = info.Mode().Type()
 		}
 	}
 	if unopenable(typ) {
-		writeBothf(h, stamp, "%s irregular %v\n", label, typ)
+		writeBothf(h, stamp, "%q irregular %v\n", label, typ)
 		return nil
 	}
 	return hashFile(h, stamp, p, label)
@@ -573,19 +574,16 @@ func writeBothf(h, stamp io.Writer, format string, a ...any) {
 func hashOptionalFile(h, stamp io.Writer, abs, label string) error {
 	err := hashFile(h, stamp, abs, label)
 	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(h, "%s absent\n", label)
-		if stamp != nil {
-			fmt.Fprintf(stamp, "%s absent\n", label)
-		}
+		writeBothf(h, stamp, "%q absent\n", label)
 		return nil
 	}
 	return err
 }
 
-// hashFile writes "<label> <sha256>" into h, and "<label> <size> <mtime>" into
-// stamp when stamp is not nil. Digesting per file rather than streaming raw
-// bytes keeps the path and the content unambiguously separated, so renaming a
-// file cannot produce the same digest as editing it.
+// hashFile writes "<quoted label> <sha256>" into h, and "<quoted label> <size>
+// <mtime>" into stamp when stamp is not nil. Digesting per file rather than
+// streaming raw bytes keeps the path and the content unambiguously separated,
+// so renaming a file cannot produce the same digest as editing it.
 func hashFile(h, stamp io.Writer, abs, label string) error {
 	f, err := os.Open(abs) // #nosec G304 -- paths come from `go list` output under the repo root, not user input
 	if err != nil {
@@ -597,13 +595,13 @@ func hashFile(h, stamp io.Writer, abs, label string) error {
 		if statErr != nil {
 			return statErr
 		}
-		fmt.Fprintf(stamp, "%s %d %d\n", label, info.Size(), info.ModTime().UnixNano())
+		fmt.Fprintf(stamp, "%q %d %d\n", label, info.Size(), info.ModTime().UnixNano())
 	}
 	fileHash := sha256.New()
 	if _, copyErr := io.Copy(fileHash, f); copyErr != nil {
 		return copyErr
 	}
-	fmt.Fprintf(h, "%s %x\n", label, fileHash.Sum(nil))
+	fmt.Fprintf(h, "%q %x\n", label, fileHash.Sum(nil))
 	return nil
 }
 
