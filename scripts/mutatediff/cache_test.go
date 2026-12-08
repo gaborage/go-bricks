@@ -359,8 +359,8 @@ func TestResultCacheRootsAtTheRepositoryTopLevel(t *testing.T) {
 // live module, so an edit while it runs voids the run, with or without the
 // cache — and so does a source file whose content is back where it was but
 // whose modification time moved. The fake engine edits or re-times the named
-// file and writes no report, which mutatePackage treats as a dry-run skip — the
-// check runs after a skip too.
+// file and writes a report with one KILLED mutant on a changed line, which is
+// what lets a clean run be cached.
 func TestMutateAllFailsWhenThePackageMovesMidRun(t *testing.T) {
 	const moved = "./app changed while it was being mutated"
 	tests := []struct {
@@ -395,6 +395,7 @@ func TestMutateAllFailsWhenThePackageMovesMidRun(t *testing.T) {
 				mode = "touch"
 			}
 			engine := helperEngine(t, mode)
+			t.Setenv(helperReportEnv, appReport(statusKilled))
 			if tt.edit != "" {
 				t.Setenv(helperFileEnv, filepath.Join(f.root, filepath.FromSlash(tt.edit)))
 			}
@@ -430,13 +431,13 @@ func TestMutateAllSkipsTheEngineOnACacheHit(t *testing.T) {
 
 	var out bytes.Buffer
 	gr := &gateRun{
-		engineArgs: []string{"false"},
-		reportDir:  t.TempDir(),
-		changed:    f.changed,
-		realArgs:   realPassArgs(defaultCeilingFloor, 1),
-		fp:         f.fp,
-		cache:      f.cache,
-		out:        &out,
+		engineArgs:  []string{"false"},
+		reportDir:   t.TempDir(),
+		changed:     f.changed,
+		engineFlags: engineFlags(defaultCeilingFloor, 1, testMergeBase),
+		fp:          f.fp,
+		cache:       f.cache,
+		out:         &out,
 	}
 	v, err := gr.mutateAll(t.Context(), []string{appPkg})
 	require.NoError(t, err, "the engine must not have been invoked; output: %s", out.String())

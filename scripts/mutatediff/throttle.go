@@ -86,11 +86,9 @@ func (b budget) apply() error {
 }
 
 // shouldCool reports whether a cooldown belongs after the package at index i of
-// n: a skipped package paid one suite run (the dry run's coverage pass), not
-// mutants x (build + suite), and that is accepted without a cooldown; nothing to
-// protect after the last one either.
-func shouldCool(ran bool, i, n int) bool {
-	return ran && i < n-1
+// n: there is nothing to protect after the last one.
+func shouldCool(i, n int) bool {
+	return i < n-1
 }
 
 // coolDown pauses so the machine sheds heat before the next package's mutants,

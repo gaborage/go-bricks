@@ -19,6 +19,9 @@ const (
 	helperReportEnv = "MUTATEDIFF_TEST_REPORT"
 	// helperStubbornEnv makes the wait mode ignore SIGINT.
 	helperStubbornEnv = "MUTATEDIFF_TEST_STUBBORN"
+	// helperArgsEnv names a file each invocation appends its arguments to, one
+	// line per invocation.
+	helperArgsEnv = "MUTATEDIFF_TEST_ARGS"
 )
 
 func TestMain(m *testing.M) {
@@ -43,6 +46,10 @@ func TestMain(m *testing.M) {
 // path, or no report when it holds none. An unknown mode fails, so a typo
 // cannot pass a test as a skipped package.
 func runHelper(mode string) int {
+	if err := recordArgs(); err != nil {
+		fmt.Fprintf(os.Stderr, "fake engine: %v\n", err)
+		return 3
+	}
 	file := os.Getenv(helperFileEnv)
 	var err error
 	switch mode {
@@ -69,7 +76,7 @@ func editFile(mode, file string) error {
 		return nil
 	}
 	if mode == "touch" {
-		return appendTo(file)
+		return appendLine(file, "\n// edited mid-run")
 	}
 	stamp := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 	return os.Chtimes(file, stamp, stamp)
@@ -105,16 +112,24 @@ func awaitFile(path string) bool {
 	return false
 }
 
-func appendTo(file string) error {
+func appendLine(file, line string) error {
 	f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600) // #nosec G304 -- test-owned temp path
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString("\n// edited mid-run\n")
+	_, err = f.WriteString(line + "\n")
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	return err
+}
+
+func recordArgs() error {
+	file := os.Getenv(helperArgsEnv)
+	if file == "" {
+		return nil
+	}
+	return appendLine(file, strings.Join(os.Args[1:], " "))
 }
 
 func writeReport() error {

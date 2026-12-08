@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -20,7 +21,7 @@ type lineRange struct {
 	End   int `json:"end"`
 }
 
-var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 // parseHunkRange reads the new-file side of a hunk header. ok=false for a
 // non-hunk line, for a pure deletion (+n,0), which touches no new line, for a
@@ -33,15 +34,13 @@ func parseHunkRange(line string) (lineRange, bool) {
 	if m == nil {
 		return lineRange{}, false
 	}
-	start, err := strconv.Atoi(m[1])
+	start, err := strconv.Atoi(m[2])
 	if err != nil {
 		return lineRange{}, false
 	}
-	count := 1
-	if m[2] != "" {
-		if count, err = strconv.Atoi(m[2]); err != nil {
-			return lineRange{}, false
-		}
+	count, ok := hunkCount(m[3])
+	if !ok {
+		return lineRange{}, false
 	}
 	// start == 0 is reachable only with a count, since the zero count is already
 	// out: `@@ -1 +0 @@` means "no new lines" but its omitted count defaults to 1.
@@ -51,31 +50,110 @@ func parseHunkRange(line string) (lineRange, bool) {
 	return lineRange{Start: start, End: start + count}, true
 }
 
+// hunkCount reads a hunk header's line count; an omitted one is 1.
+func hunkCount(s string) (int, bool) {
+	if s == "" {
+		return 1, true
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
+// hunkBody is the number of old-side and new-side lines a hunk header
+// promises; ok=false for a non-hunk line or a count that does not fit an int.
+func hunkBody(line string) (oldLines, newLines int, ok bool) {
+	m := hunkRe.FindStringSubmatch(line)
+	if m == nil {
+		return 0, 0, false
+	}
+	oldLines, oldOK := hunkCount(m[1])
+	newLines, newOK := hunkCount(m[3])
+	return oldLines, newLines, oldOK && newOK
+}
+
+// parseUnifiedDiff reads the new-file ranges of every hunk. Each hunk's body is
+// consumed by the counts in its header, so a body line is never read as a
+// header; anything it cannot read fails closed rather than leave hunks unjudged.
 func parseUnifiedDiff(diff string) (map[string][]lineRange, error) {
-	changes := map[string][]lineRange{}
-	var current string
+	p := diffParser{changes: map[string][]lineRange{}}
 	sc := bufio.NewScanner(strings.NewReader(diff))
 	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for sc.Scan() {
-		line := sc.Text()
-		switch {
-		case strings.HasPrefix(line, "+++ b/"):
-			current = strings.TrimPrefix(line, "+++ b/")
-		case strings.HasPrefix(line, "+++ /dev/null"):
-			current = ""
-		case strings.HasPrefix(line, "@@"):
-			if current == "" {
-				continue
-			}
-			if r, ok := parseHunkRange(line); ok {
-				changes[current] = append(changes[current], r)
-			}
+		if err := p.read(sc.Text()); err != nil {
+			return nil, err
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("diff scan aborted: %w", err)
 	}
-	return changes, nil
+	if p.oldLeft > 0 || p.newLeft > 0 {
+		return nil, errors.New("the diff ends inside a hunk")
+	}
+	return p.changes, nil
+}
+
+// diffParser is parseUnifiedDiff's state: the file being read and how many
+// body lines of the current hunk are still to come on each side.
+type diffParser struct {
+	changes          map[string][]lineRange
+	current          string
+	oldLeft, newLeft int
+}
+
+func (p *diffParser) read(line string) error {
+	if p.oldLeft > 0 || p.newLeft > 0 {
+		return p.consume(line)
+	}
+	switch {
+	case strings.HasPrefix(line, "+++ "):
+		path, err := headerPath(line)
+		p.current = path
+		return err
+	case strings.HasPrefix(line, "@@"):
+		var ok bool
+		if p.oldLeft, p.newLeft, ok = hunkBody(line); !ok {
+			return fmt.Errorf("unreadable hunk header %q", line)
+		}
+		if r, ok := parseHunkRange(line); ok && p.current != "" {
+			p.changes[p.current] = append(p.changes[p.current], r)
+		}
+	}
+	return nil
+}
+
+// consume counts one hunk body line against what its header promised. A
+// "\ No newline at end of file" marker counts against neither side.
+func (p *diffParser) consume(line string) error {
+	switch {
+	case strings.HasPrefix(line, "\\"):
+	case strings.HasPrefix(line, "-") && p.oldLeft > 0:
+		p.oldLeft--
+	case strings.HasPrefix(line, "+") && p.newLeft > 0:
+		p.newLeft--
+	case strings.HasPrefix(line, " ") && p.oldLeft > 0 && p.newLeft > 0:
+		p.oldLeft--
+		p.newLeft--
+	default:
+		return fmt.Errorf("hunk body line %q does not match its header's counts", line)
+	}
+	return nil
+}
+
+// headerPath reads a "+++ " file header: the new path, or "" for a deletion.
+func headerPath(line string) (string, error) {
+	// git ends the header of a name holding a space with a TAB.
+	name := strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\t")
+	switch {
+	case name == "/dev/null":
+		return "", nil
+	case strings.HasPrefix(name, `"`):
+		return "", fmt.Errorf("diff header %q: the file name has characters the gate cannot read (a tab, quote, backslash or newline); rename the file", line)
+	case strings.HasPrefix(name, "b/"):
+		return strings.TrimPrefix(name, "b/"), nil
+	}
+	// Any other prefix would leave every hunk unread and the gate judging
+	// nothing, so it fails closed.
+	return "", fmt.Errorf("unrecognized diff header %q: want +++ b/<path> or +++ /dev/null", line)
 }
 
 func mutationScope(changes map[string][]lineRange) map[string][]lineRange {

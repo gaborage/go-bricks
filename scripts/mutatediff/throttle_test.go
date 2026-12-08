@@ -121,25 +121,23 @@ func TestApplyBudgetLeavesEnvironmentAloneWhenDisabled(t *testing.T) {
 	}
 }
 
-// TestShouldCoolOnlyAfterRealWork pins both suppressions: a skipped package
-// ran only a dry run, and the last package has nothing after it to protect.
-func TestShouldCoolOnlyAfterRealWork(t *testing.T) {
+// TestShouldCoolExceptAfterTheLastPackage: the last package has nothing after
+// it to protect.
+func TestShouldCoolExceptAfterTheLastPackage(t *testing.T) {
 	tests := []struct {
 		name string
-		ran  bool
 		i    int
 		n    int
 		want bool
 	}{
-		{name: "ran_with_a_package_still_to_come", ran: true, i: 0, n: 3, want: true},
-		{name: "ran_but_it_was_the_last_package", ran: true, i: 2, n: 3, want: false},
-		{name: "skipped_package_ran_only_a_dry_run", ran: false, i: 0, n: 3, want: false},
-		{name: "only_package_in_the_run", ran: true, i: 0, n: 1, want: false},
+		{name: "ran_with_a_package_still_to_come", i: 0, n: 3, want: true},
+		{name: "ran_but_it_was_the_last_package", i: 2, n: 3, want: false},
+		{name: "only_package_in_the_run", i: 0, n: 1, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := shouldCool(tc.ran, tc.i, tc.n); got != tc.want {
-				t.Errorf("shouldCool(%v, %d, %d) = %v, want %v", tc.ran, tc.i, tc.n, got, tc.want)
+			if got := shouldCool(tc.i, tc.n); got != tc.want {
+				t.Errorf("shouldCool(%d, %d) = %v, want %v", tc.i, tc.n, got, tc.want)
 			}
 		})
 	}
