@@ -303,7 +303,8 @@ mutate: ## Diff-scoped mutation gate: mutants on changed lines vs origin/main mu
 mutate-baseline: ## Full-repo mutation baseline, one engine process per package (advisory; consumed by the nightly workflow)
 	@rm -rf .gremlins-reports gremlins-report.json && mkdir -p .gremlins-reports
 	@go list ./... > /dev/null   # fail fast on a broken tree — inside the dirs=$$(...) pipeline a go list failure would vanish into sort's exit status
-	@dirs=$$(go list -f '{{.Dir}}' ./... | sed -e "s|^$$(pwd)/||" -e "s|^$$(pwd)$$|.|" | grep -v '^scripts/' | sort -u); \
+	@for v in $$(env | sed -n 's/^\(GREMLINS_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$$v"; done; \
+	dirs=$$(go list -f '{{.Dir}}' ./... | sed -e "s|^$$(pwd)/||" -e "s|^$$(pwd)$$|.|" | grep -v '^scripts/' | sort -u); \
 	targs=$$(go run ./scripts/mutatediff -timeout-args) || { echo "ERROR: could not compute the engine timeout flags — stopping the baseline"; exit 1; }; \
 	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); $(GREMLINS_CMD) --version >/dev/null; go test -count=1 -run '^$$' ./... >/dev/null 2>&1 || echo "WARN: build cache warm-up failed — each package will rebuild its dependencies cold (advisory)"; fi; \
 	i=0; for dir in $$dirs; do \
@@ -316,7 +317,7 @@ mutate-baseline: ## Full-repo mutation baseline, one engine process per package 
 		done; \
 		snap=; if [ -n "$$prune" ]; then snap=$$(mktemp) && find "$$gc" -type f > "$$snap" && LC_ALL=C sort -o "$$snap" "$$snap" && [ -s "$$snap" ] \
 			|| { echo "WARN: GOCACHE snapshot failed for ./$$dir, prune skipped"; rm -f "$$snap"; snap=; }; fi; \
-		$(GREMLINS_CMD) unleash --workers $(MUTATE_BASELINE_WORKERS) $$targs --output "$$out" $${alt:+--exclude-files "^($$alt)/"} "./$$dir" \
+		$(GREMLINS_CMD) --config "$(CURDIR)/.gremlins.yaml" unleash --workers $(MUTATE_BASELINE_WORKERS) $$targs --output "$$out" $${alt:+--exclude-files "^($$alt)/"} "./$$dir" \
 			|| echo "WARN: gremlins exited non-zero for ./$$dir (advisory)"; \
 		if [ -n "$$snap" ]; then find "$$gc" -type f | LC_ALL=C sort | LC_ALL=C comm -13 "$$snap" - | tr '\n' '\0' | xargs -0 rm -f --; rm -f "$$snap"; fi; \
 		if [ -f "$$out" ]; then \

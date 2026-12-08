@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -104,8 +105,9 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	// After the no-op return: a gate with nothing to do must not leave the
 	// caller's GOFLAGS rewritten.
 	b := computeBudget(th.cpu, th.workers)
-	if budgetErr := b.apply(); budgetErr != nil {
-		return fail("%v", budgetErr)
+	pinnedArgs, root, pinErr := pinEngineInvocation(ctx, b, engineArgs, out)
+	if pinErr != nil {
+		return fail("%v", pinErr)
 	}
 	fmt.Fprintln(out, describeBudget(th.cooldown, b))
 	fmt.Fprintln(out, describeCeiling(floor))
@@ -130,9 +132,9 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if mkErr := os.MkdirAll(reportDir, 0o750); mkErr != nil {
 		return fail("%v", mkErr)
 	}
-	fp := fingerprintOrWarn(ctx, engine, callerGoflags, out)
+	fp := fingerprintOrWarn(ctx, root, engine, callerGoflags, out)
 	gr := &gateRun{
-		engineArgs: engineArgs,
+		engineArgs: pinnedArgs,
 		reportDir:  reportDir,
 		changed:    changed,
 		realArgs:   realPassArgs(floor, b.workers),
@@ -155,8 +157,8 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 
 // fingerprintOrWarn returns nil, after one WARN, when the tree cannot be
 // fingerprinted: the run goes on without the cache or mid-run edit detection.
-func fingerprintOrWarn(ctx context.Context, engine, callerGoflags string, out io.Writer) *fingerprinter {
-	fp, err := newFingerprinter(ctx, engine, callerGoflags)
+func fingerprintOrWarn(ctx context.Context, root, engine, callerGoflags string, out io.Writer) *fingerprinter {
+	fp, err := newFingerprinter(ctx, root, engine, callerGoflags)
 	if err != nil {
 		fmt.Fprintf(out, "WARN: cannot fingerprint the tree (%v) — result cache disabled, and edits made during the run cannot be detected\n", err)
 	}
@@ -433,8 +435,10 @@ func pkgVerdict(pkg, reportDir string, out io.Writer) (pkgClass, reportTally) {
 	return class, t
 }
 
+// reportPathFor escapes the package path, so distinct packages never share a
+// report and no name can leave reportDir.
 func reportPathFor(pkg, reportDir string) string {
-	name := "gremlins-" + strings.ReplaceAll(strings.TrimPrefix(pkg, "./"), "/", "-") + ".json"
+	name := "gremlins-" + url.PathEscape(strings.TrimPrefix(pkg, "./")) + ".json"
 	return filepath.Join(reportDir, name)
 }
 
@@ -518,6 +522,72 @@ func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir stri
 		return nil, nil, false, fmt.Errorf("parse report for %s: %w", pkg, jerr)
 	}
 	return f, w, true, nil
+}
+
+// pinEngineInvocation fixes what every engine invocation reads beyond the
+// wrapper's flags: the environment it inherits — the CPU budget and no
+// GREMLINS_* variable, set on the wrapper's own environment — and the config
+// file. It returns the engine argv and the repository root it resolved.
+func pinEngineInvocation(ctx context.Context, b budget, engineArgs []string, out io.Writer) (pinned []string, root string, err error) {
+	if budgetErr := b.apply(); budgetErr != nil {
+		return nil, "", budgetErr
+	}
+	if envErr := unsetGremlinsEnv(out); envErr != nil {
+		return nil, "", envErr
+	}
+	root, err = repoRoot(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return withEngineConfig(engineArgs, root), root, nil
+}
+
+// unsetGremlinsEnv removes every GREMLINS_* variable from the wrapper's own
+// environment, so no engine inherits one: the engine reads them as settings
+// behind the wrapper's flags, and one named for a parent key blanks every
+// setting under it.
+func unsetGremlinsEnv(out io.Writer) error {
+	var names []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		// The Makefile's own knobs, exported into its recipes: no engine setting.
+		if name == "GREMLINS_VERSION" || name == "GREMLINS_CMD" {
+			continue
+		}
+		if isGremlinsEnvName(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if err := os.Unsetenv(name); err != nil {
+			return fmt.Errorf("unset %s: %w", name, err)
+		}
+	}
+	if len(names) > 0 {
+		fmt.Fprintf(out, "mutatediff: ignoring GREMLINS_* environment variables: %s\n", strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// isGremlinsEnvName reports whether the engine would read name as a setting.
+// The match ignores case because Windows environment names do.
+func isGremlinsEnvName(name string) bool {
+	return strings.HasPrefix(strings.ToUpper(name), gremlinsEnvPrefix)
+}
+
+const (
+	gremlinsEnvPrefix = "GREMLINS_"
+	// engineConfigName is the engine's config file at the repository root.
+	engineConfigName = ".gremlins.yaml"
+)
+
+// withEngineConfig pins the engine to the repository's .gremlins.yaml, which
+// it then reads instead of searching /etc, the user's config and home
+// directories and the module root, where the first file found wins. --config
+// is a persistent root flag, placed before the subcommand.
+func withEngineConfig(engineArgs []string, root string) []string {
+	return append(slices.Clip(engineArgs), "--config="+filepath.Join(root, engineConfigName))
 }
 
 // realPassArgs is the engine flags of the pass that executes mutants: the

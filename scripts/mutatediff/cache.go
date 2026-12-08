@@ -85,11 +85,7 @@ type fingerprinter struct {
 }
 
 // newFingerprinter builds the fingerprinting machinery once per run.
-func newFingerprinter(ctx context.Context, engine, callerGoflags string) (*fingerprinter, error) {
-	root, err := repoRoot(ctx)
-	if err != nil {
-		return nil, err
-	}
+func newFingerprinter(ctx context.Context, root, engine, callerGoflags string) (*fingerprinter, error) {
 	graph, err := loadPackageGraph(ctx, root)
 	if err != nil {
 		return nil, err
@@ -193,7 +189,7 @@ func (f *fingerprinter) keyFor(pkg string) (snapshot, error) {
 	fmt.Fprintf(h, "mutatediff\x00schema=%d\x00pkg=%s\x00static=%s\n", cacheSchema, pkg, f.static)
 	// Not go.work.sum: it holds checksums only, and the engine's own toolchain
 	// resolution rewrites it during a run.
-	for _, name := range []string{"go.mod", "go.sum", "go.work", ".gremlins.yaml"} {
+	for _, name := range []string{"go.mod", "go.sum", "go.work", engineConfigName} {
 		if err := hashOptionalFile(h, stamp, filepath.Join(f.root, name), name); err != nil {
 			return snapshot{}, err
 		}

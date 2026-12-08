@@ -463,6 +463,83 @@ func TestRealPassArgsCarriesTheFloor(t *testing.T) {
 	}
 }
 
+// clearGremlinsEnv unsets whatever GREMLINS_* variables the developer
+// exported; t.Setenv restores them after the test.
+func clearGremlinsEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if name, value, _ := strings.Cut(kv, "="); isGremlinsEnvName(name) {
+			t.Setenv(name, value)
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestUnsetGremlinsEnvClearsOnlyGremlinsVariables(t *testing.T) {
+	clearGremlinsEnv(t)
+	set := map[string]string{
+		"GREMLINS_VERSION":         "v9", // the Makefile's own knobs, not engine settings
+		"GREMLINS_CMD":             "go run x",
+		"GREMLINS_UNLEASH_WORKERS": "4",
+		"GREMLINS_UNLEASH":         "1", // a parent key would shadow every child key
+		"gremlins_mutants":         "1", // read on Windows, whose names ignore case
+		"GREMLINSX":                "1",
+		"MY_GREMLINS_VAR":          "1",
+	}
+	for k, v := range set {
+		t.Setenv(k, v)
+	}
+	var buf bytes.Buffer
+	if err := unsetGremlinsEnv(&buf); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"GREMLINS_UNLEASH_WORKERS", "GREMLINS_UNLEASH", "gremlins_mutants"} {
+		if _, ok := os.LookupEnv(gone); ok {
+			t.Errorf("%s survived", gone)
+		}
+	}
+	for _, kept := range []string{"GREMLINS_VERSION", "GREMLINS_CMD", "GREMLINSX", "MY_GREMLINS_VAR"} {
+		if _, ok := os.LookupEnv(kept); !ok {
+			t.Errorf("%s was unset", kept)
+		}
+	}
+	want := "mutatediff: ignoring GREMLINS_* environment variables: GREMLINS_UNLEASH, GREMLINS_UNLEASH_WORKERS, gremlins_mutants\n"
+	if buf.String() != want {
+		t.Errorf("notice = %q, want %q", buf.String(), want)
+	}
+	buf.Reset()
+	if err := unsetGremlinsEnv(&buf); err != nil || buf.Len() != 0 {
+		t.Errorf("with nothing to unset: err = %v, output %q, want neither", err, buf.String())
+	}
+}
+
+func TestWithEngineConfigPinsTheRepositoryConfig(t *testing.T) {
+	root := filepath.Join("r", "repo")
+	engine := []string{"go", "run", "example.com/engine@v1"}
+	got := withEngineConfig(engine, root)
+	want := []string{"go", "run", "example.com/engine@v1", "--config=" + filepath.Join(root, ".gremlins.yaml")}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("withEngineConfig = %v, want %v", got, want)
+	}
+	if len(engine) != 3 {
+		t.Errorf("withEngineConfig changed its input: %v", engine)
+	}
+}
+
+func TestReportPathForIsInjectiveAndContained(t *testing.T) {
+	dir := filepath.Join("r", "reports")
+	if reportPathFor("./a/b", dir) == reportPathFor("./a-b", dir) {
+		t.Errorf("./a/b and ./a-b share %s", reportPathFor("./a/b", dir))
+	}
+	for _, pkg := range []string{"./a/b", "./a-b", ".", "./..", "./../x", `./..\x`, "./a/../../x"} {
+		if got := reportPathFor(pkg, dir); filepath.Dir(got) != dir {
+			t.Errorf("reportPathFor(%q) = %s, want a file directly inside %s", pkg, got, dir)
+		}
+	}
+}
+
 // TestReportVerdictOfAnIncompleteRunNeverCloses: a run that stopped early lists
 // what it judged but never prints a summary line, clean or otherwise.
 func TestReportVerdictOfAnIncompleteRunNeverCloses(t *testing.T) {
