@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 func main() {
@@ -80,14 +83,14 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if floorErr != nil {
 		return fail("%v", floorErr)
 	}
-	if countErr := checkGitConfigCount(); countErr != nil {
-		return fail("%v", countErr)
+	if argErr := cmp.Or(checkBaseRef(baseRef), checkGitConfigCount()); argErr != nil {
+		return fail("%v", argErr)
 	}
 	head, err := gitOutput(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		return fail("%v", err)
 	}
-	mergeBase, err := gitOutput(ctx, "merge-base", head, baseRef)
+	mergeBase, err := gitOutput(ctx, "merge-base", "--end-of-options", head, baseRef)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -202,8 +205,11 @@ type verdictSet struct {
 	warnings        []mutantVerdict
 	unjudged        []unjudgedPkg
 	noViablePkgs    int           // packages in which no mutant compiled
-	allTimedOutPkgs int           // packages in which every mutant the engine ran timed out
+	allTimedOutPkgs int           // packages in which no mutant on the changed lines was decided and one timed out
 	floor           time.Duration // the run's ceiling floor, named in the timeout hint
+	// decided counts judged KILLED or LIVED mutants; any LIVED one fails the run
+	// first, so at the closing line these are kills.
+	decided int
 	// incomplete marks a run that stopped early: its verdict never closes with
 	// a summary line.
 	incomplete bool
@@ -221,6 +227,7 @@ type unjudgedPkg struct {
 func (v *verdictSet) record(pkg string, failures, warnings []mutantVerdict, class pkgClass, t reportTally) bool {
 	v.failures = append(v.failures, failures...)
 	v.warnings = append(v.warnings, warnings...)
+	v.decided += t.decided
 	switch class {
 	case pkgJudged:
 	case pkgVacuous:
@@ -252,8 +259,9 @@ type gateRun struct {
 // gate, and so does an ERRORED mutant; a NOT COVERED or TIMED OUT mutant, a
 // vacuous or all-timed-out package or one in which no mutant compiled would have
 // to be replayed for the report to stay honest — so none of them are stored, and
-// a hit therefore contributes nothing at all to the verdict. A package skipped
-// for having no mutant on a changed line is stored as the clean pass it is.
+// a hit therefore contributes nothing at all to the verdict. A package with no
+// mutant on its own changed lines is stored as the clean pass it is, whether or
+// not its run executed subpackage mutants.
 //
 // The engine tests every mutant in the live module, so a package whose inputs
 // moved while the engine ran voids the whole run. On any error the verdicts of
@@ -261,12 +269,12 @@ type gateRun struct {
 func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, error) {
 	var v verdictSet
 	for i, pkg := range pkgs {
-		if err := r.checkAtHead(ctx, "before "+pkg+" was mutated"); err != nil {
+		if err := r.checkAtHead(ctx, "before "+displayPath(pkg)+" was mutated"); err != nil {
 			return v, err
 		}
 		before := r.fingerprint(pkg)
 		if r.cache.hit(pkg, before.key, r.changed) {
-			fmt.Fprintf(r.out, "mutatediff: %s cached PASS (skipped)\n", pkg)
+			fmt.Fprintf(r.out, "mutatediff: %s cached PASS (skipped)\n", displayPath(pkg))
 			continue
 		}
 		res, mErr := r.mutateUnmoved(ctx, pkg, before)
@@ -274,8 +282,9 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 			return v, mErr
 		}
 		if !res.ran {
-			// No mutant on a changed line is a clean pass. It paid one coverage
-			// pass, not mutants x (build + suite), and costs no cooldown.
+			// No mutant on a changed line, and none run for a subpackage: a clean
+			// pass that paid one coverage pass, not mutants x (build + suite), and
+			// costs no cooldown.
 			r.cache.store(pkg, before.key, r.changed, r.out)
 			continue
 		}
@@ -327,14 +336,9 @@ func (r *gateRun) checkAtHead(ctx context.Context, when string) error {
 
 // treeAtHead fails when HEAD has moved from head, and otherwise lists the gate
 // inputs git reports as modified, staged, deleted, renamed or untracked.
+// HEAD is read after the status: read before, a switch to another clean commit
+// in between would pass as a clean tree at head.
 func treeAtHead(ctx context.Context, head string) ([]string, error) {
-	now, err := gitOutput(ctx, "rev-parse", "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	if now != head {
-		return nil, fmt.Errorf("HEAD moved from %.7s to %.7s during the run; re-run", head, now)
-	}
 	// Not gitOutput: its trim would eat the status column of the first record.
 	cmd := gitCommand(ctx, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "-z")
 	var stderr bytes.Buffer
@@ -346,6 +350,13 @@ func treeAtHead(ctx context.Context, head string) ([]string, error) {
 			detail = ": " + detail
 		}
 		return nil, fmt.Errorf("git status: %w%s", err, detail)
+	}
+	now, err := gitOutput(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	if now != head {
+		return nil, fmt.Errorf("HEAD moved from %.7s to %.7s during the run; re-run", head, now)
 	}
 	return gateInputsIn(raw), nil
 }
@@ -394,10 +405,24 @@ func isGateInput(name string) bool {
 // listPaths names the first three paths and counts the rest.
 func listPaths(paths []string) string {
 	const shown = 3
-	if len(paths) <= shown {
-		return strings.Join(paths, ", ")
+	n := min(len(paths), shown)
+	names := make([]string, n)
+	for i, p := range paths[:n] {
+		names[i] = displayPath(p)
 	}
-	return fmt.Sprintf("%s, +%d more", strings.Join(paths[:shown], ", "), len(paths)-shown)
+	if len(paths) <= shown {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more", strings.Join(names, ", "), len(paths)-shown)
+}
+
+// displayPath quotes a name that would put control bytes or invalid UTF-8 on
+// the terminal, and leaves every other name bare.
+func displayPath(p string) string {
+	if !utf8.ValidString(p) || strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(p)
+	}
+	return p
 }
 
 // fingerprint is pkg's snapshot before the engine runs. The zero snapshot's
@@ -409,7 +434,7 @@ func (r *gateRun) fingerprint(pkg string) snapshot {
 	}
 	before, err := r.fp.keyFor(pkg)
 	if err != nil {
-		fmt.Fprintf(r.out, "WARN: could not fingerprint %s (%v) — running it uncached, and edits made while it runs cannot be detected\n", pkg, err)
+		fmt.Fprintf(r.out, "WARN: could not fingerprint %s (%s) — running it uncached, and edits made while it runs cannot be detected\n", displayPath(pkg), displayPath(err.Error()))
 		return snapshot{}
 	}
 	return before
@@ -444,10 +469,11 @@ func (r *gateRun) checkUnmoved(pkg string, before snapshot) error {
 	}
 	after, err := r.fp.keyFor(pkg)
 	if err != nil {
-		return fmt.Errorf("could not re-fingerprint %s after its run: %w — its verdicts cannot be trusted; re-run", pkg, err)
+		return fmt.Errorf("could not re-fingerprint %s after its run: %s — its verdicts cannot be trusted; re-run", displayPath(pkg), displayPath(err.Error()))
 	}
 	if after != before {
-		return fmt.Errorf("%s changed while it was being mutated — its verdicts mix two source states; re-run without editing the tree (git status shows what moved; a test killed mid-run can leave files behind)", pkg)
+		return fmt.Errorf("%s changed while it was being mutated — its verdicts mix two source states; re-run without editing the tree "+
+			"(git status shows what moved; a test killed mid-run can leave files behind)", displayPath(pkg))
 	}
 	return nil
 }
@@ -474,9 +500,9 @@ func reportVerdict(v *verdictSet, out io.Writer) int {
 		return 2
 	}
 	// Never claim a clean sweep while indeterminate mutants or untested packages
-	// are outstanding.
+	// are outstanding, nor kills this run did not see.
 	if timedOut == 0 && v.noViablePkgs == 0 && v.allTimedOutPkgs == 0 {
-		fmt.Fprintln(out, "mutatediff: all mutants on changed lines killed")
+		fmt.Fprintln(out, closingLine(v.decided, len(v.warnings)-timedOut))
 		return 0
 	}
 	if timedOut > 0 {
@@ -486,9 +512,28 @@ func reportVerdict(v *verdictSet, out io.Writer) int {
 		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d package(s) produced no viable mutant\n", v.noViablePkgs)
 	}
 	if v.allTimedOutPkgs > 0 {
-		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d package(s) decided no mutant (every one timed out)\n", v.allTimedOutPkgs)
+		fmt.Fprintf(out, "mutatediff: no surviving mutants on changed lines, but %d package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)\n", v.allTimedOutPkgs)
 	}
 	return 0
+}
+
+// closingLine is the summary of a run with nothing outstanding. It claims kills
+// only when this run saw at least one; cached and skipped packages were clean
+// when stored. A recorded package without a kill has only NOT COVERED mutants
+// on its changed lines (any other mix is outstanding), so no kill and none
+// uncovered means every package was a cache hit or had no mutant on its own
+// changed lines.
+func closingLine(killed, notCovered int) string {
+	switch {
+	case killed == 0 && notCovered == 0:
+		return "mutatediff: no mutant on a changed line was judged in this run"
+	case killed == 0:
+		return fmt.Sprintf("mutatediff: no mutant on a changed line was run, %d not covered", notCovered)
+	case notCovered > 0:
+		return fmt.Sprintf("mutatediff: all mutants on changed lines killed, %d not covered", notCovered)
+	default:
+		return "mutatediff: all mutants on changed lines killed"
+	}
 }
 
 // reportUnjudged names the vacuous packages and prints the remediation that
@@ -498,7 +543,7 @@ func reportUnjudged(unjudged []unjudgedPkg, floor time.Duration, out io.Writer) 
 	fmt.Fprintln(out, "FAIL the engine returned no verdict for these packages — every mutant ended without a verdict (timed out or errored), so nothing was tested:")
 	var timedOut, errored bool
 	for _, p := range unjudged {
-		fmt.Fprintf(out, "  %s\n", p.pkg)
+		fmt.Fprintf(out, "  %s\n", displayPath(p.pkg))
 		timedOut = timedOut || p.timedOut > 0
 		errored = errored || p.errored > 0
 	}
@@ -527,13 +572,13 @@ func reportFailures(failures []mutantVerdict, hinted bool, out io.Writer) bool {
 	if len(lived) > 0 {
 		fmt.Fprintln(out, "FAIL surviving mutants on changed lines:")
 		for _, f := range lived {
-			fmt.Fprintf(out, "  %s:%d %s\n", f.File, f.Line, f.Operator)
+			fmt.Fprintf(out, "  %s:%d %s\n", displayPath(f.File), f.Line, f.Operator)
 		}
 	}
 	if len(errored) > 0 {
 		fmt.Fprintln(out, "FAIL mutants on changed lines the engine could not run to a verdict (ERRORED):")
 		for _, f := range errored {
-			fmt.Fprintf(out, "  %s:%d %s\n", f.File, f.Line, f.Operator)
+			fmt.Fprintf(out, "  %s:%d %s\n", displayPath(f.File), f.Line, f.Operator)
 		}
 		if !hinted {
 			fmt.Fprintln(out, erroredHint)
@@ -549,26 +594,26 @@ func reportWarnings(warnings []mutantVerdict, out io.Writer) (timedOut int) {
 		if w.Status == statusTimedOut {
 			timedOut++
 			fmt.Fprintf(out, "WARN timed out (indeterminate — the mutant may hang the code, or the ceiling was too tight): %s:%d %s\n",
-				w.File, w.Line, w.Operator)
+				displayPath(w.File), w.Line, w.Operator)
 			continue
 		}
-		fmt.Fprintf(out, "WARN not covered: %s:%d %s\n", w.File, w.Line, w.Operator)
+		fmt.Fprintf(out, "WARN not covered: %s:%d %s\n", displayPath(w.File), w.Line, w.Operator)
 	}
 	return timedOut
 }
 
-// pkgVerdict classifies a package over its whole report's tally, logging a
-// package in which nothing was decided.
+// pkgVerdict classifies a package over the tally of its mutants on changed
+// lines, logging a package in which nothing was decided.
 func pkgVerdict(pkg string, t reportTally, out io.Writer) pkgClass {
 	class := t.class()
 	switch class {
 	case pkgJudged:
 	case pkgVacuous:
-		fmt.Fprintf(out, "mutatediff: %s produced %d timed-out and %d errored mutants and zero verdicts\n", pkg, t.timedOut, t.errored)
+		fmt.Fprintf(out, "mutatediff: %s produced %d timed-out and %d errored mutants and zero verdicts\n", displayPath(pkg), t.timedOut, t.errored)
 	case pkgNoViable:
-		fmt.Fprintf(out, "WARN %s: no mutant on the changed lines compiled (%d NOT VIABLE) — nothing was decided\n", pkg, t.notViable)
+		fmt.Fprintf(out, "WARN %s: no mutant on the changed lines compiled (%d NOT VIABLE) — nothing was decided\n", displayPath(pkg), t.notViable)
 	case pkgTimedOut:
-		fmt.Fprintf(out, "WARN %s: every mutant the engine ran timed out (%d TIMED OUT) — nothing in this package was decided\n", pkg, t.timedOut)
+		fmt.Fprintf(out, "WARN %s: no mutant on the changed lines was decided (%d TIMED OUT)\n", displayPath(pkg), t.timedOut)
 	}
 	return class
 }
@@ -623,22 +668,22 @@ func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string,
 	cmd.WaitDelay = engineStopGrace
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("engine for %s stopped: %w", pkg, ctx.Err())
+		return nil, fmt.Errorf("engine for %s stopped: %w", displayPath(pkg), ctx.Err())
 	}
 	reportJSON, readErr := os.ReadFile(reportPath) // #nosec G304 -- path built from a per-run os.MkdirTemp dir + package-derived name, not user input
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) && readErr == nil && noVerdict(reportJSON) {
-			fmt.Fprintf(out, "mutatediff: %s engine exited non-zero with no verdict in its report — judging the report\n", pkg)
+			fmt.Fprintf(out, "mutatediff: %s engine exited non-zero with no verdict in its report — judging the report\n", displayPath(pkg))
 			return reportJSON, nil
 		}
-		return nil, fmt.Errorf("engine failed for %s: %w", pkg, runErr)
+		return nil, fmt.Errorf("engine failed for %s: %w", displayPath(pkg), runErr)
 	}
 	if readErr != nil {
 		if errors.Is(readErr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("no report for %s: %w", pkg, errMissingReport)
+			return nil, fmt.Errorf("no report for %s: %w", displayPath(pkg), errMissingReport)
 		}
-		return nil, fmt.Errorf("no report for %s: %w", pkg, readErr)
+		return nil, fmt.Errorf("no report for %s: %w", displayPath(pkg), readErr)
 	}
 	return reportJSON, nil
 }
@@ -653,10 +698,13 @@ type pkgRun struct {
 
 // mutatePackage makes one engine run, which --diff in flags narrows to the
 // mutants on the branch's changed lines; the rest come back SKIPPED. ran is
-// false when the engine wrote no report or no mutant landed on a changed line;
-// such a package costs no cooldown and is cached as a clean pass.
+// false when the engine wrote no report, or when no mutant landed on the
+// package's own changed lines and none ran in its subpackages; such a package
+// costs no cooldown and is cached as a clean pass. One whose run executed only
+// subpackage mutants, which their own packages judge, records a clean pass and
+// costs a cooldown.
 func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir string, changed map[string][]lineRange, flags []string, out io.Writer) (pkgRun, error) {
-	fmt.Fprintf(out, "mutatediff: mutating %s\n", pkg)
+	fmt.Fprintf(out, "mutatediff: mutating %s\n", displayPath(pkg))
 	reportJSON, err := runEngine(ctx, engineArgs, pkg, reportPathFor(pkg, reportDir), flags, out)
 	if err != nil {
 		// A missing report after a zero exit is gremlins' shape for a package with
@@ -665,24 +713,28 @@ func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir stri
 		// errMissingReport; every other failure — including an engine binary whose
 		// own error chain wraps ENOENT — stays fatal.
 		if errors.Is(err, errMissingReport) {
-			fmt.Fprintf(out, "mutatediff: %s produced no report (no mutatable statements), skipping\n", pkg)
+			fmt.Fprintf(out, "mutatediff: %s produced no report (no mutatable statements), skipping\n", displayPath(pkg))
 			return pkgRun{}, nil
 		}
 		return pkgRun{}, err
 	}
 	rep, err := parseReport(reportJSON)
 	if err != nil {
-		return pkgRun{}, fmt.Errorf("parse report for %s: %w", pkg, err)
+		return pkgRun{}, fmt.Errorf("parse report for %s: %w", displayPath(pkg), err)
 	}
 	onChanged := changedMutants(rep, pkg, changed)
 	if len(onChanged) == 0 {
-		fmt.Fprintf(out, "mutatediff: %s has no mutants on changed lines, skipping\n", pkg)
+		if n := subpackageRuns(rep, pkg); n > 0 {
+			fmt.Fprintf(out, "mutatediff: %s has no mutants on its own changed lines (%d ran for its subpackages)\n", displayPath(pkg), n)
+			return pkgRun{ran: true}, nil
+		}
+		fmt.Fprintf(out, "mutatediff: %s has no mutants on changed lines, skipping\n", displayPath(pkg))
 		return pkgRun{}, nil
 	}
-	fmt.Fprintf(out, "mutatediff: %s has %d mutants on changed lines\n", pkg, len(onChanged))
+	fmt.Fprintf(out, "mutatediff: %s has %d mutants on changed lines\n", displayPath(pkg), len(onChanged))
 	f, w, err := classify(onChanged)
 	if err != nil {
-		return pkgRun{}, fmt.Errorf("judge report for %s: %w", pkg, err)
+		return pkgRun{}, fmt.Errorf("judge report for %s: %w", displayPath(pkg), err)
 	}
 	return pkgRun{failures: f, warnings: w, tally: tallyOf(onChanged), ran: true}, nil
 }
@@ -788,6 +840,11 @@ func gitViewEnv(environ []string) []string {
 		// numbered entries and would beat the overrides.
 		case envNameIs(name, "GIT_EXTERNAL_DIFF"), envNameIs(name, "GIT_DIFF_OPTS"), envNameIs(name, "GIT_CONFIG_PARAMETERS"):
 			continue
+		// The pathspec modes make the gate's '*.go' match nothing, only root-level
+		// files (under glob mode * does not cross /), or more than Go files.
+		case envNameIs(name, "GIT_LITERAL_PATHSPECS"), envNameIs(name, "GIT_NOGLOB_PATHSPECS"),
+			envNameIs(name, "GIT_GLOB_PATHSPECS"), envNameIs(name, "GIT_ICASE_PATHSPECS"):
+			continue
 		case envNameIs(name, gitConfigCount):
 			// checkGitConfigCount has vetted it; empty reads as zero, as in git.
 			count, _ = strconv.Atoi(value)
@@ -803,6 +860,15 @@ func gitViewEnv(environ []string) []string {
 }
 
 const gitConfigCount = "GIT_CONFIG_COUNT"
+
+// checkBaseRef refuses a ref git would read as an option: -base=--independent
+// makes merge-base print HEAD, an empty scope that passes.
+func checkBaseRef(baseRef string) error {
+	if strings.HasPrefix(baseRef, "-") {
+		return fmt.Errorf("-base %q looks like an option, not a ref", baseRef)
+	}
+	return nil
+}
 
 // checkGitConfigCount accepts an unset, empty or all-digit GIT_CONFIG_COUNT:
 // git and strconv read those alike, while git also takes " 1" and "+1" and

@@ -50,13 +50,15 @@ func parseReport(reportJSON []byte) (gremlinsReport, error) {
 // included. pkgDir is the package the report was generated for: gremlins emits
 // paths relative to it (a bare basename for the package's own files, a slashed
 // path for subpackages, which it also mutates), so the repo-relative path is
-// pkgDir + file_name.
+// pkgDir + file_name. A changed file is judged only by its own directory's
+// package, whose run the gate also makes, so no mutant is judged twice.
 func changedMutants(rep gremlinsReport, pkgDir string, changed map[string][]lineRange) []mutantVerdict {
 	var out []mutantVerdict
+	own := pkgDirOf(pkgDir)
 	for _, f := range rep.Files {
 		name := path.Join(pkgDir, f.FileName)
 		ranges, ok := changed[name]
-		if !ok {
+		if !ok || path.Dir(name) != own {
 			continue
 		}
 		for _, m := range f.Mutations {
@@ -76,9 +78,9 @@ func changedMutants(rep gremlinsReport, pkgDir string, changed map[string][]line
 // signal-terminated runs as LIVED, which blocked too.
 //
 // The engine runs with `--diff <merge-base>` and marks every mutant outside its
-// own diff SKIPPED, and so does a `//nomutant` directive. A SKIPPED mutant on one
-// of the gate's changed lines is either, and the run fails rather than pass a
-// line nothing tested. Any other status fails closed.
+// own diff SKIPPED, and so do a `//nomutant` directive and an interrupted run. A
+// SKIPPED mutant on one of the gate's changed lines is any of these, and the run
+// fails rather than pass a line nothing tested. Any other status fails closed.
 func classify(ms []mutantVerdict) (failures, warnings []mutantVerdict, err error) {
 	for _, v := range ms {
 		switch v.Status {
@@ -90,9 +92,9 @@ func classify(ms []mutantVerdict) (failures, warnings []mutantVerdict, err error
 			// pass: died or didn't compile
 		case statusSkipped:
 			return nil, nil, fmt.Errorf("the engine skipped a mutant on a changed line (%s:%d): "+
-				"a //nomutant directive suppresses it, or the engine's diff disagrees with the gate's (a diff.external in git config does this)", v.File, v.Line)
+				"a //nomutant directive suppresses it, the engine was interrupted, or its diff disagrees with the gate's (a diff.external in git config does this)", displayPath(v.File), v.Line)
 		default:
-			return nil, nil, fmt.Errorf("unrecognized mutant status %q at %s:%d — failing closed", v.Status, v.File, v.Line)
+			return nil, nil, fmt.Errorf("unrecognized mutant status %q at %s:%d — failing closed", v.Status, displayPath(v.File), v.Line)
 		}
 	}
 	return failures, warnings, nil
@@ -100,11 +102,11 @@ func classify(ms []mutantVerdict) (failures, warnings []mutantVerdict, err error
 
 // reportTally counts mutants by the classes class and noVerdict judge on. The
 // gate's package class is taken over the mutants it judges, not the whole
-// report: under --diff the engine also runs mutants on paths the gate excludes
-// and on context lines. noVerdict reads the whole report, the shape behind the
-// engine's exit status. A judged set with no KILLED or LIVED mutant fails when
-// one ERRORED; when they all timed out or none compiled the package warns, is
-// never cached, and the run never ends on the clean-sweep line.
+// report: under --diff the engine also runs mutants on paths the gate excludes.
+// noVerdict reads the whole report, the shape behind the engine's exit status.
+// A judged set with no KILLED or LIVED mutant fails when one ERRORED; when at
+// least one timed out, or none compiled, the package warns, is never cached,
+// and the run never ends on the clean-sweep line.
 type reportTally struct {
 	decided   int // KILLED or LIVED
 	timedOut  int
@@ -112,7 +114,8 @@ type reportTally struct {
 	notViable int
 }
 
-// pkgClass is a package's whole-report verdict.
+// pkgClass is the verdict over a set of mutants: the gate's judged ones, or the
+// whole report for noVerdict.
 type pkgClass int
 
 const (
@@ -121,12 +124,12 @@ const (
 	// pkgVacuous: mutants errored, others maybe timed out, and not one was killed
 	// or survived. Nothing was tested; the gate fails.
 	pkgVacuous
-	// pkgNoViable: every mutant the engine tried failed to compile. Nothing was
+	// pkgNoViable: every mutant in the set failed to compile. Nothing was
 	// tested, but a package whose only mutants cannot compile is a legitimate
 	// result; the gate warns.
 	pkgNoViable
-	// pkgTimedOut: mutants timed out, none errored and not one was killed or
-	// survived. The engine runs only the diff's mutants, so this is often a single
+	// pkgTimedOut: no mutant in the set was decided (killed or survived), none
+	// errored, and at least one timed out. The engine runs only the diff's mutants, so this is often a single
 	// indeterminate mutant rather than a ceiling too tight for the package; the
 	// gate warns, never caches it and never calls the run clean.
 	pkgTimedOut
@@ -163,6 +166,24 @@ func (rep gremlinsReport) tally() reportTally {
 		}
 	}
 	return t
+}
+
+// subpackageRuns counts the mutants pkg's run executed in its subpackages'
+// files, which changedMutants leaves to those packages. SKIPPED and NOT COVERED
+// mutants never ran a test.
+func subpackageRuns(rep gremlinsReport, pkgDir string) int {
+	own, n := pkgDirOf(pkgDir), 0
+	for _, f := range rep.Files {
+		if path.Dir(path.Join(pkgDir, f.FileName)) == own {
+			continue
+		}
+		for _, m := range f.Mutations {
+			if m.Status != statusSkipped && m.Status != statusNotCovered {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // tallyOf is the tally of the mutants the gate judges.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -531,7 +532,7 @@ func TestRangesCoveredEnforcesSubsetRule(t *testing.T) {
 	}
 }
 
-func TestScopedRangesSelectsThePackageSubtree(t *testing.T) {
+func TestScopedRangesSelectsThePackagesOwnFiles(t *testing.T) {
 	changed := map[string][]lineRange{
 		"database/factory.go":     {{Start: 1, End: 2}},
 		"database/types/spec.go":  {{Start: 3, End: 4}},
@@ -547,25 +548,18 @@ func TestScopedRangesSelectsThePackageSubtree(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "package_takes_its_whole_subtree",
+			// Neither database/types, its own package, nor databaseutil or
+			// databases, which only share a prefix.
+			name: "package_takes_only_its_own_directory",
 			pkg:  "./database",
-			// databaseutil and databases share a prefix but not a directory:
-			// the trailing separator is what keeps them out.
-			want: []string{"database/factory.go", "database/types/more.go", "database/types/spec.go"},
+			want: []string{"database/factory.go"},
 		},
 		{
 			name: "subpackage_takes_only_its_own_files",
 			pkg:  "./database/types",
 			want: []string{"database/types/more.go", "database/types/spec.go"},
 		},
-		{
-			name: "root_package_takes_everything",
-			pkg:  ".",
-			want: []string{
-				"config/injection.go", "database/factory.go", "database/types/more.go",
-				"database/types/spec.go", "databaseutil/helper.go", "databases/decoy/file.go", "root.go",
-			},
-		},
+		{name: "root_package_takes_only_root_files", pkg: ".", want: []string{"root.go"}},
 	}
 
 	for _, tt := range tests {
@@ -578,6 +572,31 @@ func TestScopedRangesSelectsThePackageSubtree(t *testing.T) {
 			assert.ElementsMatch(t, tt.want, files)
 		})
 	}
+}
+
+// TestResultCacheIgnoresASubpackagesRanges: ./lib's run never judges
+// lib/sub/x.go, so a new range there must not cost ./lib its cached pass, while
+// one in lib/a.go must.
+func TestResultCacheIgnoresASubpackagesRanges(t *testing.T) {
+	f := newCacheFixture(t)
+	changed := map[string][]lineRange{libSource: {{Start: 1, End: 2}}}
+	f.cache.store("./lib", "k", changed, f.out)
+	changed["lib/sub/x.go"] = []lineRange{{Start: 1, End: 9}}
+	assert.True(t, f.cache.hit("./lib", "k", changed), "a subpackage range must not miss")
+	changed["lib/a.go"] = []lineRange{{Start: 1, End: 2}}
+	assert.False(t, f.cache.hit("./lib", "k", changed), "an own-file range must miss")
+}
+
+// TestHashTreeRecordsADanglingSymlinkByItsTarget: a dangling lock file under
+// testdata/ cannot be opened; its target stands in for its content.
+func TestHashTreeRecordsADanglingSymlinkByItsTarget(t *testing.T) {
+	root := writeModule(t, map[string]string{"pkg/a.go": "package pkg\n", "pkg/testdata/golden.json": "{}\n"})
+	link := filepath.Join(root, "pkg", "testdata", ".#golden.json")
+	symlinkOrSkip(t, "user@host.1", link)
+	first := pkgDigest(t, root)
+	require.NoError(t, os.Remove(link))
+	symlinkOrSkip(t, "user@host.2", link)
+	assert.NotEqual(t, first, pkgDigest(t, root))
 }
 
 func TestPkgDirOfNormalizesEngineArguments(t *testing.T) {
@@ -703,6 +722,87 @@ func TestHashPackageDirDistinguishesContentAndLayout(t *testing.T) {
 
 	writeFile(t, root, "pkg/testdata/golden.json", "{\"v\":1}\n")
 	assert.NotEqual(t, afterTest, digest(t), "a golden file decides outcomes like source does")
+}
+
+// pkgDigest is hashPackageDir's digest of root/pkg, failing the test on error.
+func pkgDigest(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	require.NoError(t, hashPackageDir(&b, nil, root, "pkg"))
+	return b.String()
+}
+
+// symlinkOrSkip creates link -> target, skipping where symlinks are unavailable.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+}
+
+// TestHashPackageDirRecordsADanglingSymlinkByItsTarget: an editor's lock file
+// is often a dangling symlink, which cannot be opened.
+func TestHashPackageDirRecordsADanglingSymlinkByItsTarget(t *testing.T) {
+	root := writeModule(t, map[string]string{"pkg/a.go": "package pkg\n"})
+	link := filepath.Join(root, "pkg", ".#a.go")
+	symlinkOrSkip(t, "user@host.1", link)
+	first := pkgDigest(t, root)
+	require.NoError(t, os.Remove(link))
+	symlinkOrSkip(t, "user@host.2", link)
+	assert.NotEqual(t, first, pkgDigest(t, root))
+}
+
+// TestHashPackageDirHashesUnderscoreFiles: a test can read or embed a file the
+// Go tool does not compile.
+func TestHashPackageDirHashesUnderscoreFiles(t *testing.T) {
+	root := writeModule(t, map[string]string{"pkg/a.go": "package pkg\n", "pkg/_fixture.go": "package pkg\n"})
+	first := pkgDigest(t, root)
+	writeFile(t, root, "pkg/_fixture.go", "package pkg\n\n// edited\n")
+	assert.NotEqual(t, first, pkgDigest(t, root))
+}
+
+// TestHashPackageDirReadsThroughALiveTestdataSymlink: the content a fixture
+// link points at decides outcomes, not the link.
+func TestHashPackageDirReadsThroughALiveTestdataSymlink(t *testing.T) {
+	root := writeModule(t, map[string]string{"pkg/a.go": "package pkg\n", "golden.json": "{}\n"})
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "pkg", "testdata"), 0o750))
+	symlinkOrSkip(t, filepath.Join(root, "golden.json"), filepath.Join(root, "pkg", "testdata", "golden.json"))
+	first := pkgDigest(t, root)
+	writeFile(t, root, "golden.json", "{\"v\":1}\n")
+	assert.NotEqual(t, first, pkgDigest(t, root))
+}
+
+func TestUnopenableNamesOnlyTypesAnOpenCanBlockOn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode fs.FileMode
+		want bool
+	}{
+		{name: "named_pipe", mode: fs.ModeNamedPipe, want: true},
+		{name: "socket", mode: fs.ModeSocket, want: true},
+		{name: "device", mode: fs.ModeDevice, want: true},
+		{name: "char_device", mode: fs.ModeDevice | fs.ModeCharDevice, want: true},
+		{name: "regular", mode: 0},
+		{name: "irregular", mode: fs.ModeIrregular},
+		{name: "directory", mode: fs.ModeDir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, unopenable(tc.mode))
+		})
+	}
+}
+
+func TestHashPackageDirRefusesATestdataSymlink(t *testing.T) {
+	root := writeModule(t, map[string]string{"pkg/a.go": "package pkg\n", "fixtures/golden.json": "{}\n"})
+	symlinkOrSkip(t, filepath.Join(root, "fixtures"), filepath.Join(root, "pkg", "testdata"))
+	var b strings.Builder
+	require.EqualError(t, hashPackageDir(&b, nil, root, "pkg"), "pkg: testdata is a symlink")
+}
+
+func TestHashOptionalFileRecordsAbsenceWithoutAStamp(t *testing.T) {
+	var b strings.Builder
+	require.NoError(t, hashOptionalFile(&b, nil, filepath.Join(t.TempDir(), "go.work"), "go.work"))
+	assert.Equal(t, "go.work absent\n", b.String())
 }
 
 // TestCheckUnmovedTellsAMoveFromAFailedFingerprint: a key that differs means

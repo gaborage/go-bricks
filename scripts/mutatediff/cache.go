@@ -32,11 +32,13 @@ import (
 //     timeout is indeterminate and load-dependent (timeout.go), so caching one
 //     would let a laptop under thermal load mint a permanent pass for a mutant
 //     that was never evaluated. Refusing every non-clean verdict also means a
-//     hit contributes nothing to the report, so the final verdict lines read
-//     exactly as they would have without the cache.
+//     hit contributes nothing to the report, so the verdict lines read as they
+//     would have without the cache, except that the closing line claims only
+//     the kills this run saw.
 //  2. The key covers everything that can change a verdict: the package, the
 //     content of every .go file (test files included — the package's own tests
-//     are what kill its mutants) in the package subtree the engine mutates AND
+//     are what kill its mutants; a dangling symlink is recorded by its target)
+//     in the package subtree the engine mutates AND
 //     in its transitive first-party dependency closure, testdata/ under those
 //     dirs, the pinned engine command (which carries its version), the engine
 //     config that selects the mutator set, the module pins, and the toolchain
@@ -52,7 +54,7 @@ const (
 	// cacheSchema is folded into the key AND stored in the entry. Bump it
 	// whenever the entry format changes or a cached PASS starts meaning
 	// something different.
-	cacheSchema = 3
+	cacheSchema = 4
 	// cacheDirName sits at the repo root. The repo's .gitignore is an allowlist
 	// ("ignore everything, then un-ignore"), so this path is ignored without an
 	// entry of its own — and must stay that way. cache_test.go pins it.
@@ -163,7 +165,7 @@ func (c *resultCache) store(pkg, key string, changed map[string][]lineRange, out
 		Stored:  time.Now().UTC(),
 	}
 	if writeErr := writeCacheEntry(c.dir, key, entry); writeErr != nil {
-		fmt.Fprintf(out, "WARN: could not cache the result for %s: %v\n", pkg, writeErr)
+		fmt.Fprintf(out, "WARN: could not cache the result for %s: %v\n", displayPath(pkg), writeErr)
 	}
 }
 
@@ -218,18 +220,14 @@ func staticFingerprint(engine, callerGoflags string) string {
 }
 
 // scopedRanges narrows the repo-wide changed-line map to the files this
-// package's engine run can judge. It mirrors changedMutants' own selector: that
-// function resolves a report entry to pkgDir + file_name, so the reachable set
-// is exactly the files under pkgDir — the whole repo when pkgDir is ".".
+// package's engine run judges. It mirrors changedMutants' own selector, which
+// judges only the files in the package's own directory: a subpackage's files
+// are its own run's to judge.
 func scopedRanges(pkg string, changed map[string][]lineRange) map[string][]lineRange {
 	dir := pkgDirOf(pkg)
-	prefix := ""
-	if dir != "." {
-		prefix = dir + "/"
-	}
 	scoped := map[string][]lineRange{}
 	for file, ranges := range changed {
-		if strings.HasPrefix(file, prefix) {
+		if path.Dir(file) == dir {
 			scoped[file] = ranges
 		}
 	}
@@ -473,8 +471,11 @@ func (g *packageGraph) subtree(pkgDir string) []string {
 // hashPackageDir folds one directory's verdict-deciding inputs into h: every .go
 // file in it, and everything under its testdata/. Test files are included
 // because they are what kills mutants; testdata is included because a golden
-// file decides an outcome exactly as source does. Build-excluded .go files are
-// hashed too — over-invalidation costs a re-run, under-invalidation costs the gate.
+// file decides an outcome exactly as source does. Every .go file in the
+// directory is hashed, build-excluded ones too — over-invalidation costs a
+// re-run, under-invalidation costs the gate — except a dangling symlink,
+// recorded by its target, and a named pipe, socket or device, recorded by its
+// type (see hashEntry).
 //
 // stamp, when not nil, receives the size and modification time of every .go
 // file; testdata/ stays content-only, because a test may rewrite a fixture with
@@ -483,10 +484,13 @@ func hashPackageDir(h, stamp io.Writer, root, relDir string) error {
 	dir := filepath.Join(root, filepath.FromSlash(relDir))
 	entries, err := os.ReadDir(dir) // sorted by name, so the digest is order-stable
 	if err != nil {
-		return fmt.Errorf("read %s: %w", relDir, err)
+		return fmt.Errorf("read %s: %w", displayPath(relDir), err)
 	}
 	for _, e := range entries {
 		switch {
+		// WalkDir would not descend into it, and its fixtures would leave the key.
+		case e.Name() == "testdata" && e.Type()&fs.ModeSymlink != 0:
+			return fmt.Errorf("%s: testdata is a symlink", displayPath(relDir))
 		case e.IsDir():
 			if e.Name() != "testdata" {
 				continue
@@ -495,7 +499,7 @@ func hashPackageDir(h, stamp io.Writer, root, relDir string) error {
 				return walkErr
 			}
 		case strings.HasSuffix(e.Name(), ".go"):
-			if fileErr := hashFile(h, stamp, filepath.Join(dir, e.Name()), path.Join(relDir, e.Name())); fileErr != nil {
+			if fileErr := hashEntry(h, stamp, filepath.Join(dir, e.Name()), e.Type(), path.Join(relDir, e.Name())); fileErr != nil {
 				return fileErr
 			}
 		}
@@ -517,8 +521,48 @@ func hashTree(h io.Writer, absRoot, label string) error {
 		if relErr != nil {
 			return relErr
 		}
-		return hashFile(h, nil, p, path.Join(label, filepath.ToSlash(rel)))
+		return hashEntry(h, nil, p, d.Type(), path.Join(label, filepath.ToSlash(rel)))
 	})
+}
+
+// hashEntry hashes the file at p, read through a live symlink. A dangling
+// symlink, which cannot be opened (an editor's lock file often is one), is
+// recorded by its target; a named pipe, socket or device, which an open could
+// block on, by its type.
+func hashEntry(h, stamp io.Writer, p string, typ fs.FileMode, label string) error {
+	if typ&fs.ModeSymlink != 0 {
+		info, statErr := os.Stat(p)
+		switch {
+		case errors.Is(statErr, fs.ErrNotExist):
+			target, linkErr := os.Readlink(p)
+			if linkErr != nil {
+				return linkErr
+			}
+			writeBothf(h, stamp, "%s -> %s\n", label, target)
+			return nil
+		case statErr == nil:
+			typ = info.Mode().Type()
+		}
+	}
+	if unopenable(typ) {
+		writeBothf(h, stamp, "%s irregular %v\n", label, typ)
+		return nil
+	}
+	return hashFile(h, stamp, p, label)
+}
+
+// unopenable reports the types hashEntry records instead of opening. Anything
+// else, fs.ModeIrregular included (Windows sets it on reparse points), is read.
+func unopenable(typ fs.FileMode) bool {
+	return typ&(fs.ModeNamedPipe|fs.ModeSocket|fs.ModeDevice|fs.ModeCharDevice) != 0
+}
+
+// writeBothf records one line in h and, when it is not nil, in stamp.
+func writeBothf(h, stamp io.Writer, format string, a ...any) {
+	fmt.Fprintf(h, format, a...)
+	if stamp != nil {
+		fmt.Fprintf(stamp, format, a...)
+	}
 }
 
 // hashOptionalFile folds a repo-level file in, recording its absence explicitly
@@ -527,7 +571,9 @@ func hashOptionalFile(h, stamp io.Writer, abs, label string) error {
 	err := hashFile(h, stamp, abs, label)
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintf(h, "%s absent\n", label)
-		fmt.Fprintf(stamp, "%s absent\n", label)
+		if stamp != nil {
+			fmt.Fprintf(stamp, "%s absent\n", label)
+		}
 		return nil
 	}
 	return err

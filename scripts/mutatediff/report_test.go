@@ -197,7 +197,7 @@ func TestJudgeFailsClosedOnSkipped(t *testing.T) {
 	changed := map[string][]lineRange{"config/injection.go": {{Start: 26, End: 29}}}
 	_, _, err := judge([]byte(rep), "./config", changed)
 	const want = "the engine skipped a mutant on a changed line (config/injection.go:27): " +
-		"a //nomutant directive suppresses it, or the engine's diff disagrees with the gate's (a diff.external in git config does this)"
+		"a //nomutant directive suppresses it, the engine was interrupted, or its diff disagrees with the gate's (a diff.external in git config does this)"
 	if err == nil || err.Error() != want {
 		t.Errorf("err = %v, want the diff-disagreement failure", err)
 	}
