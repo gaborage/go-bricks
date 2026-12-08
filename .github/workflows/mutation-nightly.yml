@@ -50,7 +50,9 @@ jobs:
           fi
           {
             echo "## Mutation baseline"
-            jq -r '"efficacy: \(.test_efficacy)% · mutant coverage: \(.mutations_coverage)%"' gremlins-report.json
+            jq -r '"efficacy: \(.test_efficacy)% · mutant coverage: \(.mutations_coverage)%",
+              "",
+              "timed out: \(.mutants_timed_out) · errored: \(.mutants_errored) · not viable: \(.mutants_not_viable) · packages without a verdict: \(.shards_without_verdict) · skipped reports: \(.shards_skipped)"' gremlins-report.json
             echo ""
             echo "Files with findings, first 50 rows — the JSON artifact is the full record."
             echo ""

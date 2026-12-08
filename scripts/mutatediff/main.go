@@ -658,7 +658,13 @@ func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string,
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
 	// gremlins traps SIGINT and kills each mutant's go test, which a bare kill
-	// would orphan; Windows cannot deliver it, hence the fallback.
+	// would orphan; Windows cannot deliver it, hence the fallback. A terminal
+	// Ctrl-C reaches the engine too, and on v0.8.0 the second SIGINT ends it at
+	// once, which can be before it has removed its gremlins-* work directory
+	// (under the per-run temp root the gate removes) and, in principle, before
+	// every worker has killed its go test (not seen in twelve measured runs).
+	// When the cancel does not come from a terminal, this forward is the only
+	// signal the engine gets.
 	cmd.Cancel = func() error {
 		if cmd.Process.Signal(os.Interrupt) != nil {
 			return cmd.Process.Kill()

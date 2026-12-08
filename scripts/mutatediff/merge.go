@@ -11,30 +11,39 @@ import (
 
 // shardReport carries the per-package gremlins fields the merge aggregates.
 // Unknown fields are ignored; files entries pass through verbatim (the
-// baseline loop has already prefixed file_name with the package dir).
+// baseline loop has already prefixed file_name with the package dir), but they
+// must also decode as the engine's file/mutation shape: a shard whose entries
+// do not is skipped as unparsable. The engine has no top-level TIMED OUT or
+// ERRORED counter, so tally counts them from the mutations.
 type shardReport struct {
 	MutantsTotal      *int              `json:"mutants_total"`
 	MutantsKilled     int               `json:"mutants_killed"`
 	MutantsLived      int               `json:"mutants_lived"`
 	MutantsNotCovered int               `json:"mutants_not_covered"`
+	MutantsNotViable  int               `json:"mutants_not_viable"`
 	Files             []json.RawMessage `json:"files"`
+	tally             reportTally
 }
 
 type mergedReport struct {
-	MutantsKilled     int               `json:"mutants_killed"`
-	MutantsLived      int               `json:"mutants_lived"`
-	MutantsNotCovered int               `json:"mutants_not_covered"`
-	TestEfficacy      float64           `json:"test_efficacy"`
-	MutationsCoverage float64           `json:"mutations_coverage"`
-	Files             []json.RawMessage `json:"files"`
+	MutantsKilled        int               `json:"mutants_killed"`
+	MutantsLived         int               `json:"mutants_lived"`
+	MutantsNotCovered    int               `json:"mutants_not_covered"`
+	MutantsNotViable     int               `json:"mutants_not_viable"`
+	MutantsTimedOut      int               `json:"mutants_timed_out"`
+	MutantsErrored       int               `json:"mutants_errored"`
+	ShardsWithoutVerdict int               `json:"shards_without_verdict"`
+	ShardsSkipped        int               `json:"shards_skipped"`
+	TestEfficacy         float64           `json:"test_efficacy"`
+	MutationsCoverage    float64           `json:"mutations_coverage"`
+	Files                []json.RawMessage `json:"files"`
 }
 
 // readShard loads and validates one shard; ok=false means skip (already
 // warned). Identity keys on mutants_total — the baseline loop's jq rewrite
 // normalizes files to [] on any parseable JSON, so files proves nothing.
-// Counter sanity: non-negative, and the verdicted counters cannot exceed the
-// total. gremlins computes mutants_total = killed + lived + not_viable, so
-// killed+lived < total is legitimate (the remainder is NOT VIABLE); NOT COVERED,
+// Counter sanity: non-negative, and killed, lived and not viable together
+// cannot exceed the total, which gremlins computes as their sum; NOT COVERED,
 // TIMED OUT and ERRORED are counted outside the total.
 func readShard(p string, out io.Writer) (shardReport, bool) {
 	var s shardReport
@@ -43,7 +52,7 @@ func readShard(p string, out io.Writer) (shardReport, bool) {
 		fmt.Fprintf(out, "WARN: skipping unreadable shard %s: %v\n", p, err)
 		return s, false
 	}
-	if err := json.Unmarshal(data, &s); err != nil {
+	if err = json.Unmarshal(data, &s); err != nil {
 		fmt.Fprintf(out, "WARN: skipping unparsable shard %s: %v\n", p, err)
 		return s, false
 	}
@@ -51,7 +60,8 @@ func readShard(p string, out io.Writer) (shardReport, bool) {
 		fmt.Fprintf(out, "WARN: skipping %s: JSON but not a gremlins report\n", p)
 		return s, false
 	}
-	if *s.MutantsTotal < 0 || s.MutantsKilled < 0 || s.MutantsLived < 0 || s.MutantsNotCovered < 0 {
+	if *s.MutantsTotal < 0 || s.MutantsKilled < 0 || s.MutantsLived < 0 || s.MutantsNotCovered < 0 ||
+		s.MutantsNotViable < 0 {
 		fmt.Fprintf(out, "WARN: skipping %s: counters violate gremlins invariants\n", p)
 		return s, false
 	}
@@ -61,12 +71,16 @@ func readShard(p string, out io.Writer) (shardReport, bool) {
 	// capture: total=356 with killed=330, lived=26, not_covered=42) — including
 	// it here silently rejected 49 of 54 shards in the first production merge.
 	remaining := *s.MutantsTotal
-	for _, c := range []int{s.MutantsKilled, s.MutantsLived} {
+	for _, c := range []int{s.MutantsKilled, s.MutantsLived, s.MutantsNotViable} {
 		if c > remaining {
 			fmt.Fprintf(out, "WARN: skipping %s: counters violate gremlins invariants\n", p)
 			return s, false
 		}
 		remaining -= c
+	}
+	if s.tally, err = tallyReport(data); err != nil {
+		fmt.Fprintf(out, "WARN: skipping unparsable shard %s: %v\n", p, err)
+		return s, false
 	}
 	return s, true
 }
@@ -84,16 +98,30 @@ func accumulateShards(merged *mergedReport, paths []string, absOut string, out i
 			skipped++
 			continue
 		}
-		if merged.MutantsKilled > math.MaxInt-s.MutantsKilled ||
-			merged.MutantsLived > math.MaxInt-s.MutantsLived ||
-			merged.MutantsNotCovered > math.MaxInt-s.MutantsNotCovered {
-			return readable, skipped, fmt.Errorf(
-				"aggregate counters would overflow at %s — refusing to write a corrupt report", p)
+		counters := []struct {
+			sum *int
+			add int
+		}{
+			{&merged.MutantsKilled, s.MutantsKilled},
+			{&merged.MutantsLived, s.MutantsLived},
+			{&merged.MutantsNotCovered, s.MutantsNotCovered},
+			{&merged.MutantsNotViable, s.MutantsNotViable},
+			{&merged.MutantsTimedOut, s.tally.timedOut},
+			{&merged.MutantsErrored, s.tally.errored},
+		}
+		for _, c := range counters {
+			if *c.sum > math.MaxInt-c.add {
+				return readable, skipped, fmt.Errorf(
+					"aggregate counters would overflow at %s — refusing to write a corrupt report", p)
+			}
 		}
 		readable++
-		merged.MutantsKilled += s.MutantsKilled
-		merged.MutantsLived += s.MutantsLived
-		merged.MutantsNotCovered += s.MutantsNotCovered
+		if s.tally.class() != pkgJudged {
+			merged.ShardsWithoutVerdict++
+		}
+		for _, c := range counters {
+			*c.sum += c.add
+		}
 		merged.Files = append(merged.Files, s.Files...)
 	}
 	return readable, skipped, nil
@@ -142,6 +170,7 @@ func mergeShards(dir, outPath string, out io.Writer) int {
 	if readable == 0 {
 		return fail("no readable shards in %s — refusing to write an empty report", dir)
 	}
+	merged.ShardsSkipped = skipped
 	setRates(&merged)
 
 	encoded, err := json.Marshal(merged)
@@ -151,7 +180,10 @@ func mergeShards(dir, outPath string, out io.Writer) int {
 	if err := os.WriteFile(outPath, encoded, 0o600); err != nil {
 		return fail("%v", err)
 	}
-	fmt.Fprintf(out, "baseline: killed=%d lived=%d not_covered=%d efficacy=%.0f%% (from %d shards, %d skipped)\n",
-		merged.MutantsKilled, merged.MutantsLived, merged.MutantsNotCovered, math.Floor(merged.TestEfficacy), readable, skipped)
+	fmt.Fprintf(out, "baseline: killed=%d lived=%d not_covered=%d not_viable=%d timed_out=%d errored=%d efficacy=%.0f%% "+
+		"(from %d shards, %d skipped, %d without a verdict)\n",
+		merged.MutantsKilled, merged.MutantsLived, merged.MutantsNotCovered, merged.MutantsNotViable,
+		merged.MutantsTimedOut, merged.MutantsErrored,
+		math.Floor(merged.TestEfficacy), readable, merged.ShardsSkipped, merged.ShardsWithoutVerdict)
 	return 0
 }

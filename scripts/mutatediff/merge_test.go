@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -151,14 +152,16 @@ func TestMergeShardsSkipsInvariantViolatingCounters(t *testing.T) {
 	writeShard(t, dir, "1-good.json", `{"mutants_total":5,"mutants_killed":5,"mutants_lived":0,"files":[]}`)
 	writeShard(t, dir, "2-negative.json", `{"mutants_total":3,"mutants_killed":-1,"mutants_lived":0,"files":[]}`)
 	writeShard(t, dir, "3-overtotal.json", `{"mutants_total":1,"mutants_killed":2,"mutants_lived":1,"files":[]}`)
+	writeShard(t, dir, "4-negative-not-viable.json", `{"mutants_total":3,"mutants_not_viable":-1,"files":[]}`)
+	writeShard(t, dir, "5-not-viable-over-total.json", `{"mutants_total":3,"mutants_not_viable":9000,"files":[]}`)
 
 	outPath := filepath.Join(t.TempDir(), "merged.json")
 	var buf bytes.Buffer
 	if code := mergeShards(dir, outPath, &buf); code != 0 {
 		t.Fatalf("mergeShards = %d; output: %s", code, buf.String())
 	}
-	if got := strings.Count(buf.String(), "counters violate gremlins invariants"); got != 2 {
-		t.Fatalf("want 2 invariant WARNs, got %d: %s", got, buf.String())
+	if got := strings.Count(buf.String(), "counters violate gremlins invariants"); got != 4 {
+		t.Fatalf("want 4 invariant WARNs, got %d: %s", got, buf.String())
 	}
 	if !strings.Contains(buf.String(), "from 1 shards") {
 		t.Fatalf("only the sane shard may count: %s", buf.String())
@@ -241,6 +244,11 @@ type accumulateCase struct {
 	wantKilled   int
 	wantLived    int
 	wantNotCov   int
+	wantNotViab  int
+	wantTimedOut int
+	wantErrored  int
+	wantNoVerd   int
+	seed         mergedReport
 	wantFiles    []string
 }
 
@@ -259,7 +267,8 @@ func runAccumulateCase(t *testing.T, tt *accumulateCase) {
 		absOut = abs
 	}
 
-	merged := mergedReport{Files: []json.RawMessage{}}
+	merged := tt.seed
+	merged.Files = []json.RawMessage{}
 	readable, skipped, err := accumulateShards(&merged, shardPaths(dir, tt.order...), absOut, io.Discard)
 
 	if readable != tt.wantReadable || skipped != tt.wantSkipped {
@@ -279,10 +288,24 @@ func runAccumulateCase(t *testing.T, tt *accumulateCase) {
 			t.Errorf("accumulateShards err = %q, want %q", err, want)
 		}
 	}
+	checkAccumulated(t, &merged, tt)
+}
+
+func checkAccumulated(t *testing.T, merged *mergedReport, tt *accumulateCase) {
+	t.Helper()
 	if merged.MutantsKilled != tt.wantKilled || merged.MutantsLived != tt.wantLived || merged.MutantsNotCovered != tt.wantNotCov {
 		t.Errorf("counters = %d/%d/%d, want %d/%d/%d",
 			merged.MutantsKilled, merged.MutantsLived, merged.MutantsNotCovered,
 			tt.wantKilled, tt.wantLived, tt.wantNotCov)
+	}
+	if merged.MutantsNotViable != tt.wantNotViab {
+		t.Errorf("not_viable = %d, want %d", merged.MutantsNotViable, tt.wantNotViab)
+	}
+	if merged.MutantsTimedOut != tt.wantTimedOut || merged.MutantsErrored != tt.wantErrored ||
+		merged.ShardsWithoutVerdict != tt.wantNoVerd {
+		t.Errorf("timed_out/errored/without_verdict = %d/%d/%d, want %d/%d/%d",
+			merged.MutantsTimedOut, merged.MutantsErrored, merged.ShardsWithoutVerdict,
+			tt.wantTimedOut, tt.wantErrored, tt.wantNoVerd)
 	}
 	got := make([]string, 0, len(merged.Files))
 	for _, f := range merged.Files {
@@ -294,10 +317,11 @@ func runAccumulateCase(t *testing.T, tt *accumulateCase) {
 }
 
 func TestAccumulateShardsFoldsCountersAndFiles(t *testing.T) {
-	const a = `{"mutants_total":60,"mutants_killed":51,"mutants_lived":7,"mutants_not_covered":2,"files":["a"]}`
-	const b = `{"mutants_total":7,"mutants_killed":7,"mutants_lived":0,"mutants_not_covered":0,"files":["b"]}`
+	const fa, fb, fm = `{"file_name":"a"}`, `{"file_name":"b"}`, `{"file_name":"m"}`
+	const a = `{"mutants_total":60,"mutants_killed":51,"mutants_lived":7,"mutants_not_covered":2,"files":[` + fa + `]}`
+	const b = `{"mutants_total":7,"mutants_killed":7,"mutants_lived":0,"mutants_not_covered":0,"files":[` + fb + `]}`
 	const broken = `{truncated`
-	const maxKilled = `{"mutants_total":9223372036854775807,"mutants_killed":9223372036854775807,"files":["m"]}`
+	const maxKilled = `{"mutants_total":9223372036854775807,"mutants_killed":9223372036854775807,"files":[` + fm + `]}`
 
 	tests := []accumulateCase{
 		{
@@ -305,21 +329,21 @@ func TestAccumulateShardsFoldsCountersAndFiles(t *testing.T) {
 			shards:       map[string]string{"1.json": a, "2.json": b},
 			order:        []string{"1.json", "2.json"},
 			wantReadable: 2, wantKilled: 58, wantLived: 7, wantNotCov: 2,
-			wantFiles: []string{`"a"`, `"b"`},
+			wantFiles: []string{fa, fb},
 		},
 		{
 			name:         "reversed_paths_reverse_files",
 			shards:       map[string]string{"1.json": a, "2.json": b},
 			order:        []string{"2.json", "1.json"},
 			wantReadable: 2, wantKilled: 58, wantLived: 7, wantNotCov: 2,
-			wantFiles: []string{`"b"`, `"a"`},
+			wantFiles: []string{fb, fa},
 		},
 		{
 			name:         "unreadable_shard_is_skipped_not_counted",
 			shards:       map[string]string{"1.json": a, "2.json": broken},
 			order:        []string{"1.json", "2.json"},
 			wantReadable: 1, wantSkipped: 1, wantKilled: 51, wantLived: 7, wantNotCov: 2,
-			wantFiles: []string{`"a"`},
+			wantFiles: []string{fa},
 		},
 		{
 			name:         "own_output_is_never_folded",
@@ -327,7 +351,7 @@ func TestAccumulateShardsFoldsCountersAndFiles(t *testing.T) {
 			order:        []string{"1.json", "merged.json"},
 			absOutName:   "merged.json",
 			wantReadable: 1, wantKilled: 51, wantLived: 7, wantNotCov: 2,
-			wantFiles: []string{`"a"`},
+			wantFiles: []string{fa},
 		},
 		{
 			name:         "overflow_names_the_offending_shard",
@@ -335,12 +359,148 @@ func TestAccumulateShardsFoldsCountersAndFiles(t *testing.T) {
 			order:        []string{"1.json", "2.json"},
 			wantOverflow: "2.json",
 			wantReadable: 1, wantKilled: math.MaxInt,
-			wantFiles: []string{`"m"`},
+			wantFiles: []string{fm},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { runAccumulateCase(t, &tt) })
+	}
+}
+
+// mutationsShard returns a shard with one file holding statuses, and that file
+// entry as written. Its top-level counters follow from the statuses the way
+// the engine derives them: the total is killed + lived + not viable.
+func mutationsShard(statuses ...string) (shard, file string) {
+	n := map[string]int{}
+	for _, st := range statuses {
+		n[st]++
+	}
+	rep := reportAt("p/f.go", 1, statuses...)
+	file = strings.TrimSuffix(strings.TrimPrefix(rep, `{"files":[`), `]}`)
+	shard = fmt.Sprintf(`{"mutants_total":%d,"mutants_killed":%d,"mutants_lived":%d,"mutants_not_covered":%d,"mutants_not_viable":%d,`,
+		n[statusKilled]+n[statusLived]+n[statusNotViable], n[statusKilled], n[statusLived], n[statusNotCovered], n[statusNotViable]) +
+		rep[1:]
+	return shard, file
+}
+
+func TestAccumulateShardsCountsUndecidedMutants(t *testing.T) {
+	mixedA, mixedAFile := mutationsShard(statusKilled, statusTimedOut, statusErrored, statusTimedOut, statusTimedOut)
+	mixedB, mixedBFile := mutationsShard(statusLived, statusErrored, statusNotCovered, statusNotViable, statusNotViable, statusSkipped)
+	onlyTimedOut, onlyTimedOutFile := mutationsShard(statusTimedOut, statusTimedOut)
+	onlyErrored, onlyErroredFile := mutationsShard(statusErrored)
+	onlyNotViable, onlyNotViableFile := mutationsShard(statusNotViable)
+	killedAndTimedOut, killedAndTimedOutFile := mutationsShard(statusKilled, statusTimedOut)
+	const noMutants = `{"mutants_total":0,"files":[]}`
+	const undecodableFiles = `{"mutants_total":0,"files":[{"file_name":"p/f.go","mutations":"nope"}]}`
+
+	tests := []accumulateCase{
+		{
+			name:         "mixed_statuses_across_two_shards",
+			shards:       map[string]string{"1.json": mixedA, "2.json": mixedB},
+			order:        []string{"1.json", "2.json"},
+			wantReadable: 2, wantKilled: 1, wantLived: 1, wantNotCov: 1, wantNotViab: 2, wantTimedOut: 3, wantErrored: 2,
+			wantFiles: []string{mixedAFile, mixedBFile},
+		},
+		{
+			name:         "only_timed_out_is_without_a_verdict",
+			shards:       map[string]string{"1.json": onlyTimedOut},
+			order:        []string{"1.json"},
+			wantReadable: 1, wantTimedOut: 2, wantNoVerd: 1,
+			wantFiles: []string{onlyTimedOutFile},
+		},
+		{
+			name:         "only_not_viable_is_without_a_verdict",
+			shards:       map[string]string{"1.json": onlyNotViable},
+			order:        []string{"1.json"},
+			wantReadable: 1, wantNotViab: 1, wantNoVerd: 1,
+			wantFiles: []string{onlyNotViableFile},
+		},
+		{
+			name:         "killed_beside_timed_out_has_a_verdict",
+			shards:       map[string]string{"1.json": killedAndTimedOut},
+			order:        []string{"1.json"},
+			wantReadable: 1, wantKilled: 1, wantTimedOut: 1,
+			wantFiles: []string{killedAndTimedOutFile},
+		},
+		{
+			name:         "shards_without_a_verdict_sum",
+			shards:       map[string]string{"1.json": onlyTimedOut, "2.json": onlyErrored, "3.json": noMutants},
+			order:        []string{"1.json", "2.json", "3.json"},
+			wantReadable: 3, wantTimedOut: 2, wantErrored: 1, wantNoVerd: 2,
+			wantFiles: []string{onlyTimedOutFile, onlyErroredFile},
+		},
+		{
+			name:         "undecodable_files_entry_is_skipped",
+			shards:       map[string]string{"1.json": killedAndTimedOut, "2.json": undecodableFiles},
+			order:        []string{"1.json", "2.json"},
+			wantReadable: 1, wantSkipped: 1, wantKilled: 1, wantTimedOut: 1,
+			wantFiles: []string{killedAndTimedOutFile},
+		},
+		{
+			name:         "timed_out_may_reach_maxint",
+			shards:       map[string]string{"1.json": killedAndTimedOut},
+			order:        []string{"1.json"},
+			seed:         mergedReport{MutantsTimedOut: math.MaxInt - 1},
+			wantReadable: 1, wantKilled: 1, wantTimedOut: math.MaxInt,
+			wantFiles: []string{killedAndTimedOutFile},
+		},
+		{
+			name:         "timed_out_overflow_is_refused",
+			shards:       map[string]string{"1.json": killedAndTimedOut},
+			order:        []string{"1.json"},
+			seed:         mergedReport{MutantsTimedOut: math.MaxInt},
+			wantOverflow: "1.json", wantTimedOut: math.MaxInt,
+			wantFiles: []string{},
+		},
+		{
+			name:         "errored_overflow_is_refused",
+			shards:       map[string]string{"1.json": onlyErrored},
+			order:        []string{"1.json"},
+			seed:         mergedReport{MutantsErrored: math.MaxInt},
+			wantOverflow: "1.json", wantErrored: math.MaxInt,
+			wantFiles: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { runAccumulateCase(t, &tt) })
+	}
+}
+
+func TestMergeShardsReportsUndecidedMutants(t *testing.T) {
+	dir := t.TempDir()
+	killed, _ := mutationsShard(statusKilled, statusKilled, statusKilled, statusLived, statusErrored, statusNotCovered,
+		statusNotViable, statusNotViable)
+	timedOut, _ := mutationsShard(statusTimedOut, statusTimedOut)
+	writeShard(t, dir, "1-a.json", killed)
+	writeShard(t, dir, "2-b.json", timedOut)
+	writeShard(t, dir, "3-broken.json", `{nope`)
+
+	outPath := filepath.Join(t.TempDir(), "merged.json")
+	var buf bytes.Buffer
+	if code := mergeShards(dir, outPath, &buf); code != 0 {
+		t.Fatalf("mergeShards = %d; output: %s", code, buf.String())
+	}
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	const wantLine = "baseline: killed=3 lived=1 not_covered=1 not_viable=2 timed_out=2 errored=1 efficacy=75% " +
+		"(from 2 shards, 1 skipped, 1 without a verdict)"
+	if got := lines[len(lines)-1]; got != wantLine {
+		t.Fatalf("final line = %q, want %q", got, wantLine)
+	}
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got mergedReport
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("merged report not valid JSON: %v", err)
+	}
+	if got.MutantsNotViable != 2 || got.MutantsTimedOut != 2 || got.MutantsErrored != 1 ||
+		got.ShardsWithoutVerdict != 1 || got.ShardsSkipped != 1 {
+		t.Fatalf("not_viable/timed_out/errored/without_verdict/skipped = %d/%d/%d/%d/%d, want 2/2/1/1/1",
+			got.MutantsNotViable, got.MutantsTimedOut, got.MutantsErrored, got.ShardsWithoutVerdict, got.ShardsSkipped)
 	}
 }
 
