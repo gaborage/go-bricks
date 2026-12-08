@@ -78,9 +78,8 @@ func writeModule(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	init := exec.CommandContext(t.Context(), "git", "init")
-	init.Dir = root
-	require.NoError(t, init.Run())
+	isolateGit(t)
+	git(t, root, "init", "-q")
 	for name, body := range files {
 		writeFile(t, root, name, body)
 	}
@@ -667,6 +666,7 @@ func TestClosureDirsFailsClosedOnAnIncompleteGraph(t *testing.T) {
 // the allowlist .gitignore ignores this path today only because nothing
 // un-ignores it, and an added allowlist entry would start committing the cache.
 func TestCacheDirIsGitIgnored(t *testing.T) {
+	isolateGit(t)
 	repoRootDir := filepath.Join("..", "..")
 	if _, err := os.Stat(filepath.Join(repoRootDir, ".gitignore")); err != nil {
 		t.Skip("not running inside the repository checkout")
