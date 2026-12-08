@@ -23,6 +23,7 @@ import (
 const testMergeBase = "0123456789abcdef0123456789abcdef01234567"
 
 func TestRunNoOpDiffExitsCleanWithoutEngine(t *testing.T) {
+	isolateSandbox(t)
 	committedModule(t)
 	t.Setenv(ceilingFloorEnv, "")
 	var buf bytes.Buffer
@@ -131,17 +132,17 @@ func TestReportVerdictNoViablePackageIsNotACleanSweep(t *testing.T) {
 	}{
 		{
 			name:     "no_viable_only",
-			v:        verdictSet{noViablePkgs: 1},
+			v:        verdictSet{decided: 1, noViablePkgs: 1},
 			wantLine: []string{"but 1 package(s) produced no viable mutant"},
 		},
 		{
 			name:     "every_mutant_timed_out",
-			v:        verdictSet{allTimedOutPkgs: 1},
+			v:        verdictSet{decided: 1, allTimedOutPkgs: 1},
 			wantLine: []string{"but 1 package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)"},
 		},
 		{
 			name: "no_viable_and_timed_out",
-			v:    verdictSet{noViablePkgs: 2, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
+			v:    verdictSet{decided: 1, noViablePkgs: 2, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}},
 			wantLine: []string{
 				"but 2 package(s) produced no viable mutant",
 				"but 1 timed out without a verdict",
@@ -151,17 +152,13 @@ func TestReportVerdictNoViablePackageIsNotACleanSweep(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if code := reportVerdict(&tc.v, &buf); code != 0 {
-				t.Errorf("reportVerdict = %d, want 0", code)
-			}
+			assert.Equal(t, 0, reportVerdict(&tc.v, &buf))
+			got := buf.String()
 			for _, want := range tc.wantLine {
-				if !strings.Contains(buf.String(), want) {
-					t.Errorf("missing %q, got: %s", want, buf.String())
-				}
+				assert.Contains(t, got, want)
 			}
-			if strings.Contains(buf.String(), "all mutants on changed lines killed") {
-				t.Errorf("must not claim a clean sweep, got: %s", buf.String())
-			}
+			assert.Equal(t, len(tc.wantLine), strings.Count(got, "no surviving mutants on changed lines, but"), "outstanding-work lines in %q", got)
+			assert.NotContains(t, got, "all mutants on changed lines killed", "must not claim a clean sweep")
 		})
 	}
 }
@@ -331,6 +328,9 @@ func TestVerdictSetRecordCachesOnlyJudgedCleanPackages(t *testing.T) {
 // run with exit 2 before the diff is read: on a no-op diff the run would
 // otherwise exit 0, so a check placed after that return would let it through.
 func TestRunBadCeilingFloorFailsBeforeAnyWork(t *testing.T) {
+	isolateSandbox(t)
+	isolateGit(t)
+	committedModule(t)
 	t.Setenv(ceilingFloorEnv, "10s")
 	var buf bytes.Buffer
 	if got := run(t.Context(), "false", "HEAD", throttle{}, false, &buf); got != 2 {
@@ -342,6 +342,9 @@ func TestRunBadCeilingFloorFailsBeforeAnyWork(t *testing.T) {
 }
 
 func TestRunBlankEngineFailsFast(t *testing.T) {
+	isolateSandbox(t)
+	isolateGit(t)
+	committedModule(t)
 	t.Setenv(ceilingFloorEnv, "")
 	var buf bytes.Buffer
 	if got := run(t.Context(), "   ", "HEAD", throttle{}, false, &buf); got != 2 {
@@ -352,6 +355,7 @@ func TestRunBlankEngineFailsFast(t *testing.T) {
 // TestRunNoOpDiffLeavesEnvironmentAlone pins the ordering: the budget is applied
 // only once there is work, so a no-op gate does not mutate the caller's GOFLAGS.
 func TestRunNoOpDiffLeavesEnvironmentAlone(t *testing.T) {
+	isolateSandbox(t)
 	committedModule(t)
 	t.Setenv(ceilingFloorEnv, "")
 	t.Setenv("GOFLAGS", "-mod=mod")
@@ -912,6 +916,9 @@ func TestCheckGitConfigCountAcceptsOnlyPlainNumbers(t *testing.T) {
 // TestRunRefusesAnAmbiguousGitConfigCount: the check comes before any git call
 // or setup.
 func TestRunRefusesAnAmbiguousGitConfigCount(t *testing.T) {
+	isolateSandbox(t)
+	isolateGit(t)
+	t.Chdir(t.TempDir())
 	t.Setenv(ceilingFloorEnv, "")
 	t.Setenv(gitConfigCount, "+1")
 	var out bytes.Buffer

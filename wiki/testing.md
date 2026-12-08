@@ -861,20 +861,21 @@ code really is caught by the suite, so it should not block a push, but it carrie
 no verdict and must stay visible. A run with outstanding timeouts does not report
 "all mutants killed".
 
-Excluded from scope: `_test.go` files, `testdata/`, `tools/` (separate Go
-module), `scripts/` (the wrapper itself — see the operational notes), and
-`testing/containers/` (every file there carries `//go:build integration`, so the
-package is empty under the default build; gremlins v0.5.x failed to gather its
-coverage rather than reporting zero mutants, not re-validated on v0.8.0).
+Excluded from the gate's scope: `_test.go` files, `testdata/`, `tools/`
+(separate Go module), and `testing/containers/` (every file there but
+`postgresql_config.go` and its test carries `//go:build integration`, so the
+package is nearly empty under the default build; gremlins v0.5.x failed to
+gather its coverage rather than reporting zero mutants, not re-validated on
+v0.8.0).
 From v0.8.0 the engine also skips every file the default build does not compile
 (another platform's `_windows.go`, a `//go:build` tag the gate does not set): a
 change confined to such a file yields no mutants and reads as "no mutants on
 changed lines", so the file's own platform tests are its only net.
 Engine version is pinned via `GREMLINS_VERSION` in the Makefile;
 runtime knobs live in `.gremlins.yaml`. The nightly `Mutation Baseline`
-workflow runs every package except the excluded `scripts/` in advisory mode
-(one engine process per package,
-so a crashed engine process only loses that package's shard; the artifact
+workflow runs every package except `scripts/`, for which the job has no time
+budget left (the gate still judges it), in advisory mode (one engine process
+per package, so a crashed engine process only loses that package's shard; the artifact
 carries the raw per-package shards alongside the merged report, so even a
 failed merge keeps the run's data) and publishes overall efficacy
 plus a table of files with LIVED / NOT COVERED findings (first 50 rows) to the
@@ -900,12 +901,8 @@ merge the shards already written; they stay in `.gremlins-reports/`.
 Operational notes: a real `make mutate` run may leave `go.work.sum` modified
 (gremlins' own module graph); if the file was clean before the run, restore it
 (`git checkout -- go.work.sum`) rather than committing the churn — if it already
-carried changes you made, unpick only the run's additions. `scripts/` is excluded from the gate's scope in
-code: gremlins v0.5.x misreported some mutants in the wrapper's nested
-`package main` as KILLED (observed during rollout, not re-validated on v0.8.0),
-so a green verdict there would be untrustworthy — the exclusion stays, and the
-wrapper's own unit tests are its safety net.
-Library packages, which the gate actually polices, verdict correctly.
+carried changes you made, unpick only the run's additions. A change to the gate
+(`scripts/mutatediff`) must kill its own mutants like any other package.
 
 The engine is installed under `.tools/gremlins-<version>/`, not run with
 `go run`. Cancelling the gate (SIGINT, SIGTERM, or SIGHUP unless it was ignored

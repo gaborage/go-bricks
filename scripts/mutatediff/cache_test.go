@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -772,6 +773,33 @@ func TestHashPackageDirReadsThroughALiveTestdataSymlink(t *testing.T) {
 	assert.NotEqual(t, first, pkgDigest(t, root))
 }
 
+// TestHashEntryRecordsALiveSymlinkByItsTargetsType: a link to a device is
+// recorded as one, never opened.
+func TestHashEntryRecordsALiveSymlinkByItsTargetsType(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.DevNull is not a file on Windows")
+	}
+	link := filepath.Join(t.TempDir(), "null")
+	symlinkOrSkip(t, os.DevNull, link)
+	var b strings.Builder
+	require.NoError(t, hashEntry(&b, nil, link, fs.ModeSymlink, "pkg/null"))
+	fields := strings.Fields(b.String())
+	require.GreaterOrEqual(t, len(fields), 2, "got %q", b.String())
+	assert.Equal(t, []string{"pkg/null", "irregular"}, fields[:2])
+}
+
+// TestHashEntryFailsOnASymlinkLoop: a link that cannot be resolved for any
+// reason but a missing target is an error, not a record.
+func TestHashEntryFailsOnASymlinkLoop(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	symlinkOrSkip(t, b, a)
+	symlinkOrSkip(t, a, b)
+	var h strings.Builder
+	require.Error(t, hashEntry(&h, nil, a, fs.ModeSymlink, "pkg/a"))
+	assert.Empty(t, h.String())
+}
+
 func TestUnopenableNamesOnlyTypesAnOpenCanBlockOn(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -892,4 +920,21 @@ func TestMutateAllReturnsTheVerdictsJudgedBeforeAMove(t *testing.T) {
 	matches, globErr := filepath.Glob(filepath.Join(f.root, cacheDirName, "*.json"))
 	require.NoError(t, globErr)
 	assert.Empty(t, matches)
+}
+
+func TestLoadErrorPrefersTheOwnErrorThenTheFirstDependencyError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pkg  listedPackage
+		want string
+	}{
+		{name: "own_error", pkg: listedPackage{Error: &listedError{Err: "own"}, DepsErrors: []*listedError{{Err: "dep"}}}, want: "own"},
+		{name: "first_dependency_error", pkg: listedPackage{DepsErrors: []*listedError{{Err: "dep"}, {Err: "later"}}}, want: "dep"},
+		{name: "nil_then_real_dependency_error", pkg: listedPackage{DepsErrors: []*listedError{nil, {Err: "later"}}}, want: "later"},
+		{name: "none", pkg: listedPackage{}, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.pkg.loadError())
+		})
+	}
 }

@@ -60,15 +60,21 @@ type sandbox struct {
 	runTmp string
 }
 
-// setupSandbox resolves the machine-specific roots and delegates. Split from
-// setupSandboxAt so the dir/env/sweep logic stays testable on every platform
-// without faking os.UserCacheDir.
+// userCacheDir and systemTempDir are the machine roots setupSandbox reads;
+// variables so tests that reach it keep it off the real ones.
+var (
+	userCacheDir  = os.UserCacheDir
+	systemTempDir = os.TempDir
+)
+
+// setupSandbox resolves the machine-specific roots through userCacheDir and
+// systemTempDir and delegates to setupSandboxAt, which takes them explicitly.
 func setupSandbox(ctx context.Context, out io.Writer) (*sandbox, error) {
-	base, err := os.UserCacheDir()
+	base, err := userCacheDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve user cache dir for the dedicated build cache: %w", err)
 	}
-	return setupSandboxAt(ctx, filepath.Join(base, "mutatediff"), os.TempDir(), time.Now(), out)
+	return setupSandboxAt(ctx, filepath.Join(base, "mutatediff"), systemTempDir(), time.Now(), out)
 }
 
 // setupSandboxAt creates both roots and pins them on this process's

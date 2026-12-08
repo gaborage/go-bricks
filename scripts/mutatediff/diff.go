@@ -162,13 +162,10 @@ func mutationScope(changes map[string][]lineRange) map[string][]lineRange {
 		if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		// scripts/ is excluded: gremlins v0.5.x misverdicted this nested package
-		// main, and its own unit tests are its net. testing/containers/ is excluded
-		// because every file there but postgresql_config.go is //go:build
-		// integration, so the default build holds almost none of the package and
-		// v0.5.x could not gather its coverage. Neither exclusion has been
-		// re-checked since (wiki/testing.md#mutation-gate).
-		if strings.HasPrefix(file, "tools/") || strings.HasPrefix(file, "scripts/") || strings.HasPrefix(file, "testing/containers/") || strings.Contains(file, "testdata/") {
+		// tools/ is a separate module. Every testing/containers/ file but
+		// postgresql_config.go and its test is //go:build integration, so the
+		// default build holds almost none of that package.
+		if strings.HasPrefix(file, "tools/") || strings.HasPrefix(file, "testing/containers/") || strings.Contains("/"+file, "/testdata/") {
 			continue
 		}
 		scoped[file] = ranges

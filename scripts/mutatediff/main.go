@@ -502,7 +502,7 @@ func reportVerdict(v *verdictSet, out io.Writer) int {
 	// Never claim a clean sweep while indeterminate mutants or untested packages
 	// are outstanding, nor kills this run did not see.
 	if timedOut == 0 && v.noViablePkgs == 0 && v.allTimedOutPkgs == 0 {
-		fmt.Fprintln(out, closingLine(v.decided, len(v.warnings)-timedOut))
+		fmt.Fprintln(out, closingLine(v.decided, len(v.warnings)))
 		return 0
 	}
 	if timedOut > 0 {
@@ -837,7 +837,7 @@ func gitViewEnv(environ []string) []string {
 		"diff.interHunkContext=0",
 		"core.quotePath=false",
 	}
-	env := make([]string, 0, len(environ)+2*len(overrides)+1)
+	var env []string
 	count := 0
 	for _, kv := range environ {
 		name, value, _ := strings.Cut(kv, "=")

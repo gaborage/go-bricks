@@ -296,8 +296,9 @@ mutate: $(GREMLINS_BIN) ## Diff-scoped mutation gate: mutants on changed lines v
 # Per-package processes bound memory, let partial results survive an eviction,
 # and the merge prefixes file_name with the package dir (gremlins emits paths
 # relative to the package it was pointed at, which are ambiguous repo-wide).
-# scripts/ excluded: gremlins v0.5.x misverdicted that nested package main, not
-# re-checked since (wiki/testing.md#mutation-gate). gremlins walks the whole tree under its target,
+# scripts/ stays out of the baseline only because the nightly job has no time
+# budget left for it; the engine handles it (re-checked on v0.8.0) and the diff
+# gate judges it. gremlins walks the whole tree under its target,
 # so each run excludes the listed packages nested under it (their own runs mutate
 # them); unlisted subdirectories stay with their nearest listed ancestor.
 #
