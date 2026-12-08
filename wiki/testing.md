@@ -776,8 +776,7 @@ copy, so the working tree must not be edited while a run is in flight. The
 gate enforces this for the package being mutated: it fingerprints each package
 (its `.go` files and `testdata/` across its dependency closure, plus `go.mod`,
 `go.sum`, `go.work` and `.gremlins.yaml`) just before its engine work starts
-and again after it finishes — an edit to a package whose turn has not come yet
-is not seen. A change
+and again after it finishes. A change
 in the content of any of them, or in the size or modification time of the `.go`
 and root files — so an edit put back before the engine exits still counts —
 stops the run with exit 2, after printing what the packages before it showed;
@@ -788,6 +787,20 @@ Other files, `go.work.sum` included, are not compared, and a package that does
 not load (a test file that does not parse, an unresolvable import, in it or its
 dependencies) is not fingerprinted: it runs uncached and unchecked, with a WARN.
 The cache key stays content-only, so a fresh clone still hits.
+
+The gate judges HEAD's changed lines, so the tree it tests must be HEAD. At
+startup, before every package and once after the last, `git status` must list
+no modified, staged, deleted, renamed or untracked (non-ignored) `.go` file the
+Go tool builds (none with a path element starting with `.` or `_`, such as an
+editor's lock file), `go.mod`, `go.sum`, `go.work` or `.gremlins.yaml` anywhere
+in the repository, nor any file under a `testdata/` directory, and HEAD must
+not move; otherwise the run stops with exit 2, naming the paths — commit,
+`git stash -u` or remove them, then re-run. Other dirty files, `go.work.sum`
+included, do not count. Differences `git status` does not report —
+skip-worktree or assume-unchanged files, and untracked files excluded by
+`.git/info/exclude` or a global excludes file — are not seen at startup. The
+per-package snapshot above still catches what `git status` cannot: an edit put
+back before the engine exits, and changes to files git ignores.
 
 **Mutation costs real time.** A package's mutation cost is roughly
 `mutants × (build + suite)`, so a slow suite dominates — `observability`'s

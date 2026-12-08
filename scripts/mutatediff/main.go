@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,11 +78,15 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if floorErr != nil {
 		return fail("%v", floorErr)
 	}
-	mergeBase, err := gitOutput(ctx, "merge-base", "HEAD", baseRef)
+	head, err := gitOutput(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		return fail("%v", err)
 	}
-	diff, err := gitOutput(ctx, "diff", "-U0", "--no-color", mergeBase, "HEAD", "--", "*.go")
+	mergeBase, err := gitOutput(ctx, "merge-base", head, baseRef)
+	if err != nil {
+		return fail("%v", err)
+	}
+	diff, err := gitOutput(ctx, "diff", "-U0", "--no-color", mergeBase, head, "--", "*.go")
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -88,13 +94,10 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if perr != nil {
 		return fail("%v", perr)
 	}
-	changed := mutationScope(parsed)
-	switch status, statusErr := gitOutput(ctx, "status", "--porcelain"); {
-	case statusErr != nil:
-		fmt.Fprintf(out, "WARN: could not check the working tree for uncommitted changes: %v\n", statusErr)
-	case status != "":
-		fmt.Fprintln(out, "WARN: uncommitted changes detected — the engine reads the working tree, but scope comes from committed merge-base..HEAD")
+	if atErr := requireTreeAtHead(ctx, head); atErr != nil {
+		return fail("%v", atErr)
 	}
+	changed := mutationScope(parsed)
 	if len(changed) == 0 {
 		fmt.Fprintln(out, "mutatediff: no mutatable changes vs merge-base")
 		return 0
@@ -140,6 +143,7 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 		realArgs:   realPassArgs(floor, b.workers),
 		th:         th,
 		fp:         fp,
+		head:       head,
 		cache:      resolveCache(useCache, fp, out),
 		out:        out,
 	}
@@ -221,6 +225,7 @@ type gateRun struct {
 	realArgs   []string // engine flags of the pass that executes mutants
 	th         throttle
 	fp         *fingerprinter // nil when the tree could not be fingerprinted
+	head       string         // the HEAD the scope came from; empty skips the at-HEAD checks
 	cache      *resultCache
 	out        io.Writer
 }
@@ -239,6 +244,9 @@ type gateRun struct {
 func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, error) {
 	var v verdictSet
 	for i, pkg := range pkgs {
+		if err := r.checkAtHead(ctx, "before "+pkg+" was mutated"); err != nil {
+			return v, err
+		}
 		before := r.fingerprint(pkg)
 		if r.cache.hit(pkg, before.key, r.changed) {
 			fmt.Fprintf(r.out, "mutatediff: %s cached PASS (skipped)\n", pkg)
@@ -261,7 +269,107 @@ func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, err
 			}
 		}
 	}
-	return v, nil
+	return v, r.checkAtHead(ctx, "after the last package was mutated")
+}
+
+// requireTreeAtHead fails when HEAD is no longer head or a gate input differs
+// from it: the engine tests the tree, the gate judges head's changed lines.
+func requireTreeAtHead(ctx context.Context, head string) error {
+	dirty, err := treeAtHead(ctx, head)
+	if err == nil && len(dirty) > 0 {
+		err = fmt.Errorf("the working tree differs from HEAD (%s): the engine tests the tree while the gate judges HEAD's changed lines; commit, git stash -u or remove them, then re-run", listPaths(dirty))
+	}
+	return err
+}
+
+// checkAtHead is requireTreeAtHead during the run.
+func (r *gateRun) checkAtHead(ctx context.Context, when string) error {
+	if r.head == "" {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("stopped %s: %w", when, err)
+	}
+	dirty, err := treeAtHead(ctx, r.head)
+	if err == nil && len(dirty) > 0 {
+		err = fmt.Errorf("the working tree stopped matching HEAD %s (%s); re-run", when, listPaths(dirty))
+	}
+	return err
+}
+
+// treeAtHead fails when HEAD has moved from head, and otherwise lists the gate
+// inputs git reports as modified, staged, deleted, renamed or untracked.
+func treeAtHead(ctx context.Context, head string) ([]string, error) {
+	now, err := gitOutput(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	if now != head {
+		return nil, fmt.Errorf("HEAD moved from %.7s to %.7s during the run; re-run", head, now)
+	}
+	// Not gitOutput: its trim would eat the status column of the first record.
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "-z") // #nosec G204 -- literal arguments
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail != "" {
+			detail = ": " + detail
+		}
+		return nil, fmt.Errorf("git status: %w%s", err, detail)
+	}
+	return gateInputsIn(raw), nil
+}
+
+// gateInputsIn reads `git status --porcelain -z` output.
+func gateInputsIn(raw []byte) []string {
+	var dirty []string
+	records := strings.Split(string(raw), "\x00")
+	for i := 0; i < len(records); i++ {
+		rec := records[i]
+		if len(rec) < 4 {
+			continue
+		}
+		names := []string{rec[3:]}
+		if strings.ContainsAny(rec[:2], "RC") {
+			// The source path follows as its own record.
+			i++
+			if i < len(records) {
+				names = append(names, records[i])
+			}
+		}
+		for _, name := range names {
+			if isGateInput(name) {
+				dirty = append(dirty, name)
+			}
+		}
+	}
+	return dirty
+}
+
+// isGateInput is the dirt that voids a run: any .go file the Go tool builds
+// (none under a name starting with . or _, such as an editor's lock file),
+// testdata/ entry, go.mod, go.sum, go.work or engine config anywhere in the
+// repository (a nested module reaches the build through go.work).
+func isGateInput(name string) bool {
+	switch path.Base(name) {
+	case "go.mod", "go.sum", "go.work", engineConfigName:
+		return true
+	}
+	if strings.Contains("/"+name, "/testdata/") {
+		return true
+	}
+	return strings.HasSuffix(name, ".go") && !strings.Contains("/"+name, "/.") && !strings.Contains("/"+name, "/_")
+}
+
+// listPaths names the first three paths and counts the rest.
+func listPaths(paths []string) string {
+	const shown = 3
+	if len(paths) <= shown {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more", strings.Join(paths[:shown], ", "), len(paths)-shown)
 }
 
 // fingerprint is pkg's snapshot before the engine runs. The zero snapshot's

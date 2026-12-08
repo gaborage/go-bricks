@@ -7,8 +7,6 @@
 # Ignore everything
 *
 
-.gomodcache/
-
 # But not these files...
 !/.gitignore
 !/.gitattributes
@@ -89,3 +87,4 @@
 .agents/
 /plans/
 /.claude/lanes/
+.gomodcache/

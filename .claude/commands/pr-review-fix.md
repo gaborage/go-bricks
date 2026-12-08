@@ -14,8 +14,9 @@ Provide a PR number or URL as argument. If omitted, uses the current branch's PR
    - Read the referenced file and surrounding context
    - Apply the requested change, or document the skip and its reason in the commit message
    - If a finding is unclear, use your best judgment based on the codebase patterns
-4. **Verify**: Run `make check`, then the pre-push gates and `make mutate` exactly as root `CLAUDE.md` Workflow Rules define them.
-5. **Commit and push**: Create a single commit with a message summarizing all fixes and any documented skips, then push once, to the destination the push rule below names.
+4. **Verify**: Run `make check`, then the pre-push gates exactly as root `CLAUDE.md` Workflow Rules define them.
+5. **Commit**: Create a single commit with a message summarizing all fixes and any documented skips.
+6. **Mutation gate and push**: Run `make mutate` on that commit exactly as root `CLAUDE.md` Workflow Rules define it (it refuses uncommitted Go changes), then push once, to the destination the push rule below names.
 
 ## Rules
 

@@ -12,6 +12,7 @@ import (
 )
 
 func TestRunNoOpDiffExitsCleanWithoutEngine(t *testing.T) {
+	committedModule(t)
 	t.Setenv(ceilingFloorEnv, "")
 	var buf bytes.Buffer
 	if got := run(t.Context(), "false", "HEAD", throttle{}, false, &buf); got != 0 {
@@ -312,6 +313,7 @@ func TestRunBlankEngineFailsFast(t *testing.T) {
 // TestRunNoOpDiffLeavesEnvironmentAlone pins the ordering: the budget is applied
 // only once there is work, so a no-op gate does not mutate the caller's GOFLAGS.
 func TestRunNoOpDiffLeavesEnvironmentAlone(t *testing.T) {
+	committedModule(t)
 	t.Setenv(ceilingFloorEnv, "")
 	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOMAXPROCS", "sentinel")
