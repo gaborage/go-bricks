@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +43,7 @@ type cacheFixture struct {
 	root    string
 	engine  string
 	changed map[string][]lineRange
+	fp      *fingerprinter
 	cache   *resultCache
 	out     *bytes.Buffer
 }
@@ -95,8 +97,18 @@ func writeFile(t *testing.T, root, rel, body string) {
 func (f *cacheFixture) reload(t *testing.T) {
 	t.Helper()
 	f.out.Reset()
-	f.cache = newResultCache(t.Context(), f.engine, "", f.out)
-	require.NotNil(t, f.cache, "cache init failed: %s", f.out.String())
+	fp, err := newFingerprinter(t.Context(), f.engine, "")
+	require.NoError(t, err)
+	f.fp = fp
+	f.cache = newResultCache(f.root)
+}
+
+// key fingerprints ./app as the tree stands now.
+func (f *cacheFixture) key(t *testing.T) string {
+	t.Helper()
+	now, err := f.fp.keyFor(appPkg)
+	require.NoError(t, err)
+	return now.key
 }
 
 // entryPath returns the single stored entry, failing loudly when the count is
@@ -111,10 +123,10 @@ func (f *cacheFixture) entryPath(t *testing.T) string {
 
 func TestResultCacheMissesUntilStoredThenHits(t *testing.T) {
 	f := newCacheFixture(t)
-	require.False(t, f.cache.hit(appPkg, f.changed, f.out), "an empty cache must never hit")
-	f.cache.store(appPkg, f.changed, f.out)
+	require.False(t, f.cache.hit(appPkg, f.key(t), f.changed), "an empty cache must never hit")
+	f.cache.store(appPkg, f.key(t), f.changed, f.out)
 	f.reload(t)
-	require.True(t, f.cache.hit(appPkg, f.changed, f.out), "identical inputs must hit: %s", f.out.String())
+	require.True(t, f.cache.hit(appPkg, f.key(t), f.changed), "identical inputs must hit: %s", f.out.String())
 }
 
 // TestResultCacheInvalidation is the gate's real contract: every input that can
@@ -149,12 +161,20 @@ func TestResultCacheInvalidation(t *testing.T) {
 			},
 		},
 		{
-			// `go list` reports a package it cannot parse without a Deps list
-			// rather than failing, so this pins that the edit still moves the key.
+			// A dependency that does not load leaves the package without a key.
 			name: "unparsable_dependency_misses",
 			mutate: func(t *testing.T, f *cacheFixture) {
 				writeFile(t, f.root, libSource, "package lib\n\nthis is not go\n")
 			},
+		},
+		{
+			// The key is content-only: a fresh clone has new modification times.
+			name: "retimed_source_hits",
+			mutate: func(t *testing.T, f *cacheFixture) {
+				stamp := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+				require.NoError(t, os.Chtimes(filepath.Join(f.root, appSource), stamp, stamp))
+			},
+			wantHit: true,
 		},
 		{
 			name: "new_file_in_dependency_misses",
@@ -173,6 +193,15 @@ func TestResultCacheInvalidation(t *testing.T) {
 			mutate: func(t *testing.T, f *cacheFixture) {
 				writeFile(t, f.root, "go.mod", "module example.com/m\n\ngo 1.24\n\n// pin bumped\n")
 			},
+		},
+		{
+			// Checksums only, and rewritten by the engine's toolchain resolution:
+			// keying on it would miss every package on the run after.
+			name: "changed_go_work_sum_hits",
+			mutate: func(t *testing.T, f *cacheFixture) {
+				writeFile(t, f.root, "go.work.sum", "example.com/x v1.0.0 h1:abc=\n")
+			},
+			wantHit: true,
 		},
 		{
 			name: "new_engine_config_misses",
@@ -251,14 +280,15 @@ func TestResultCacheInvalidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newCacheFixture(t)
-			require.False(t, f.cache.hit(appPkg, f.changed, f.out))
-			f.cache.store(appPkg, f.changed, f.out)
+			require.False(t, f.cache.hit(appPkg, f.key(t), f.changed))
+			f.cache.store(appPkg, f.key(t), f.changed, f.out)
 			require.FileExists(t, f.entryPath(t))
 
 			tt.mutate(t, f)
 			f.reload(t)
 
-			assert.Equal(t, tt.wantHit, f.cache.hit(appPkg, f.changed, f.out), "output: %s", f.out.String())
+			now, keyErr := f.fp.keyFor(appPkg)
+			assert.Equal(t, tt.wantHit, keyErr == nil && f.cache.hit(appPkg, now.key, f.changed), "output: %s", f.out.String())
 		})
 	}
 }
@@ -288,19 +318,26 @@ func TestResultCacheDisablesItselfOnAnUnlistableTree(t *testing.T) {
 	t.Setenv("GOFLAGS", "")
 	files := moduleFiles()
 	delete(files, "go.mod") // no module: `go list ./...` cannot resolve anything
+
 	t.Chdir(writeModule(t, files))
 
-	var out bytes.Buffer
-	cache := newResultCache(t.Context(), testEngine, "", &out)
-	require.Nil(t, cache, "a tree go list cannot resolve must not produce a cache")
-	assert.Contains(t, out.String(), "result cache disabled")
-	// Attribution: the disable must come from the `go list` seam this test names,
+	fp, err := newFingerprinter(t.Context(), testEngine, "")
+	require.Error(t, err, "a tree go list cannot resolve must not produce a fingerprinter")
+	// Attribution: the failure must come from the `go list` seam this test names,
 	// not from an earlier step failing for its own reasons. The second assertion
-	// is what proves go list's stderr survives into the WARN — without capturing
+	// is what proves go list's stderr survives into the error — without capturing
 	// it the message ends at "exit status 1" and diagnoses nothing.
-	assert.Contains(t, out.String(), "go list for the result cache")
-	assert.Contains(t, out.String(), "main module", "go list's own diagnostic must reach the WARN")
-	assert.False(t, cache.hit(appPkg, map[string][]lineRange{}, &out), "a disabled cache must never hit")
+	assert.Contains(t, err.Error(), "go list for the package fingerprint")
+	assert.Contains(t, err.Error(), "main module", "go list's own diagnostic must reach the error")
+	var out bytes.Buffer
+	cache := resolveCache(true, fp, &out)
+	require.Nil(t, cache, "no fingerprinter must mean no cache")
+	assert.False(t, cache.hit(appPkg, "key", map[string][]lineRange{}), "a disabled cache must never hit")
+
+	// run's wrapper turns the same failure into one WARN and goes on.
+	assert.Nil(t, fingerprintOrWarn(t.Context(), testEngine, "", &out))
+	assert.Contains(t, out.String(), "WARN: cannot fingerprint the tree (go list for the package fingerprint")
+	assert.Contains(t, out.String(), "edits made during the run cannot be detected")
 }
 
 // TestResultCacheRootsAtTheRepositoryTopLevel pins the path space. The changed
@@ -312,28 +349,74 @@ func TestResultCacheRootsAtTheRepositoryTopLevel(t *testing.T) {
 	root := writeModule(t, moduleFiles())
 	t.Chdir(filepath.Join(root, "app"))
 
-	var out bytes.Buffer
-	cache := newResultCache(t.Context(), testEngine, "", &out)
-	require.NotNil(t, cache, "cache init failed: %s", out.String())
-	assert.Equal(t, root, cache.root, "the root must be the repository top level, not the working directory")
-	assert.Equal(t, filepath.Join(root, cacheDirName), cache.dir, "one cache directory at the top level, not one per invocation directory")
+	fp, err := newFingerprinter(t.Context(), testEngine, "")
+	require.NoError(t, err)
+	assert.Equal(t, root, fp.root, "the root must be the repository top level, not the working directory")
+	assert.Equal(t, filepath.Join(root, cacheDirName), newResultCache(fp.root).dir, "one cache directory at the top level, not one per invocation directory")
 }
 
-// TestStoreRefusesAResultWhoseSourcesMovedMidRun covers the window the engine
-// itself opens: it reads the working tree while it runs, so a verdict produced
-// against sources that have since changed belongs to neither state.
-func TestStoreRefusesAResultWhoseSourcesMovedMidRun(t *testing.T) {
-	f := newCacheFixture(t)
-	require.False(t, f.cache.hit(appPkg, f.changed, f.out))
-
-	writeFile(t, f.root, appSource, "package app\n\nimport \"example.com/m/lib\"\n\n// Quad returns n quadrupled.\nfunc Quad(n int) int { return lib.Double(n) + lib.Double(n) }\n")
-	f.out.Reset()
-	f.cache.store(appPkg, f.changed, f.out)
-
-	assert.Contains(t, f.out.String(), "changed while it was being mutated")
-	matches, err := filepath.Glob(filepath.Join(f.root, cacheDirName, "*.json"))
-	require.NoError(t, err)
-	assert.Empty(t, matches, "no entry may be written for a tree that moved")
+// TestMutateAllFailsWhenThePackageMovesMidRun: the engine tests mutants in the
+// live module, so an edit while it runs voids the run, with or without the
+// cache — and so does a source file whose content is back where it was but
+// whose modification time moved. The fake engine edits or re-times the named
+// file and writes no report, which mutatePackage treats as a dry-run skip — the
+// check runs after a skip too.
+func TestMutateAllFailsWhenThePackageMovesMidRun(t *testing.T) {
+	const moved = "./app changed while it was being mutated"
+	tests := []struct {
+		name       string
+		pkg        string
+		mode       string // fake engine mode; empty means touch
+		edit       string // repo-relative file the engine touches; empty touches nothing
+		noCache    bool
+		wantErr    bool
+		wantWarn   bool
+		wantCached bool
+	}{
+		{name: "go_file_edit_fails", pkg: appPkg, edit: appSource, wantErr: true},
+		{name: "go_file_edit_fails_without_cache", pkg: appPkg, edit: appSource, noCache: true, wantErr: true},
+		{name: "dependency_edit_fails", pkg: appPkg, edit: libSource, wantErr: true},
+		{name: "go_mod_edit_fails", pkg: appPkg, edit: "go.mod", wantErr: true},
+		// go.work.sum is not an input; the engine's own toolchain resolution writes it.
+		{name: "go_work_sum_edit_passes", pkg: appPkg, edit: "go.work.sum", wantCached: true},
+		{name: "untouched_tree_passes", pkg: appPkg, wantCached: true},
+		{name: "go_file_retimed_fails", pkg: appPkg, mode: "chtime", edit: appSource, wantErr: true},
+		{name: "go_mod_retimed_fails", pkg: appPkg, mode: "chtime", edit: "go.mod", wantErr: true},
+		// testdata/ is content-only: a test may rewrite a fixture with identical bytes.
+		{name: "testdata_retimed_passes", pkg: appPkg, mode: "chtime", edit: "app/testdata/gold.json", wantCached: true},
+		{name: "unfingerprinted_file_edit_passes", pkg: appPkg, edit: "app/scratch.txt", wantCached: true},
+		{name: "unlisted_package_warns_and_runs", pkg: "./nope", edit: appSource, wantWarn: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCacheFixture(t)
+			mode := tt.mode
+			if mode == "" {
+				mode = "touch"
+			}
+			engine := helperEngine(t, mode)
+			if tt.edit != "" {
+				t.Setenv(helperFileEnv, filepath.Join(f.root, filepath.FromSlash(tt.edit)))
+			}
+			var out bytes.Buffer
+			gr := &gateRun{engineArgs: engine, reportDir: t.TempDir(), changed: f.changed, fp: f.fp, cache: f.cache, out: &out}
+			if tt.noCache {
+				gr.cache = nil
+			}
+			_, err := gr.mutateAll(t.Context(), []string{tt.pkg})
+			if tt.wantErr {
+				require.Error(t, err, "output: %s", out.String())
+				assert.Contains(t, err.Error(), moved)
+				assert.Contains(t, err.Error(), "(git status shows what moved; a test killed mid-run can leave files behind)")
+			} else {
+				require.NoError(t, err, "output: %s", out.String())
+			}
+			assert.Equal(t, tt.wantWarn, strings.Contains(out.String(), "edits made while it runs cannot be detected"), "output: %s", out.String())
+			matches, globErr := filepath.Glob(filepath.Join(f.root, cacheDirName, "*.json"))
+			require.NoError(t, globErr)
+			assert.Equal(t, tt.wantCached, len(matches) == 1, "cache entries: %v", matches)
+		})
+	}
 }
 
 // TestMutateAllSkipsTheEngineOnACacheHit is the end-to-end proof that a hit
@@ -341,8 +424,8 @@ func TestStoreRefusesAResultWhoseSourcesMovedMidRun(t *testing.T) {
 // invocation, so the run can only succeed by never reaching it.
 func TestMutateAllSkipsTheEngineOnACacheHit(t *testing.T) {
 	f := newCacheFixture(t)
-	require.False(t, f.cache.hit(appPkg, f.changed, f.out))
-	f.cache.store(appPkg, f.changed, f.out)
+	require.False(t, f.cache.hit(appPkg, f.key(t), f.changed))
+	f.cache.store(appPkg, f.key(t), f.changed, f.out)
 	f.reload(t)
 
 	var out bytes.Buffer
@@ -351,6 +434,7 @@ func TestMutateAllSkipsTheEngineOnACacheHit(t *testing.T) {
 		reportDir:  t.TempDir(),
 		changed:    f.changed,
 		realArgs:   realPassArgs(defaultCeilingFloor, 1),
+		fp:         f.fp,
 		cache:      f.cache,
 		out:        &out,
 	}
@@ -371,8 +455,8 @@ func TestMutateAllSkipsTheEngineOnACacheHit(t *testing.T) {
 func TestNilResultCacheIsInert(t *testing.T) {
 	var out bytes.Buffer
 	var cache *resultCache
-	assert.False(t, cache.hit(appPkg, map[string][]lineRange{}, &out))
-	assert.NotPanics(t, func() { cache.store(appPkg, map[string][]lineRange{}, &out) })
+	assert.False(t, cache.hit(appPkg, "key", map[string][]lineRange{}))
+	assert.NotPanics(t, func() { cache.store(appPkg, "key", map[string][]lineRange{}, &out) })
 	assert.Empty(t, out.String())
 }
 
@@ -602,7 +686,7 @@ func TestHashPackageDirDistinguishesContentAndLayout(t *testing.T) {
 	digest := func(t *testing.T) string {
 		t.Helper()
 		var b strings.Builder
-		require.NoError(t, hashPackageDir(&b, root, "pkg"))
+		require.NoError(t, hashPackageDir(&b, nil, root, "pkg"))
 		return b.String()
 	}
 
@@ -617,4 +701,93 @@ func TestHashPackageDirDistinguishesContentAndLayout(t *testing.T) {
 
 	writeFile(t, root, "pkg/testdata/golden.json", "{\"v\":1}\n")
 	assert.NotEqual(t, afterTest, digest(t), "a golden file decides outcomes like source does")
+}
+
+// TestCheckUnmovedTellsAMoveFromAFailedFingerprint: a key that differs means
+// the tree moved; a key that cannot be computed after the run is reported as
+// that, with its cause.
+func TestCheckUnmovedTellsAMoveFromAFailedFingerprint(t *testing.T) {
+	f := newCacheFixture(t)
+	gr := &gateRun{fp: f.fp, out: &bytes.Buffer{}}
+	now, err := f.fp.keyFor(appPkg)
+	require.NoError(t, err)
+	require.NoError(t, gr.checkUnmoved(appPkg, now))
+	require.NoError(t, gr.checkUnmoved(appPkg, snapshot{}), "an unkeyed package is unchecked")
+
+	for _, stale := range []snapshot{{key: "stale", stamp: now.stamp}, {key: now.key, stamp: "stale"}} {
+		err = gr.checkUnmoved(appPkg, stale)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "./app changed while it was being mutated")
+	}
+
+	require.NoError(t, os.RemoveAll(filepath.Join(f.root, "lib")))
+	err = gr.checkUnmoved(appPkg, now)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not re-fingerprint ./app after its run: read lib:")
+	assert.Contains(t, err.Error(), "its verdicts cannot be trusted; re-run")
+	assert.NotContains(t, err.Error(), "changed while it was being mutated")
+}
+
+// TestFingerprinterSurvivesAnUnrelatedBrokenPackage: a test file that does not
+// parse costs its own package the fingerprint, not every package in the run.
+func TestFingerprinterSurvivesAnUnrelatedBrokenPackage(t *testing.T) {
+	f := newCacheFixture(t)
+	writeFile(t, f.root, "bad/bad.go", "package bad\n\n// B returns one.\nfunc B() int { return 1 }\n")
+	writeFile(t, f.root, "bad/bad_test.go", "package bad\n\nthis is not go\n")
+	f.reload(t)
+
+	_, err := f.fp.keyFor(appPkg)
+	require.NoError(t, err, "a healthy package keeps its key")
+	_, err = f.fp.keyFor("./bad")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not load")
+}
+
+// TestMutateAllNamesAMovedTreeWhenTheEngineFails: an edit that breaks the engine
+// is diagnosed as the edit, with the engine's error attached; an engine failure
+// on a tree that did not move is returned unchanged. The engine fails because
+// the report directory it must write to does not exist.
+func TestMutateAllNamesAMovedTreeWhenTheEngineFails(t *testing.T) {
+	for _, edit := range []string{appSource, ""} {
+		t.Run(fmt.Sprintf("edit_%t", edit != ""), func(t *testing.T) {
+			f := newCacheFixture(t)
+			engine := helperEngine(t, "touch")
+			t.Setenv(helperReportEnv, reportOf(statusLived))
+			if edit != "" {
+				t.Setenv(helperFileEnv, filepath.Join(f.root, filepath.FromSlash(edit)))
+			}
+			gr := &gateRun{engineArgs: engine, reportDir: filepath.Join(t.TempDir(), "missing"), changed: f.changed, fp: f.fp, cache: f.cache, out: &bytes.Buffer{}}
+			_, err := gr.mutateAll(t.Context(), []string{appPkg})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "engine failed for ./app")
+			assert.Equal(t, edit != "", strings.Contains(err.Error(), "./app changed while it was being mutated"), "err: %v", err)
+			assert.Equal(t, edit != "", strings.Contains(err.Error(), "; the engine also failed: "), "err: %v", err)
+		})
+	}
+}
+
+// TestMutateAllReturnsTheVerdictsJudgedBeforeAMove: ./lib is judged (one
+// survivor) and ./app then moves, so the run fails — but with ./lib's survivor,
+// which run prints before the fatal message, and without a closing line.
+func TestMutateAllReturnsTheVerdictsJudgedBeforeAMove(t *testing.T) {
+	f := newCacheFixture(t)
+	engine := helperEngine(t, "touch")
+	t.Setenv(helperReportEnv, reportOf(statusLived))
+	t.Setenv(helperFileEnv, filepath.Join(f.root, filepath.FromSlash(appSource)))
+	changed := map[string][]lineRange{"lib/a.go": {{Start: 1, End: 2}}}
+	gr := &gateRun{engineArgs: engine, reportDir: t.TempDir(), changed: changed, fp: f.fp, cache: f.cache, out: &bytes.Buffer{}}
+
+	v, err := gr.mutateAll(t.Context(), []string{"./lib", appPkg})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "./app changed while it was being mutated")
+	require.Len(t, v.failures, 1)
+	assert.Equal(t, "lib/a.go", v.failures[0].File)
+
+	var out bytes.Buffer
+	v.incomplete = true
+	reportVerdict(&v, &out)
+	assert.Contains(t, out.String(), "FAIL surviving mutants on changed lines:\n  lib/a.go:1 X\n")
+	matches, globErr := filepath.Glob(filepath.Join(f.root, cacheDirName, "*.json"))
+	require.NoError(t, globErr)
+	assert.Empty(t, matches)
 }

@@ -130,31 +130,50 @@ func run(ctx context.Context, engine, baseRef string, th throttle, useCache bool
 	if mkErr := os.MkdirAll(reportDir, 0o750); mkErr != nil {
 		return fail("%v", mkErr)
 	}
+	fp := fingerprintOrWarn(ctx, engine, callerGoflags, out)
 	gr := &gateRun{
 		engineArgs: engineArgs,
 		reportDir:  reportDir,
 		changed:    changed,
 		realArgs:   realPassArgs(floor, b.workers),
 		th:         th,
-		cache:      resolveCache(ctx, useCache, engine, callerGoflags, out),
+		fp:         fp,
+		cache:      resolveCache(useCache, fp, out),
 		out:        out,
 	}
 	v, gateErr := gr.mutateAll(ctx, packagesOf(changed))
+	v.floor = floor
 	if gateErr != nil {
+		// What the packages before the failure already showed, then the reason
+		// the run is void.
+		v.incomplete = true
+		reportVerdict(&v, out)
 		return fail("%v", gateErr)
 	}
-	v.floor = floor
 	return reportVerdict(&v, out)
+}
+
+// fingerprintOrWarn returns nil, after one WARN, when the tree cannot be
+// fingerprinted: the run goes on without the cache or mid-run edit detection.
+func fingerprintOrWarn(ctx context.Context, engine, callerGoflags string, out io.Writer) *fingerprinter {
+	fp, err := newFingerprinter(ctx, engine, callerGoflags)
+	if err != nil {
+		fmt.Fprintf(out, "WARN: cannot fingerprint the tree (%v) — result cache disabled, and edits made during the run cannot be detected\n", err)
+	}
+	return fp
 }
 
 // resolveCache keeps the disabled path visible in the transcript: a cached run
 // and an uncached one must never be confused for each other, in either direction.
-func resolveCache(ctx context.Context, useCache bool, engine, callerGoflags string, out io.Writer) *resultCache {
+func resolveCache(useCache bool, fp *fingerprinter, out io.Writer) *resultCache {
 	if !useCache {
 		fmt.Fprintln(out, "mutatediff: result cache disabled (-no-cache) — every package in the diff will run")
 		return nil
 	}
-	return newResultCache(ctx, engine, callerGoflags, out)
+	if fp == nil {
+		return nil
+	}
+	return newResultCache(fp.root)
 }
 
 // verdictSet is one run's accumulated judgment, split the way reportVerdict
@@ -165,6 +184,9 @@ type verdictSet struct {
 	unjudged []unjudgedPkg
 	noViable int           // packages in which no mutant compiled
 	floor    time.Duration // the run's ceiling floor, named in the timeout hint
+	// incomplete marks a run that stopped early: its verdict never closes with
+	// a summary line.
+	incomplete bool
 }
 
 // unjudgedPkg is a vacuous package, with the counts that pick its remediation.
@@ -196,6 +218,7 @@ type gateRun struct {
 	changed    map[string][]lineRange
 	realArgs   []string // engine flags of the pass that executes mutants
 	th         throttle
+	fp         *fingerprinter // nil when the tree could not be fingerprinted
 	cache      *resultCache
 	out        io.Writer
 }
@@ -207,31 +230,81 @@ type gateRun struct {
 // vacuous package or one in which no mutant compiled would have to be replayed
 // for the report to stay honest — so none of them are stored, and a hit
 // therefore contributes nothing at all to the verdict.
+//
+// The engine tests every mutant in the live module, so a package whose inputs
+// moved while the engine ran voids the whole run. On any error the verdicts of
+// the packages already judged are returned with it.
 func (r *gateRun) mutateAll(ctx context.Context, pkgs []string) (verdictSet, error) {
 	var v verdictSet
 	for i, pkg := range pkgs {
-		if r.cache.hit(pkg, r.changed, r.out) {
+		before := r.fingerprint(pkg)
+		if r.cache.hit(pkg, before.key, r.changed) {
 			fmt.Fprintf(r.out, "mutatediff: %s cached PASS (skipped)\n", pkg)
 			continue
 		}
-		f, w, ran, mErr := mutatePackage(ctx, r.engineArgs, pkg, r.reportDir, r.changed, r.realArgs, r.out)
+		f, w, ran, mErr := r.mutateUnmoved(ctx, pkg, before)
 		if mErr != nil {
-			return verdictSet{}, mErr
+			return v, mErr
 		}
 		class, t := pkgVerdict(pkg, r.reportDir, r.out)
 		if v.record(pkg, f, w, class, t) {
-			r.cache.store(pkg, r.changed, r.out)
+			r.cache.store(pkg, before.key, r.changed, r.out)
 		}
 		if shouldCool(ran, i, len(pkgs)) {
 			// A cooldown cut short means the run was canceled, not that the next
 			// package is ready: reporting a verdict over packages that never ran
 			// would call an interrupted gate clean.
 			if coolErr := r.th.coolDown(ctx, r.out); coolErr != nil {
-				return verdictSet{}, fmt.Errorf("canceled during cooldown: %w", coolErr)
+				return v, fmt.Errorf("canceled during cooldown: %w", coolErr)
 			}
 		}
 	}
 	return v, nil
+}
+
+// fingerprint is pkg's snapshot before the engine runs. The zero snapshot's
+// empty key never hits, is never stored and is never checked, so the package
+// runs uncached and unchecked.
+func (r *gateRun) fingerprint(pkg string) snapshot {
+	if r.fp == nil {
+		return snapshot{}
+	}
+	before, err := r.fp.keyFor(pkg)
+	if err != nil {
+		fmt.Fprintf(r.out, "WARN: could not fingerprint %s (%v) — running it uncached, and edits made while it runs cannot be detected\n", pkg, err)
+		return snapshot{}
+	}
+	return before
+}
+
+// mutateUnmoved mutates pkg and then checks its inputs did not move. A moved
+// tree is reported even when the engine failed, since the edit may be why.
+func (r *gateRun) mutateUnmoved(ctx context.Context, pkg string, before snapshot) (failures, warnings []mutantVerdict, ran bool, err error) {
+	failures, warnings, ran, err = mutatePackage(ctx, r.engineArgs, pkg, r.reportDir, r.changed, r.realArgs, r.out)
+	if movedErr := r.checkUnmoved(pkg, before); movedErr != nil {
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("%w; the engine also failed: %w", movedErr, err)
+		}
+		return nil, nil, false, movedErr
+	}
+	return failures, warnings, ran, err
+}
+
+// checkUnmoved fails when pkg's inputs, by content or by the size and
+// modification time of its source, no longer match the snapshot taken before
+// the engine ran.
+func (r *gateRun) checkUnmoved(pkg string, before snapshot) error {
+	if before.key == "" {
+		return nil
+	}
+	after, err := r.fp.keyFor(pkg)
+	if err != nil {
+		return fmt.Errorf("could not re-fingerprint %s after its run: %w — its verdicts cannot be trusted; re-run", pkg, err)
+	}
+	if after != before {
+		return fmt.Errorf("%s changed while it was being mutated — its verdicts mix two source states; re-run without editing the tree (git status shows what moved; a test killed mid-run can leave files behind)", pkg)
+	}
+	return nil
 }
 
 // erroredHint is the remediation for ERRORED mutants: the engine never judged
@@ -251,6 +324,9 @@ func reportVerdict(v *verdictSet, out io.Writer) int {
 	}
 	if reportFailures(v.failures, false, out) {
 		return 1
+	}
+	if v.incomplete {
+		return 2
 	}
 	// Never claim a clean sweep while indeterminate mutants or untested packages
 	// are outstanding.

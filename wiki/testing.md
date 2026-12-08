@@ -706,9 +706,12 @@ doing work twice:
   closure (a mutant in X is killed by X's tests, but X's *behavior* changes when
   a package it imports changes); the pinned engine command, whose `@version` is
   part of the string; `.gremlins.yaml`, which selects the mutator set; `go.mod`
-  / `go.sum` / `go.work` / `go.work.sum`; the Go toolchain, `GOOS`/`GOARCH`, and
+  / `go.sum` / `go.work`; the Go toolchain, `GOOS`/`GOARCH`, and
   the caller's `GOFLAGS`, which can carry `-tags` and decide which files compile
-  at all. The closure comes from one `go list -deps -test ./...` per run.
+  at all. The closure comes from one `go list -e -deps -test ./...` per run.
+  `go.work.sum` is left out: it holds checksums only, and the engine's own
+  toolchain resolution rewrites it during a run, so keying on it would miss
+  every package on the next run.
 - **The judged line set is compared, not hashed.** A cached pass proves only
   that mutants on the lines judged *at cache time* died. An exact match or a
   narrower set hits; one extra line — a widened hunk, a file the cached run
@@ -758,7 +761,22 @@ stops the run. The flags live in `scripts/mutatediff/timeout.go`;
 implementation; `.gremlins.yaml` carries no timeout keys, so a bare
 `gremlins unleash` runs with the engine's own defaults. From v0.8.0 the engine
 runs each mutant through `go test -overlay` in the live module rather than a
-copy, so the working tree must not be edited while a run is in flight.
+copy, so the working tree must not be edited while a run is in flight. The
+gate enforces this for the package being mutated: it fingerprints each package
+(its `.go` files and `testdata/` across its dependency closure, plus `go.mod`,
+`go.sum`, `go.work` and `.gremlins.yaml`) just before its engine work starts
+and again after it finishes — an edit to a package whose turn has not come yet
+is not seen. A change
+in the content of any of them, or in the size or modification time of the `.go`
+and root files — so an edit put back before the engine exits still counts —
+stops the run with exit 2, after printing what the packages before it showed;
+the moved package is not cached. `testdata/` is compared by content only, since a test may
+rewrite a fixture with identical bytes; a test killed mid-run that leaves a
+file behind there still stops the run, and `git status` shows what moved.
+Other files, `go.work.sum` included, are not compared, and a package that does
+not load (a test file that does not parse, an unresolvable import, in it or its
+dependencies) is not fingerprinted: it runs uncached and unchecked, with a WARN.
+The cache key stays content-only, so a fresh clone still hits.
 
 **Mutation costs real time.** A package's mutation cost is roughly
 `mutants × (build + suite)`, so a slow suite dominates — `observability`'s
