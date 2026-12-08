@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -112,6 +113,87 @@ func TestTreeAtHeadCountsOnlyGateInputs(t *testing.T) {
 	}
 }
 
+// TestTreeAtHeadReadsHeadAfterTheStatus: a switch to another clean commit
+// while the status runs must not pass as a clean tree at the old HEAD. A git
+// shim on PATH moves HEAD as git status starts.
+func TestTreeAtHeadReadsHeadAfterTheStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git shim is a shell script")
+	}
+	root, oldHead := committedModule(t)
+	git(t, root, "commit", "-q", "--allow-empty", "-m", "clean")
+	newHead := git(t, root, "rev-parse", "HEAD")
+	git(t, root, "reset", "-q", "--soft", oldHead)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	shimDir := t.TempDir()
+	const shim = "#!/bin/sh\ncase \" $* \" in *\" status \"*) \"$MUTATEDIFF_TEST_REAL_GIT\" update-ref HEAD \"$MUTATEDIFF_TEST_MOVE_TO\" || exit 1 ;; esac\nexec \"$MUTATEDIFF_TEST_REAL_GIT\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o700)) // #nosec G306 -- the shim must be executable
+	t.Setenv("MUTATEDIFF_TEST_REAL_GIT", realGit)
+	t.Setenv("MUTATEDIFF_TEST_MOVE_TO", newHead)
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	moved := "HEAD moved from " + oldHead[:7] + " to " + newHead[:7] + " during the run; re-run"
+	dirty, err := treeAtHead(t.Context(), oldHead)
+	require.EqualError(t, err, moved)
+	assert.Nil(t, dirty)
+
+	// A moved HEAD outranks dirt in the tree.
+	git(t, root, "reset", "-q", "--soft", oldHead)
+	writeFile(t, root, "lib/extra.go", "package lib\n")
+	dirty, err = treeAtHead(t.Context(), oldHead)
+	require.EqualError(t, err, moved)
+	assert.Nil(t, dirty)
+}
+
+func TestListPathsQuotesOnlyUnprintableNames(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  string
+	}{
+		{name: "plain_names_stay_bare", paths: []string{"lib/my file.go", "lib/café.go"}, want: "lib/my file.go, lib/café.go"},
+		{name: "escape_sequence", paths: []string{"lib/\x1b[2Jx.go"}, want: `"lib/\x1b[2Jx.go"`},
+		{name: "newline", paths: []string{"lib/a\nb.go"}, want: `"lib/a\nb.go"`},
+		{name: "invalid_utf8", paths: []string{"lib/\xffx.go"}, want: `"lib/\xffx.go"`},
+		{name: "bidi_override", paths: []string{"lib/\u202ex.go"}, want: `"lib/\u202ex.go"`},
+		{name: "quoted_among_more", paths: []string{"a.go", "b\tc.go", "d.go", "e.go"}, want: `a.go, "b\tc.go", d.go, +1 more`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, listPaths(tc.paths))
+		})
+	}
+}
+
+// TestVerdictLinesQuoteUnprintableNames: report and package names reach the
+// terminal through displayPath too.
+func TestVerdictLinesQuoteUnprintableNames(t *testing.T) {
+	const name = "lib/\u202ex.go"
+	for _, tc := range []struct {
+		name  string
+		print func(out *bytes.Buffer)
+		want  string
+	}{
+		{name: "survivor", print: func(out *bytes.Buffer) {
+			reportFailures([]mutantVerdict{{File: name, Line: 3, Operator: "X", Status: statusLived}}, false, out)
+		}, want: "  \"lib/\\u202ex.go\":3 X\n"},
+		{name: "not_covered", print: func(out *bytes.Buffer) {
+			reportWarnings([]mutantVerdict{{File: name, Line: 3, Operator: "X", Status: statusNotCovered}}, out)
+		}, want: "WARN not covered: \"lib/\\u202ex.go\":3 X\n"},
+		{name: "package", print: func(out *bytes.Buffer) {
+			pkgVerdict("./\u202elib", reportTally{timedOut: 1}, out)
+		}, want: "WARN \"./\\u202elib\": no mutant on the changed lines was decided (1 TIMED OUT)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			tc.print(&out)
+			assert.Contains(t, out.String(), tc.want)
+		})
+	}
+	_, _, err := classify([]mutantVerdict{{File: name, Line: 3, Status: statusSkipped}})
+	require.ErrorContains(t, err, `("lib/\u202ex.go":3)`)
+}
+
 // renameInWorktree leaves " R a.md\x00CHANGELOG.md" in the porcelain output: a
 // rename in the second status column, whose source starts with C.
 func renameInWorktree(t *testing.T, root string) {
@@ -199,6 +281,21 @@ func TestRunRefusesADirtyTreeWithNothingCommitted(t *testing.T) {
 	stderr := captureStderr(t, func() { code = run(t.Context(), "false", head, throttle{}, false, &out) })
 	assert.Equal(t, 2, code)
 	assert.Equal(t, refusal, stderr)
+	assert.Empty(t, out.String())
+}
+
+// TestRunRefusesABaseThatLooksLikeAnOption: git merge-base would read it as a
+// flag (--independent prints HEAD), leaving an empty scope that exits 0.
+func TestRunRefusesABaseThatLooksLikeAnOption(t *testing.T) {
+	t.Setenv(ceilingFloorEnv, "")
+	root, _ := committedModule(t)
+	writeFile(t, root, appSource, moduleFiles()[appSource]+"\n// Twice is n doubled.\nfunc Twice(n int) int { return n * 2 }\n")
+	commitAll(t, root)
+	var out bytes.Buffer
+	var code int
+	stderr := captureStderr(t, func() { code = run(t.Context(), "false", "--independent", throttle{}, false, &out) })
+	assert.Equal(t, 2, code)
+	assert.Equal(t, "mutatediff: -base \"--independent\" looks like an option, not a ref\n", stderr)
 	assert.Empty(t, out.String())
 }
 

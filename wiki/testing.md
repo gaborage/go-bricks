@@ -604,15 +604,23 @@ and applies this policy to mutants that land on changed lines:
 | `NOT COVERED` | warn | Coverage is SonarCloud's gate; no double-gating |
 | `TIMED OUT` | warn | Indeterminate — see the timeout ceiling below |
 | `KILLED` | pass | |
-| `SKIPPED` | **fail** (exit 2) | A `//nomutant` directive suppresses it, or the engine's diff disagrees with the gate's (a `diff.external` in git config does this) |
+| `SKIPPED` | **fail** (exit 2) | A `//nomutant` directive suppresses it, the engine was interrupted, or its diff disagrees with the gate's (a `diff.external` in git config does this) |
 
 Additionally, a package for which the engine returns **errored mutants and not
 one `KILLED` or `LIVED`** fails the gate outright: nothing was tested. A package
-in which **every mutant the engine ran timed out** only warns — under the
-narrowed run that is often a single indeterminate mutant — and so does one in
-which **no mutant the engine ran compiled** (every one `NOT VIABLE`). In
+in which **no mutant on the changed lines was decided and one timed out** only
+warns — under the narrowed run that is often a single indeterminate mutant — and
+so does one in
+which **no mutant on the changed lines compiled** (every one `NOT VIABLE`). In
 both, nothing was decided, so the package is never cached and the run never
-ends on the clean-sweep line.
+ends on the clean-sweep line. That line, `all mutants on changed lines killed`,
+claims kills only when this run saw at least one (cached and skipped packages
+were clean when stored), and gains `, <N> not covered` when `NOT COVERED`
+mutants were found. A run whose judged mutants were all
+`NOT COVERED` closes on `no mutant on a changed line was run, <N> not covered`,
+and one that judged no mutant at all (cache hits, skipped packages, or parents
+whose runs only executed their subpackages' mutants) on
+`no mutant on a changed line was judged in this run`.
 
 From gremlins v0.8.0 the engine exits non-zero when no mutant reached a verdict.
 The gate recognizes that case from the report itself, not the exit status
@@ -626,14 +634,23 @@ of mutants instead of 616. The gate still judges only the lines of its own
 decided, including when it classes a package as all-timed-out or no-viable.
 gremlins prints `Warning: --diff without --fail-on …` on every narrowed run;
 the wrapper judges `TIMED OUT` and `ERRORED` itself, so the warning does not
-apply. When no mutant lands on a changed line the package is **skipped and
-the gate passes** — an intended pass-without-running, not a vacuous one — at
-the cost of one coverage pass, with no cooldown, and it is cached as a clean
-pass.
+apply. The engine also mutates a package's subpackages, but the gate judges a
+changed file only in its own directory's package run, so no mutant is judged
+twice. When no mutant lands on a package's own changed lines it **passes** —
+an intended pass-without-judging, not a vacuous one — and is cached as a clean
+pass. If no mutant ran for its subpackages (under `--diff` the engine already
+marks the package's own mutants off its changed lines `SKIPPED`), it is
+skipped at the cost of one coverage pass, with no cooldown; if mutants ran for
+its subpackages, it logs
+`<pkg> has no mutants on its own changed lines (<N> ran for its subpackages)`
+and costs the cooldown like any other run.
 
 Both diffs must read the same hunks, so `mutatediff` runs its own git calls and
-the engine with `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS` and `GIT_CONFIG_PARAMETERS`
-removed, and with `color.diff`, `color.ui`, `diff.noprefix`,
+the engine with `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_CONFIG_PARAMETERS`
+and the pathspec modes `GIT_LITERAL_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`,
+`GIT_GLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` (under which the gate's `*.go`
+pathspec would match nothing, only root-level files — in glob mode `*` does
+not cross `/` — or more than Go files) removed, and with `color.diff`, `color.ui`, `diff.noprefix`,
 `diff.mnemonicPrefix`, `diff.renames` and `core.quotePath` forced off,
 `diff.interHunkContext` forced to 0 and `diff.srcPrefix`/`diff.dstPrefix`
 forced to `a/`/`b/` through `GIT_CONFIG_COUNT` overrides numbered after any the
@@ -726,17 +743,21 @@ doing work twice:
 
 - **PASS only, and only a *fully* clean pass.** A surviving mutant is never
   stored, nor is an `ERRORED` one — and neither is a `NOT COVERED` or
-  `TIMED OUT` one, a vacuous package, or a package in which every mutant timed
-  out or none compiled. A package with no mutant on a changed line is stored:
+  `TIMED OUT` one, a vacuous package, or a package in which no mutant on the
+  changed lines was decided and at least one timed out, or none compiled. A package with no mutant on a changed line is stored:
   that is read from the report's full enumeration, so it is a clean pass.
   A timeout is indeterminate and load-dependent, so freezing one into
   the cache would let a machine under thermal load mint a permanent pass for a
   mutant that was never evaluated. Refusing every non-clean verdict also keeps
-  the report honest: a hit contributes nothing to it, so the final verdict lines
-  read exactly as they would have without the cache.
+  the report honest: a hit contributes nothing to it, so the verdict lines read
+  as they would have without the cache, except that the closing line claims
+  kills only when this run saw at least one.
 - **The key covers everything that can change a verdict.** The package; the
   content of every `.go` file — test files included, since the package's own
-  tests are what kill its mutants — and everything under `testdata/`, both in
+  tests are what kill its mutants; a dangling symlink, which cannot be opened,
+  is recorded by its target — and everything under `testdata/` (a dangling
+  symlink likewise, a named pipe, socket or device by its type; a `testdata`
+  that is itself a symlink leaves the package unfingerprinted), both in
   the subtree the engine mutates *and* in its transitive first-party dependency
   closure (a mutant in X is killed by X's tests, but X's *behavior* changes when
   a package it imports changes); the engine command, whose
@@ -783,8 +804,8 @@ so the failure is invisible in the score. The first nightly baseline
 mutants never produced a verdict — `observability` alone produced 241 timeouts
 and zero verdicts. That is why the ceiling has a floor, and why a package with no
 `KILLED` or `LIVED` mutant never passes silently: it fails when one `ERRORED`,
-and when they all timed out or none compiled it warns, is never cached, and the
-run does not end on the clean-sweep line.
+and when at least one timed out, or none compiled, it warns, is never cached,
+and the run does not end on the clean-sweep line.
 
 The rule, from gremlins v0.8.0, whose coverage pass runs with `-count=1` and so
 times the real suite: the engine computes `max(suite, 1s) × coefficient`, raises

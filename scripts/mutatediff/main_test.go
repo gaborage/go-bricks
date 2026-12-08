@@ -80,19 +80,43 @@ func TestReportVerdictFailsVacuousBeforeSurvivors(t *testing.T) {
 
 func TestReportVerdictCleanSweepOnlyWhenFullyJudged(t *testing.T) {
 	var clean, withTimeout bytes.Buffer
-	if code := reportVerdict(&verdictSet{}, &clean); code != 0 {
+	if code := reportVerdict(&verdictSet{decided: 1}, &clean); code != 0 {
 		t.Errorf("reportVerdict = %d, want 0", code)
 	}
 	if !strings.Contains(clean.String(), "all mutants on changed lines killed") {
 		t.Errorf("want the clean-sweep line, got: %s", clean.String())
 	}
 	// A timeout without a vacuous package still passes, but not as a clean sweep.
-	code := reportVerdict(&verdictSet{warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}}, &withTimeout)
+	code := reportVerdict(&verdictSet{decided: 1, warnings: []mutantVerdict{{File: "a.go", Line: 1, Status: statusTimedOut}}}, &withTimeout)
 	if code != 0 {
 		t.Errorf("reportVerdict = %d, want 0 (a timeout alone must not block)", code)
 	}
 	if strings.Contains(withTimeout.String(), "all mutants on changed lines killed") {
 		t.Errorf("must not claim a clean sweep with a timeout outstanding, got: %s", withTimeout.String())
+	}
+}
+
+// TestReportVerdictClosesOnlyOnKillsTheRunSaw: the clean-sweep line needs a
+// kill this run judged; a run of cache hits and skips, or of uncovered mutants
+// alone, says that nothing was judged.
+func TestReportVerdictClosesOnlyOnKillsTheRunSaw(t *testing.T) {
+	uncovered := []mutantVerdict{{File: "a.go", Line: 1, Status: statusNotCovered}, {File: "a.go", Line: 2, Status: statusNotCovered}}
+	for _, tc := range []struct {
+		name string
+		v    verdictSet
+		want string
+	}{
+		{name: "killed", v: verdictSet{decided: 3}, want: "mutatediff: all mutants on changed lines killed\n"},
+		{name: "killed_and_not_covered", v: verdictSet{decided: 1, warnings: uncovered}, want: "mutatediff: all mutants on changed lines killed, 2 not covered\n"},
+		{name: "not_covered_only", v: verdictSet{warnings: uncovered}, want: "mutatediff: no mutant on a changed line was run, 2 not covered\n"},
+		{name: "nothing_judged", v: verdictSet{}, want: "mutatediff: no mutant on a changed line was judged in this run\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			assert.Equal(t, 0, reportVerdict(&tc.v, &buf))
+			lines := strings.SplitAfter(buf.String(), "\n")
+			assert.Equal(t, tc.want, lines[len(lines)-2], "closing line of %q", buf.String())
+		})
 	}
 }
 
@@ -113,7 +137,7 @@ func TestReportVerdictNoViablePackageIsNotACleanSweep(t *testing.T) {
 		{
 			name:     "every_mutant_timed_out",
 			v:        verdictSet{allTimedOutPkgs: 1},
-			wantLine: []string{"but 1 package(s) decided no mutant (every one timed out)"},
+			wantLine: []string{"but 1 package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)"},
 		},
 		{
 			name: "no_viable_and_timed_out",
@@ -219,38 +243,41 @@ func TestReportVerdictUnjudgedHintMatchesCause(t *testing.T) {
 	}
 }
 
-func TestPkgVerdictClassifiesTheWholeReport(t *testing.T) {
+func TestPkgVerdictClassifiesTheJudgedMutants(t *testing.T) {
 	cases := []struct {
 		name      string
-		report    string // empty: no report file
+		judged    []string // statuses of the mutants on changed lines
 		wantClass pkgClass
 		wantLog   string
 	}{
 		{
 			name:      "no_viable",
-			report:    reportOf(statusNotViable, statusNotViable),
+			judged:    []string{statusNotViable, statusNotViable},
 			wantClass: pkgNoViable,
 			wantLog:   "WARN ./pkg: no mutant on the changed lines compiled (2 NOT VIABLE) — nothing was decided\n",
 		},
 		{
 			name:      "vacuous",
-			report:    reportOf(statusTimedOut, statusErrored, statusErrored),
+			judged:    []string{statusTimedOut, statusErrored, statusErrored},
 			wantClass: pkgVacuous,
 			wantLog:   "mutatediff: ./pkg produced 1 timed-out and 2 errored mutants and zero verdicts\n",
 		},
 		{
 			name:      "timed_out",
-			report:    reportOf(statusTimedOut, statusSkipped, statusNotViable),
+			judged:    []string{statusTimedOut, statusNotCovered, statusNotViable},
 			wantClass: pkgTimedOut,
-			wantLog:   "WARN ./pkg: every mutant the engine ran timed out (1 TIMED OUT) — nothing in this package was decided\n",
+			wantLog:   "WARN ./pkg: no mutant on the changed lines was decided (1 TIMED OUT)\n",
 		},
-		{name: "judged", report: reportOf(statusKilled, statusNotViable), wantClass: pkgJudged},
-		{name: "nothing_ran", report: `{"files":[]}`, wantClass: pkgJudged},
+		{name: "judged", judged: []string{statusKilled, statusNotViable}, wantClass: pkgJudged},
+		{name: "nothing_judged", wantClass: pkgJudged},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tally, err := tallyReport([]byte(tc.report))
-			require.NoError(t, err)
+			var ms []mutantVerdict
+			for i, st := range tc.judged {
+				ms = append(ms, mutantVerdict{File: "pkg/a.go", Line: i + 1, Status: st})
+			}
+			tally := tallyOf(ms)
 			var buf bytes.Buffer
 			class := pkgVerdict("./pkg", tally, &buf)
 			if class != tc.wantClass {
@@ -623,7 +650,7 @@ func TestMutatePackageFailsWhenTheEngineSkipsAChangedLine(t *testing.T) {
 			name:   "skipped_on_a_changed_line",
 			report: reportOf(statusSkipped, statusKilled),
 			wantErr: "judge report for ./pkg: the engine skipped a mutant on a changed line (pkg/a.go:1): " +
-				"a //nomutant directive suppresses it, or the engine's diff disagrees with the gate's (a diff.external in git config does this)",
+				"a //nomutant directive suppresses it, the engine was interrupted, or its diff disagrees with the gate's (a diff.external in git config does this)",
 		},
 		{name: "skipped_off_the_changed_lines", report: reportOf(statusKilled, statusSkipped, statusSkipped)},
 	}
@@ -675,6 +702,7 @@ func TestMutateAllSkipsAPackageWithNoMutantsOnChangedLines(t *testing.T) {
 // is never cached or called clean, while ERRORED still blocks.
 func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 	const clean = "mutatediff: all mutants on changed lines killed"
+	const cleanLine = clean + "\n"
 	cases := []struct {
 		name       string
 		report     string
@@ -686,7 +714,7 @@ func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 		{
 			name:       "killed",
 			report:     appReport(statusKilled),
-			wantLines:  []string{clean},
+			wantLines:  []string{cleanLine},
 			wantCached: true,
 		},
 		{
@@ -694,21 +722,21 @@ func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 			report: reportAt("app.go", 8, statusTimedOut, statusSkipped),
 			wantLines: []string{
 				"WARN timed out (indeterminate — the mutant may hang the code, or the ceiling was too tight): app/app.go:8 X",
-				"WARN ./app: every mutant the engine ran timed out (1 TIMED OUT) — nothing in this package was decided",
-				"but 1 package(s) decided no mutant (every one timed out)",
+				"WARN ./app: no mutant on the changed lines was decided (1 TIMED OUT)\n",
+				"but 1 package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)\n",
 			},
 			wantAbsent: []string{clean, "FAIL"},
 		},
 		{
 			name:       "timed_out_off_the_changed_lines_is_not_judged",
 			report:     reportAt("app.go", 8, statusNotCovered, statusTimedOut),
-			wantLines:  []string{"WARN not covered: app/app.go:8 X"},
-			wantAbsent: []string{"decided no mutant", "nothing in this package was decided"},
+			wantLines:  []string{"WARN not covered: app/app.go:8 X", "mutatediff: no mutant on a changed line was run, 1 not covered\n"},
+			wantAbsent: []string{"decided no mutant", "was decided (1 TIMED OUT)"},
 		},
 		{
 			name:       "errored_in_an_excluded_path_is_not_judged",
 			report:     `{"files":[{"file_name":"app.go","mutations":[{"line":5,"type":"X","status":"KILLED"}]},{"file_name":"containers/c.go","mutations":[{"line":5,"type":"X","status":"ERRORED"}]}]}`,
-			wantLines:  []string{clean},
+			wantLines:  []string{cleanLine},
 			wantCached: true,
 		},
 		{
@@ -720,14 +748,14 @@ func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 		{
 			name:       "killed_off_the_changed_lines_hides_no_timed_out_set",
 			report:     `{"files":[{"file_name":"app.go","mutations":[{"line":5,"type":"X","status":"TIMED OUT"},{"line":30,"type":"X","status":"KILLED"}]}]}`,
-			wantLines:  []string{"WARN ./app: every mutant the engine ran timed out (1 TIMED OUT) — nothing in this package was decided", "but 1 package(s) decided no mutant (every one timed out)"},
+			wantLines:  []string{"WARN ./app: no mutant on the changed lines was decided (1 TIMED OUT)\n", "but 1 package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)\n"},
 			wantAbsent: []string{clean},
 		},
 		{
 			name:       "killed_and_timed_out",
 			report:     appReport(statusKilled, statusTimedOut),
 			wantLines:  []string{"WARN timed out", "but 1 timed out without a verdict"},
-			wantAbsent: []string{clean, "decided no mutant", "nothing in this package was decided"},
+			wantAbsent: []string{clean, "decided no mutant", "was decided (1 TIMED OUT)"},
 		},
 		{
 			name:       "errored",
@@ -739,7 +767,7 @@ func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 		{
 			name:      "not_covered",
 			report:    appReport(statusKilled, statusNotCovered),
-			wantLines: []string{"WARN not covered: app/app.go:6 X"},
+			wantLines: []string{"WARN not covered: app/app.go:6 X", "mutatediff: all mutants on changed lines killed, 1 not covered\n"},
 		},
 	}
 	for _, tc := range cases {
@@ -785,6 +813,7 @@ func TestGitViewEnvAppendsAfterTheCallersConfig(t *testing.T) {
 		}
 		return append(kv, fmt.Sprintf("GIT_CONFIG_COUNT=%d", first+len(pairs)))
 	}
+	pathspecModes := []string{"GIT_LITERAL_PATHSPECS=1", "GIT_NOGLOB_PATHSPECS=1", "GIT_GLOB_PATHSPECS=1", "GIT_ICASE_PATHSPECS=1"}
 	callerKeys := []string{"GIT_CONFIG_KEY_0=core.pager", "GIT_CONFIG_VALUE_0=cat", "GIT_CONFIG_KEY_1=diff.noprefix", "GIT_CONFIG_VALUE_1=true"}
 	cases := []struct {
 		name    string
@@ -793,7 +822,7 @@ func TestGitViewEnvAppendsAfterTheCallersConfig(t *testing.T) {
 	}{
 		{
 			name:    "after_the_callers_count",
-			environ: slices.Concat([]string{"PATH=/bin", "GIT_CONFIG_COUNT=2"}, callerKeys, []string{"GIT_EXTERNAL_DIFF=difft", "GIT_DIFF_OPTS=-u9", "GIT_CONFIG_PARAMETERS='diff.dstprefix'='z/'"}),
+			environ: slices.Concat([]string{"PATH=/bin", "GIT_CONFIG_COUNT=2"}, callerKeys, []string{"GIT_EXTERNAL_DIFF=difft", "GIT_DIFF_OPTS=-u9", "GIT_CONFIG_PARAMETERS='diff.dstprefix'='z/'"}, pathspecModes),
 			want:    slices.Concat([]string{"PATH=/bin"}, callerKeys, overridesFrom(2)),
 		},
 		{name: "no_count", environ: []string{"PATH=/bin"}, want: slices.Concat([]string{"PATH=/bin"}, overridesFrom(0))},
@@ -921,6 +950,77 @@ func TestGateDiffAndTheEngineDiffAgreeOnAMovedFile(t *testing.T) {
 	engine, err := parseUnifiedDiff(engineView)
 	require.NoError(t, err)
 	assert.Equal(t, gate["lib/gen.go"], engine["gen.go"])
+}
+
+// TestGateDiffIgnoresTheCallersPathspecMode: under GIT_LITERAL_PATHSPECS the
+// '*.go' pathspec names a file called *.go, and the diff would come back empty.
+func TestGateDiffIgnoresTheCallersPathspecMode(t *testing.T) {
+	root, base := committedModule(t)
+	writeFile(t, root, libSource, moduleFiles()[libSource]+"\n// Triple returns n tripled.\nfunc Triple(n int) int { return n * 3 }\n")
+	head := commitAll(t, root)
+	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+
+	got, err := gateDiff(t.Context(), base, head)
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]lineRange{libSource: {{Start: 5, End: 8}}}, got)
+}
+
+// TestMutateAllJudgesASubpackageFileOnlyInItsOwnPackagesRun: the engine
+// mutates ./lib's subtree too, so ./lib/sub's mutants appear in both reports;
+// only ./lib/sub's run judges them.
+func TestMutateAllJudgesASubpackageFileOnlyInItsOwnPackagesRun(t *testing.T) {
+	// Read relative to ./lib, sub/sub.go is lib/sub/sub.go; relative to
+	// ./lib/sub, sub.go is.
+	report := `{"files":[{"file_name":"sub/sub.go","mutations":[{"line":1,"type":"X","status":"LIVED"}]},` +
+		`{"file_name":"sub.go","mutations":[{"line":1,"type":"X","status":"LIVED"}]}]}`
+	changed := map[string][]lineRange{"lib/sub/sub.go": {{Start: 1, End: 2}}}
+	engine := helperEngine(t, "touch")
+	t.Setenv(helperFileEnv, "")
+	t.Setenv(helperReportEnv, report)
+	var out bytes.Buffer
+	gr := &gateRun{engineArgs: engine, reportDir: t.TempDir(), changed: changed, out: &out}
+
+	v, err := gr.mutateAll(t.Context(), []string{"./lib", "./lib/sub"})
+	require.NoError(t, err, "output: %s", out.String())
+	assert.Equal(t, []mutantVerdict{{File: "lib/sub/sub.go", Line: 1, Operator: "X", Status: statusLived}}, v.failures)
+	assert.Contains(t, out.String(), "mutatediff: ./lib has no mutants on its own changed lines (1 ran for its subpackages)\n")
+	assert.Contains(t, out.String(), "mutatediff: ./lib/sub has 1 mutants on changed lines\n")
+}
+
+// TestMutateAllCoolsDownAfterAParentThatRanOnlySubpackageMutants: the parent's
+// engine run executed mutants, so it is no skip: it costs a cooldown and is
+// cached as a clean pass. A run that executed nothing stays a skip.
+func TestMutateAllCoolsDownAfterAParentThatRanOnlySubpackageMutants(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		subStatus  string
+		wantCooled int
+		wantLine   string
+	}{
+		{name: "subpackage_mutant_ran", subStatus: statusKilled, wantCooled: 1, wantLine: "mutatediff: ./app has no mutants on its own changed lines (1 ran for its subpackages)\n"},
+		{name: "nothing_ran", subStatus: statusSkipped, wantLine: "mutatediff: ./app has no mutants on changed lines, skipping\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCacheFixture(t)
+			engine := helperEngine(t, "touch")
+			t.Setenv(helperReportEnv, `{"files":[{"file_name":"sub/s.go","mutations":[{"line":1,"type":"X","status":"`+tc.subStatus+`"}]}]}`)
+			cooled := 0
+			th := throttle{cooldown: time.Minute, sleep: func(context.Context, time.Duration) error {
+				cooled++
+				return nil
+			}}
+			var out bytes.Buffer
+			gr := &gateRun{engineArgs: engine, reportDir: t.TempDir(), changed: f.changed, th: th, fp: f.fp, cache: f.cache, out: &out}
+
+			v, err := gr.mutateAll(t.Context(), []string{appPkg, "./lib"})
+			require.NoError(t, err, "output: %s", out.String())
+			assert.Contains(t, out.String(), tc.wantLine)
+			assert.Equal(t, tc.wantCooled, cooled)
+			assert.Empty(t, v.failures)
+			f.reload(t)
+			assert.True(t, f.cache.hit(appPkg, f.key(t), f.changed), "stored as a clean pass")
+		})
+	}
 }
 
 // TestGateDiffKeepsNearbyEditsApartAndReadsUnusualNames runs git with a
