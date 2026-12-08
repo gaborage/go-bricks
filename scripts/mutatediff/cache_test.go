@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -600,6 +601,56 @@ func TestHashTreeRecordsADanglingSymlinkByItsTarget(t *testing.T) {
 	assert.NotEqual(t, first, pkgDigest(t, root))
 }
 
+// Each case's single link spells the second link's record in a form that leaves
+// the name, the target or both unquoted.
+func TestHashTreeTellsOneDanglingLinkFromTwo(t *testing.T) {
+	skipWithoutNewlineNames(t)
+	tests := []struct {
+		name   string
+		link   string
+		target string
+	}{
+		{name: "both_bare", link: "a", target: "missing\npkg/testdata/b -> other"},
+		{name: "target_bare", link: "a", target: "missing\n\"pkg/testdata/b\" -> other"},
+		{name: "name_bare", link: "a -> \"missing\"\npkg/testdata/b", target: "other"},
+	}
+	files := map[string]string{"pkg/a.go": "package pkg\n", "pkg/testdata/golden.json": "{}\n"}
+	two := writeModule(t, files)
+	require.NoError(t, os.Symlink("missing", filepath.Join(two, "pkg", "testdata", "a")))
+	require.NoError(t, os.Symlink("other", filepath.Join(two, "pkg", "testdata", "b")))
+	want := pkgDigest(t, two)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			one := writeModule(t, files)
+			link := filepath.Join(one, "pkg", "testdata", filepath.FromSlash(tt.link))
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o750))
+			require.NoError(t, os.Symlink(tt.target, link))
+			assert.NotEqual(t, want, pkgDigest(t, one))
+		})
+	}
+}
+
+// The single file's path spells, in the unquoted form, the record of a first
+// file and the start of a second one.
+func TestHashTreeTellsOneFileFromTwo(t *testing.T) {
+	skipWithoutNewlineNames(t)
+	const first, second = "one\n", "two\n"
+	two := writeModule(t, map[string]string{"pkg/a.go": "package pkg\n", "pkg/testdata/x": first, "pkg/testdata/y": second})
+	one := writeModule(t, map[string]string{"pkg/a.go": "package pkg\n"})
+	forged := filepath.Join(one, "pkg", "testdata", fmt.Sprintf("x %x\npkg", sha256.Sum256([]byte(first))), "testdata")
+	require.NoError(t, os.MkdirAll(forged, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(forged, "y"), []byte(second), 0o600))
+	assert.NotEqual(t, pkgDigest(t, two), pkgDigest(t, one))
+}
+
+// skipWithoutNewlineNames skips where a file name cannot hold a newline.
+func skipWithoutNewlineNames(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("a file name cannot hold a newline on Windows")
+	}
+}
+
 func TestPkgDirOfNormalizesEngineArguments(t *testing.T) {
 	tests := []struct {
 		name string
@@ -785,7 +836,7 @@ func TestHashEntryRecordsALiveSymlinkByItsTargetsType(t *testing.T) {
 	require.NoError(t, hashEntry(&b, nil, link, fs.ModeSymlink, "pkg/null"))
 	fields := strings.Fields(b.String())
 	require.GreaterOrEqual(t, len(fields), 2, "got %q", b.String())
-	assert.Equal(t, []string{"pkg/null", "irregular"}, fields[:2])
+	assert.Equal(t, []string{`"pkg/null"`, "irregular"}, fields[:2])
 }
 
 // TestHashEntryFailsOnASymlinkLoop: a link that cannot be resolved for any
@@ -830,7 +881,7 @@ func TestHashPackageDirRefusesATestdataSymlink(t *testing.T) {
 func TestHashOptionalFileRecordsAbsenceWithoutAStamp(t *testing.T) {
 	var b strings.Builder
 	require.NoError(t, hashOptionalFile(&b, nil, filepath.Join(t.TempDir(), "go.work"), "go.work"))
-	assert.Equal(t, "go.work absent\n", b.String())
+	assert.Equal(t, "\"go.work\" absent\n", b.String())
 }
 
 // TestCheckUnmovedTellsAMoveFromAFailedFingerprint: a key that differs means

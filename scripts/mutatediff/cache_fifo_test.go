@@ -32,7 +32,7 @@ func TestHashTreeDoesNotOpenAFIFO(t *testing.T) {
 	select {
 	case got := <-done:
 		require.NotContains(t, got, "error: ")
-		assert.Contains(t, got, "pkg/testdata/pipe irregular p---------\n")
+		assert.Contains(t, got, "\"pkg/testdata/pipe\" irregular p---------\n")
 	case <-time.After(10 * time.Second):
 		t.Fatal("hashPackageDir blocked on a FIFO")
 	}
