@@ -614,8 +614,8 @@ nothing in it was tested, so it is never cached and the run never ends on the
 clean-sweep line.
 
 From gremlins v0.8.0 the engine exits non-zero when no mutant reached a verdict.
-`go run` hides the engine's exit status, so the gate recognizes that case from
-the report itself and judges the report rather than aborting.
+The gate recognizes that case from the report itself, not the exit status
+(which `go run` would flatten), and judges the report rather than aborting.
 
 Each package is dry-run first (mutants enumerated, none executed). If no mutant
 lands on a changed line the package is **skipped and the gate passes** — an
@@ -650,9 +650,9 @@ typed settings from those variables, and one named for a parent key, such as
 `GREMLINS_UNLEASH`, zeroes every setting under it. Without `--config`, a config
 file in `/etc/gremlins` or the home directory would win over the repository's.
 `make mutate` names the variables it ignored, once per run, and leaves the
-Makefile's own `GREMLINS_VERSION` and `GREMLINS_CMD` set.
-`make mutate-baseline` unsets them in its recipe, after make has already
-expanded those two.
+Makefile's own `GREMLINS_VERSION`, `GREMLINS_CMD`, `GREMLINS_DIR` and
+`GREMLINS_BIN` set. `make mutate-baseline` unsets them in its recipe, after make
+has already expanded its own.
 
 ### Disk sandbox
 
@@ -714,8 +714,9 @@ doing work twice:
   tests are what kill its mutants — and everything under `testdata/`, both in
   the subtree the engine mutates *and* in its transitive first-party dependency
   closure (a mutant in X is killed by X's tests, but X's *behavior* changes when
-  a package it imports changes); the pinned engine command, whose `@version` is
-  part of the string; `.gremlins.yaml`, which selects the mutator set; `go.mod`
+  a package it imports changes); the engine command, whose
+  `.tools/gremlins-<version>/` path carries the version (an overridden
+  `GREMLINS_CMD` path may carry none); `.gremlins.yaml`, which selects the mutator set; `go.mod`
   / `go.sum` / `go.work`; the Go toolchain, `GOOS`/`GOARCH`, and
   the caller's `GOFLAGS`, which can carry `-tags` and decide which files compile
   at all. The closure comes from one `go list -e -deps -test ./...` per run.
@@ -827,6 +828,15 @@ code: gremlins v0.5.x misreported some mutants in the wrapper's nested
 so a green verdict there would be untrustworthy — the exclusion stays, and the
 wrapper's own unit tests are its safety net.
 Library packages, which the gate actually polices, verdict correctly.
+
+The engine is installed under `.tools/gremlins-<version>/`, not run with
+`go run`. Cancelling the gate (SIGINT, SIGTERM, or SIGHUP unless it was ignored
+at start) sends the engine SIGINT, waits up to 10s, then kills it; on Windows
+the engine is killed outright. macOS's `make` 3.81 resets an ignored SIGHUP for
+its recipes, so `nohup make mutate` still stops when its terminal closes —
+detach into a new session instead. Overriding `GREMLINS_CMD` with a `go run …`
+command puts `go run` between the wrapper and the engine again, and a cancel
+then cannot reach the engine.
 
 When the gate fails, strengthen the test so the listed mutant dies (assert the
 boundary, the sign, the branch the operator flipped) — never respond by

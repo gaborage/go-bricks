@@ -203,11 +203,11 @@ func (f *fingerprinter) keyFor(pkg string) (snapshot, error) {
 	return snapshot{key: hex.EncodeToString(h.Sum(nil)), stamp: hex.EncodeToString(stamp.Sum(nil))}, nil
 }
 
-// staticFingerprint folds in what is fixed for the run: the pinned engine
-// command (its @version is part of the string), the toolchain and target
-// platform that compiled the mutants, and the caller's GOFLAGS — which can
-// carry -tags and so decide which files exist at all. keyFor reads the
-// repo-level files on every call.
+// staticFingerprint folds in what is fixed for the run: the engine command
+// (the Makefile's path carries the version; an overridden one may not), the
+// toolchain and target platform that compiled the mutants, and the caller's
+// GOFLAGS — which can carry -tags and so decide which files exist at all.
+// keyFor reads the repo-level files on every call.
 func staticFingerprint(engine, callerGoflags string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "schema=%d\n", cacheSchema)

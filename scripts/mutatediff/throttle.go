@@ -66,7 +66,7 @@ func appendGoflag(existing, flag string) string {
 }
 
 // apply pins the share on this process's environment, once, so every
-// descendant — `go run gremlins`, its coverage pass, each mutant's `go test` —
+// descendant — gremlins, its coverage pass, each mutant's `go test` —
 // inherits the same share.
 //
 // Setting GOMAXPROCS here does not change this process's own scheduler, which

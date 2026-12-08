@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	engine := flag.String("engine", "", "mutation engine command prefix, e.g. 'go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0'")
+	engine := flag.String("engine", "", "mutation engine command prefix, e.g. '.tools/gremlins-v0.8.0/gremlins'")
 	base := flag.String("base", "origin/main", "ref to compute merge-base against")
 	mergeDir := flag.String("merge", "", "merge mode: directory of per-package shard reports to aggregate (skips the diff gate)")
 	mergeOut := flag.String("out", "gremlins-report.json", "merge mode: output path for the aggregated report")
@@ -41,7 +41,7 @@ func main() {
 	// go test, and gremlins subprocesses instead of leaving orphaned trees.
 	// No defer: os.Exit below skips deferred calls, so stop is invoked
 	// explicitly on every path instead.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals(signal.Ignored(syscall.SIGHUP))...)
 
 	var code int
 	switch {
@@ -280,9 +280,16 @@ func (r *gateRun) fingerprint(pkg string) snapshot {
 }
 
 // mutateUnmoved mutates pkg and then checks its inputs did not move. A moved
-// tree is reported even when the engine failed, since the edit may be why.
+// tree is reported even when the engine failed, since the edit may be why; a
+// cancel leads instead, since a stopped engine can leave the tree mid-state.
 func (r *gateRun) mutateUnmoved(ctx context.Context, pkg string, before snapshot) (failures, warnings []mutantVerdict, ran bool, err error) {
 	failures, warnings, ran, err = mutatePackage(ctx, r.engineArgs, pkg, r.reportDir, r.changed, r.realArgs, r.out)
+	if err != nil && ctx.Err() != nil {
+		if r.checkUnmoved(pkg, before) != nil {
+			err = fmt.Errorf("%w; the tree may have been left changed (git status shows what moved)", err)
+		}
+		return nil, nil, false, err
+	}
 	if movedErr := r.checkUnmoved(pkg, before); movedErr != nil {
 		if err != nil {
 			return nil, nil, false, fmt.Errorf("%w; the engine also failed: %w", movedErr, err)
@@ -442,6 +449,19 @@ func reportPathFor(pkg, reportDir string) string {
 	return filepath.Join(reportDir, name)
 }
 
+// engineStopGrace is a variable so tests can shorten it.
+var engineStopGrace = 10 * time.Second
+
+// stopSignals cancel the run. A SIGHUP ignored at start (nohup) stays out:
+// naming it to signal.Notify would re-arm it.
+func stopSignals(hupIgnored bool) []os.Signal {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !hupIgnored {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signals
+}
+
 // errMissingReport marks a report file the engine exited zero without writing.
 // It is deliberately distinct from fs.ErrNotExist: an unavailable engine binary
 // also fails with a chain wrapping ENOENT, and that must stay fatal.
@@ -452,7 +472,7 @@ var errMissingReport = errors.New("engine exited zero without writing a report")
 // A non-zero exit whose report holds no KILLED or LIVED mutant but at least one
 // TIMED OUT, ERRORED or NOT VIABLE one is gremlins' "no verdict" exit (19 from
 // v0.8.0); the report is returned for judging. This keys on the report, not the
-// exit status, because `go run` flattens every child exit to 1. It cannot fire on
+// exit status, which `go run` flattens to 1 when it wraps the engine. It cannot fire on
 // a dry run, which produces no TIMED OUT, ERRORED or NOT VIABLE mutant. Only
 // an engine that ran and exited counts: a failure to start stays fatal whatever
 // file sits at reportPath.
@@ -461,11 +481,23 @@ func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string,
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...) // #nosec G204 -- dev tool; engine comes from the Makefile pin, not user input
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
+	// gremlins traps SIGINT and kills each mutant's go test, which a bare kill
+	// would orphan; Windows cannot deliver it, hence the fallback.
+	cmd.Cancel = func() error {
+		if cmd.Process.Signal(os.Interrupt) != nil {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	cmd.WaitDelay = engineStopGrace
 	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("engine for %s stopped: %w", pkg, ctx.Err())
+	}
 	reportJSON, readErr := os.ReadFile(reportPath) // #nosec G304 -- path built from a per-run os.MkdirTemp dir + package-derived name, not user input
 	if runErr != nil {
 		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) && ctx.Err() == nil && readErr == nil && noVerdict(reportJSON) {
+		if errors.As(runErr, &exitErr) && readErr == nil && noVerdict(reportJSON) {
 			fmt.Fprintf(out, "mutatediff: %s engine exited non-zero with no verdict in its report — judging the report\n", pkg)
 			return reportJSON, nil
 		}
@@ -551,7 +583,7 @@ func unsetGremlinsEnv(out io.Writer) error {
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		// The Makefile's own knobs, exported into its recipes: no engine setting.
-		if name == "GREMLINS_VERSION" || name == "GREMLINS_CMD" {
+		if slices.Contains([]string{"GREMLINS_VERSION", "GREMLINS_CMD", "GREMLINS_DIR", "GREMLINS_BIN"}, name) {
 			continue
 		}
 		if isGremlinsEnvName(name) {
