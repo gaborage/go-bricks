@@ -223,7 +223,8 @@ const observabilityConfigKey = "observability"
 // the no-op provider there turns one bad key into total telemetry loss — no traces, no
 // metrics, no OTLP logs, no migration audit events — announced by a single WARN on the
 // way past. That is exactly the shape a delivered-empty numeric now produces (ADR-074),
-// so the distinction has to be drawn rather than assumed.
+// so the distinction has to be drawn rather than assumed. A config Validate rejects aborts
+// startup the same way (ADR-182); only a construction failure falls back to the no-op provider.
 func (b *appBootstrap) initializeObservability(startupCtx context.Context) (observability.Provider, error) {
 	b.log.Debug().Msg("Starting observability initialization")
 
@@ -277,6 +278,11 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 		Str("logs_disable_stdout", strconv.FormatBool(obsCfg.Logs.DisableStdout)).
 		Msg("Observability config after applying defaults")
 
+	if err := obsCfg.Validate(); err != nil {
+		return nil, fmt.Errorf("observability configuration is invalid: %w", err)
+	}
+	b.warnAttemptTimeoutOverruns(&obsCfg)
+
 	// Create provider (will be no-op if Enabled is false) under the
 	// app.startup.observability budget, derived from the shared startup context
 	// so it stays on the same cancellation/trace lineage as the other pre-init
@@ -301,8 +307,8 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 
 	provider, err := construct(ctx, &obsCfg)
 	if err != nil {
-		// Non-fatal, unlike a decode failure: this covers both environment problems (bad
-		// resource probe, exporter setup) and values Validate rejects (e.g. a negative timeout).
+		// Non-fatal, unlike a decode or Validate failure: what remains is the environment
+		// (resource probe, exporter setup, the startup budget expiring).
 		b.log.Warn().Err(err).Msg("Failed to initialize observability, using no-op provider")
 		return observability.MustNewProvider(&observability.Config{Enabled: false}), nil
 	}
@@ -320,6 +326,18 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 	}
 
 	return provider, nil
+}
+
+// warnAttemptTimeoutOverruns logs one WARN per enabled OTLP/HTTP signal whose
+// export.attempt.timeout exceeds its export.timeout.
+func (b *appBootstrap) warnAttemptTimeoutOverruns(obsCfg *observability.Config) {
+	for _, o := range obsCfg.AttemptTimeoutOverruns() {
+		b.log.Warn().
+			Str("signal", o.Signal).
+			Dur("export_attempt_timeout", o.Attempt).
+			Dur("export_timeout", o.Export).
+			Msg("Observability export attempt timeout exceeds the export timeout; see wiki/observability.md#export-timeouts")
+	}
 }
 
 // enhanceLoggerWithOTel attaches OTLP log export to the logger if observability is enabled.

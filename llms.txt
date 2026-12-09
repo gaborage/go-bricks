@@ -84,6 +84,7 @@ observability:
     name: my-service
   trace:
     endpoint: stdout  # stdout | http://collector:4318/v1/traces | collector:4317 (gRPC)
+    # protocol: grpc  # needed with collector:4317; http is the default
 log:
   level: info
   output:
@@ -5751,9 +5752,9 @@ observability:
 HTTP path rule: the path is the export path, used exactly (never joined with `/v1/<signal>`), so a gateway prefix is written in full (`/otlp/v1/traces`); no path, or `/`, sends to `/v1/traces`/`/v1/metrics`/`/v1/logs`. Userinfo, a query, a fragment, an encoded slash (`%2F`) or no host fails `Validate`, as does a gRPC `grpc://` endpoint.
 
 **Common mistakes:**
-- ❌ `https://otlp.example.com:4317` + `protocol: grpc` → fails ("too many colons" / HTTP/1.1 frame mismatch)
+- ❌ `https://otlp.example.com:4317` + `protocol: grpc` → startup fails (`observability configuration is invalid: trace: observability: invalid endpoint format for protocol`)
 - ✅ `otlp.example.com:4317` + `protocol: grpc` (no scheme)
-- ❌ `otlp.example.com:4318` + `protocol: http` (missing scheme; the path is optional)
+- ❌ `otlp.example.com:4318` + `protocol: http` → startup fails the same way (missing scheme; the path is optional)
 - ✅ `https://otlp.example.com:4318/v1/traces` + `protocol: http`
 
 ### OTLP Env Precedence
@@ -6073,7 +6074,8 @@ observability:
   trace:
     endpoint: stdout          # Local dev: prints spans to console
     # endpoint: http://localhost:4318/v1/traces  # OTEL Collector (HTTP)
-    # endpoint: localhost:4317                   # OTEL Collector (gRPC)
+    # endpoint: localhost:4317                   # OTEL Collector (gRPC), with:
+    # protocol: grpc                             # http is the default
 
 log:
   pretty: false               # Must be false when observability.logs.enabled = true
@@ -6167,6 +6169,8 @@ curl -i http://localhost:8080/health
 # OTEL Collector (gRPC, recommended for production)
 observability:
   enabled: true
+  service:
+    name: my-service
   trace:
     endpoint: otel-collector:4317
     protocol: grpc
@@ -6177,6 +6181,8 @@ observability:
 # New Relic (gRPC + TLS)
 observability:
   enabled: true
+  service:
+    name: my-service
   trace:
     endpoint: otlp.nr-data.net:4317   # NO https:// for gRPC!
     protocol: grpc
@@ -6190,6 +6196,8 @@ observability:
 # Jaeger (HTTP)
 observability:
   enabled: true
+  service:
+    name: my-service
   trace:
     endpoint: http://jaeger:4318/v1/traces
     protocol: http
@@ -6585,7 +6593,8 @@ For application logs, exercise the production logger directly and capture into a
 | Symptom | Cause | Fix |
 |---|---|---|
 | Startup panics with "cannot use OTLP logs with pretty=true" | `logger.pretty: true` while `observability.logs.enabled: true` — the dual-mode log processor needs the output to be structured JSON | Set `logger.pretty: false` whenever logs export to OTLP |
-| gRPC error: `frame too large, note that the frame header looked like an HTTP/1.1 header` | gRPC client connecting to an HTTP endpoint (e.g. port `4318` with `protocol: grpc`, or `https://...` scheme with gRPC) | Use `host:port` (no scheme) on port `4317` for gRPC; use `https://host:port/v1/...` on port `4318` for HTTP |
+| gRPC error: `frame too large, note that the frame header looked like an HTTP/1.1 header` | gRPC client connecting to an HTTP endpoint (e.g. port `4318` with `protocol: grpc`) | Use `host:port` (no scheme) on port `4317` for gRPC; use `https://host:port/v1/...` on port `4318` for HTTP |
+| Startup fails: `observability configuration is invalid: <signal>: observability: invalid endpoint format for protocol` | `Validate` rejects an `http://`, `https://` or `grpc://` scheme on a `protocol: grpc` endpoint, and an `http` endpoint without `http://` or `https://` | Use `host:port` (no scheme) for gRPC; use `https://host:port/v1/...` for HTTP |
 | Spans appear in console (`endpoint: stdout`) but not in collector | App can't reach collector / TLS misconfiguration / batch hasn't flushed yet | Check connectivity, set `insecure: true` for in-cluster collectors, wait for batch flush (~5s prod) or trigger graceful shutdown |
 | Logs are emitted but `trace_id` field is empty | Logger called without trace context | Use `logger.WithContext(ctx).Info()...` (not `logger.Info()...`); ensure the handler context comes from `ctx.RequestContext()` |
 | Action logs missing for some requests | Every non-probe request writes one action log, at INFO when healthy, so `log.level: warn` (or `error`) drops the action log of a healthy fast 2xx; probe paths are never logged | Keep `log.level: info`, or surface a request at WARN with `c.EscalateSeverity(zerolog.WarnLevel)`; a slow 2xx keeps level INFO (only its `result_code` turns WARN), so `observability.logs.slowrequestthreshold` does not surface it under `log.level: warn` |
