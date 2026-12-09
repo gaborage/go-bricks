@@ -11,9 +11,6 @@ var ErrMissingServiceName = errors.New("observability: service name is required 
 // ErrInvalidSampleRate is returned when the trace sample rate is outside the valid range [0.0, 1.0].
 var ErrInvalidSampleRate = errors.New("observability: trace sample rate must be between 0.0 and 1.0")
 
-// ErrShutdownTimeout is reserved for future shutdown-timeout handling; no code path currently returns it.
-var ErrShutdownTimeout = errors.New("observability: shutdown timeout exceeded")
-
 // ErrAlreadyInitialized is reserved for a future re-initialization guard; no code path currently returns it.
 var ErrAlreadyInitialized = errors.New("observability: provider already initialized")
 
@@ -51,6 +48,9 @@ var ErrInvalidExportAttemptTimeout = errors.New("observability: export attempt t
 
 // ErrInvalidExportTimeout is returned when an enabled signal's export.timeout is negative.
 var ErrInvalidExportTimeout = errors.New("observability: export timeout must not be negative")
+
+// ErrInvalidShutdownTimeout is returned when shutdown.timeout is negative.
+var ErrInvalidShutdownTimeout = errors.New("observability: shutdown timeout must not be negative")
 
 // errCreateResourceFmt is the format string for resource creation errors.
 // Used across provider.go, metrics.go, and logs.go for consistent error messages.

@@ -38,7 +38,6 @@ package main
 import (
     "context"
     "log"
-    "time"
 
     "github.com/gaborage/go-bricks/config"
     "github.com/gaborage/go-bricks/observability"
@@ -60,17 +59,19 @@ func main() {
     if err != nil {
         panic(err)
     }
-    defer observability.MustShutdown(provider, 5*time.Second)
+    defer observability.MustShutdown(provider, 0) // 0: observability.shutdown.timeout bounds it
 
     // Create tracer
     tracer := provider.TracerProvider().Tracer("my-service")
 
-    // Create span
+    // Create span; pass ctx to the business logic so its spans nest under this one
     ctx, span := tracer.Start(context.Background(), "operation")
     defer span.End()
 
-    // Your business logic here
+    doWork(ctx)
 }
+
+func doWork(context.Context) {}
 ```
 
 ## Production Configuration
@@ -201,6 +202,7 @@ observability:
 | `service.name` | string | (required) | Service name for trace identification |
 | `service.version` | string | `"unknown"` | Service version for filtering/grouping |
 | `environment` | string | `"development"` | Deployment environment (production, staging, etc.) |
+| `shutdown.timeout` | duration | `5s` | Bounds `Provider.Shutdown`; zero takes the default, negative values are rejected. See [wiki/observability.md](../wiki/observability.md#export-timeouts) |
 
 ### Trace Configuration
 
@@ -304,22 +306,30 @@ provider, err := observability.NewProvider(cfg)
 if err != nil {
     panic(err)
 }
-defer observability.Shutdown(provider, 5*time.Second)
+defer observability.Shutdown(provider, 0) // 0: observability.shutdown.timeout bounds it
 ```
 
 ### Graceful Shutdown
 
+`observability.shutdown.timeout` (5s by default) bounds the framework provider's `Shutdown`. The helpers' timeout argument can only shorten that bound, and zero leaves the key in charge; a custom `Provider` gets no bound from a zero timeout. See [wiki/observability.md](../wiki/observability.md#export-timeouts).
+
 ```go
-import "github.com/gaborage/go-bricks/observability"
+import (
+    "context"
+    "log"
+    "time"
 
-// Shutdown with custom timeout
-observability.Shutdown(provider, 10*time.Second)
+    "github.com/gaborage/go-bricks/observability"
+)
 
-// Or panic on shutdown failure
-observability.MustShutdown(provider, 10*time.Second)
+// Shutdown within observability.shutdown.timeout
+observability.Shutdown(provider, 0)
 
-// Manual shutdown with context
-ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// Or within 2s, panicking on shutdown failure
+observability.MustShutdown(provider, 2*time.Second)
+
+// Manual shutdown with context; the key still caps its deadline
+ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 defer cancel()
 if err := provider.Shutdown(ctx); err != nil {
     log.Printf("Failed to shutdown observability: %v", err)

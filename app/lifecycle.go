@@ -533,21 +533,16 @@ func (a *App) shutdownConsumers(ctx context.Context) {
 	a.messagingManager.StopConsumers(ctx)
 }
 
-// shutdownObservability flushes and shuts down the observability provider. The phase is
-// best-effort: a telemetry sink that is unreachable is not an application failure, so its
-// error is warned once and never folded into the shutdown error (ADR-029 amendment).
+// shutdownObservability shuts the observability provider down, which exports pending
+// telemetry within observability.shutdown.timeout. The phase is best-effort: a telemetry
+// sink that is unreachable is not an application failure, so its error is warned once and
+// never folded into the shutdown error (ADR-029 amendment).
 func (a *App) shutdownObservability(ctx context.Context) {
 	if a.observability == nil {
 		return
 	}
 
 	obsStart := time.Now()
-
-	a.logger.Info().Msg("Flushing pending observability data")
-	if err := a.observability.ForceFlush(ctx); err != nil {
-		a.logger.Warn().Err(err).Msg("Failed to flush observability data")
-		// Continue with shutdown even if flush fails
-	}
 
 	a.logger.Info().Msg("Shutting down observability provider")
 	if err := a.observability.Shutdown(ctx); err != nil {
@@ -600,7 +595,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 	//    streams gauge takes, across offset-flush round trips bounded by a 5s budget
 	//    (messaging/streams/manager.go). A collection tick landing inside that hold blocks the
 	//    exporter goroutine for the rest of it — the callback ignores its context, and a mutex
-	//    acquire is uninterruptible. Accepted cost: step 4's final flush no longer carries the
+	//    acquire is uninterruptible. Accepted cost: step 4's final export no longer carries the
 	//    last gauge readings.
 	//    Then each kind's inbound work (connections are closed later, in step 5, via the slots'
 	//    closers). Done before module shutdown so the framework stops delivering fresh messages
@@ -616,7 +611,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 		return a.registry.Shutdown()
 	}, &errs)
 
-	// 4. Flush and shutdown observability (export pending telemetry). Once the provider is down
+	// 4. Shut down observability, exporting pending telemetry within its own bound
+	//    (observability.shutdown.timeout, shortened by ctx). Once the provider is down
 	//    the pinned SDK makes any later collection impossible, so nothing can reach the gauges
 	//    step 2 already unregistered.
 	a.shutdownObservability(ctx)

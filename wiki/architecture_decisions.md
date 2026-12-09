@@ -355,8 +355,10 @@ folded into the error `App.Run()` returns (#1225). Amended 2026-09-30 (breaking)
 `StopConsumers(ctx)` joins the consumer supervisors within the caller's deadline, capped at 5s;
 `Close()` joins within the 5s cap alone (#1685). Amended 2026-12-08: the observability phase
 flushes and shuts down the trace, meter and logger providers concurrently, each with the caller's
-whole context, so one signal's dead collector no longer costs the others their flush; `Shutdown`
-still follows the flush on the same context.
+whole context, so one signal's dead collector no longer costs the others their flush; until
+2026-12-09, `Shutdown` followed the flush on the same context. Amended 2026-12-09 (breaking): the
+observability phase makes one `Provider.Shutdown` call, bounded by `observability.shutdown.timeout`
+(5s default), which the caller's context can shorten but never lengthen ([C75.11]).
 
 **Behavioral change (not an API break at adoption; the 2026-09-30 amendment is breaking, [C70.14]):** the framework stops admitting new HTTP requests and
 AMQP deliveries before modules are torn down (consumers were cancelled, not synchronously

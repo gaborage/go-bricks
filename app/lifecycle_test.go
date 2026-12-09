@@ -1245,18 +1245,27 @@ func TestShutdownObservabilityFailureIsBestEffort(t *testing.T) {
 			rec := &recLogger{}
 			closer := &recordingCloser{}
 			cfg := &config.Config{App: config.AppConfig{Name: testApp, Env: "test", Version: "1.0.0"}}
+			obs := &testObservabilityProvider{shutdownErr: tc.shutdownErr}
 			a := &App{
 				cfg:           cfg,
 				logger:        rec,
 				registry:      NewModuleRegistry(&ModuleDeps{Logger: rec, Config: cfg}),
-				observability: &testObservabilityProvider{shutdownErr: tc.shutdownErr},
+				observability: obs,
 				closers:       []namedCloser{{name: "recording-resource", closer: closer}},
 			}
 
-			err := a.Shutdown(context.Background())
+			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			defer cancel()
+			wantDeadline, _ := ctx.Deadline()
+
+			err := a.Shutdown(ctx)
 
 			assert.NoError(t, err, "observability teardown must never fail the shutdown") //nolint:testifylint // branch-dependent log assertions follow
 			assert.True(t, closer.closed, "closers must still run after an observability failure")
+			assert.Equal(t, 1, obs.shutdownCalls, "the phase makes exactly one provider Shutdown call")
+			gotDeadline, ok := obs.shutdownCtx.Deadline()
+			assert.True(t, ok && gotDeadline.Equal(wantDeadline), "the provider gets the shutdown context's deadline")
+			assert.Zero(t, obs.flushCalls, "Shutdown exports pending telemetry; the phase does not flush first")
 
 			if tc.shutdownErr == nil {
 				assert.Zero(t, loggedCount(rec, observabilityShutdownWarnMsg),

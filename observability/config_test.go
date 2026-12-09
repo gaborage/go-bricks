@@ -1635,6 +1635,67 @@ func TestConfigApplyDefaultsExportAttemptTimeout(t *testing.T) {
 	assert.Equal(t, time.Second, cfg.Trace.Export.Attempt.Timeout, "an explicit value is kept")
 }
 
+func TestConfigApplyDefaultsShutdownTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		want    time.Duration
+	}{
+		{name: "unset_takes_the_default", timeout: 0, want: 5 * time.Second},
+		{name: "explicit_value_is_kept", timeout: time.Second, want: time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{Shutdown: ShutdownConfig{Timeout: tt.timeout}}
+			cfg.ApplyDefaults()
+			assert.Equal(t, tt.want, cfg.Shutdown.Timeout)
+		})
+	}
+}
+
+func TestConfigValidateShutdownTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		enabled bool
+		timeout time.Duration
+		wantErr bool
+	}{
+		{name: "negative_rejected", enabled: true, timeout: -time.Nanosecond, wantErr: true},
+		{name: "negative_ignored_when_disabled", timeout: -time.Nanosecond},
+		{name: "zero_accepted", enabled: true, timeout: 0},
+		{name: "positive_accepted", enabled: true, timeout: time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{
+				Enabled:  tt.enabled,
+				Service:  ServiceConfig{Name: testServiceName},
+				Shutdown: ShutdownConfig{Timeout: tt.timeout},
+			}
+			err := cfg.Validate()
+			if tt.wantErr {
+				assert.ErrorIs(t, err, ErrInvalidShutdownTimeout)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestShutdownTimeoutDecode(t *testing.T) {
+	cfg, err := config.LoadFromMap(map[string]any{"observability": map[string]any{
+		"shutdown": map[string]any{"timeout": "2s"},
+	}})
+	require.NoError(t, err)
+
+	var obs Config
+	require.NoError(t, cfg.Unmarshal("observability", &obs))
+
+	assert.Equal(t, 2*time.Second, obs.Shutdown.Timeout)
+}
+
 // timeoutKey sets one signal's timeout key to a duration.
 type timeoutKey struct {
 	signal string

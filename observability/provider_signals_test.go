@@ -53,38 +53,82 @@ func (h hold) wait(ctx context.Context) error {
 	}
 }
 
-// heldSpanProcessor holds ForceFlush and Shutdown.
-type heldSpanProcessor struct{ hold }
+// lifecycleFunc runs a fake component's ForceFlush and Shutdown: hold.wait holds them,
+// deadlineRecorder.record records their deadline.
+type lifecycleFunc func(context.Context) error
 
-func (heldSpanProcessor) OnStart(context.Context, sdktrace.ReadWriteSpan) {}
-func (heldSpanProcessor) OnEnd(sdktrace.ReadOnlySpan)                     {}
-func (h heldSpanProcessor) ForceFlush(ctx context.Context) error          { return h.wait(ctx) }
-func (h heldSpanProcessor) Shutdown(ctx context.Context) error            { return h.wait(ctx) }
+// fakeSpanProcessor runs lifecycle for ForceFlush and Shutdown.
+type fakeSpanProcessor struct{ lifecycle lifecycleFunc }
 
-// heldLogProcessor holds ForceFlush and Shutdown.
-type heldLogProcessor struct{ hold }
+func (fakeSpanProcessor) OnStart(context.Context, sdktrace.ReadWriteSpan) {}
+func (fakeSpanProcessor) OnEnd(sdktrace.ReadOnlySpan)                     {}
+func (f fakeSpanProcessor) ForceFlush(ctx context.Context) error          { return f.lifecycle(ctx) }
 
-func (heldLogProcessor) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
-func (heldLogProcessor) OnEmit(context.Context, *sdklog.Record) error           { return nil }
-func (h heldLogProcessor) ForceFlush(ctx context.Context) error                 { return h.wait(ctx) }
+func (f fakeSpanProcessor) Shutdown(ctx context.Context) error { return f.lifecycle(ctx) }
 
-func (h heldLogProcessor) Shutdown(ctx context.Context) error { return h.wait(ctx) }
+// fakeLogProcessor runs lifecycle for ForceFlush and Shutdown.
+type fakeLogProcessor struct{ lifecycle lifecycleFunc }
 
-// heldMetricExporter exports at once but holds ForceFlush and Shutdown, the two
-// calls the periodic reader makes with the caller's context.
-type heldMetricExporter struct{ hold }
+func (fakeLogProcessor) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
+func (fakeLogProcessor) OnEmit(context.Context, *sdklog.Record) error           { return nil }
+func (f fakeLogProcessor) ForceFlush(ctx context.Context) error                 { return f.lifecycle(ctx) }
 
-func (heldMetricExporter) Temporality(sdkmetric.InstrumentKind) metricdata.Temporality {
+func (f fakeLogProcessor) Shutdown(ctx context.Context) error { return f.lifecycle(ctx) }
+
+// fakeMetricExporter exports at once and runs lifecycle for ForceFlush and Shutdown,
+// the two calls the periodic reader makes with the caller's context.
+type fakeMetricExporter struct{ lifecycle lifecycleFunc }
+
+func (fakeMetricExporter) Temporality(sdkmetric.InstrumentKind) metricdata.Temporality {
 	return metricdata.DeltaTemporality
 }
 
-func (heldMetricExporter) Aggregation(sdkmetric.InstrumentKind) sdkmetric.Aggregation {
+func (fakeMetricExporter) Aggregation(sdkmetric.InstrumentKind) sdkmetric.Aggregation {
 	return sdkmetric.AggregationDefault{}
 }
-func (heldMetricExporter) Export(context.Context, *metricdata.ResourceMetrics) error { return nil }
-func (h heldMetricExporter) ForceFlush(ctx context.Context) error                    { return h.wait(ctx) }
+func (fakeMetricExporter) Export(context.Context, *metricdata.ResourceMetrics) error { return nil }
+func (f fakeMetricExporter) ForceFlush(ctx context.Context) error                    { return f.lifecycle(ctx) }
 
-func (h heldMetricExporter) Shutdown(ctx context.Context) error { return h.wait(ctx) }
+func (f fakeMetricExporter) Shutdown(ctx context.Context) error { return f.lifecycle(ctx) }
+
+// signalOptions collects each signal's SDK provider options; provider builds a provider
+// for every signal that has any.
+type signalOptions struct {
+	trace  []sdktrace.TracerProviderOption
+	meter  []sdkmetric.Option
+	logger []sdklog.LoggerProviderOption
+}
+
+// addFake wires a fake component running lifecycle into the named signal.
+func (o *signalOptions) addFake(t *testing.T, signal string, lifecycle lifecycleFunc) {
+	t.Helper()
+
+	switch signal {
+	case "trace":
+		o.trace = append(o.trace, sdktrace.WithSpanProcessor(fakeSpanProcessor{lifecycle}))
+	case "meter":
+		o.meter = append(o.meter, sdkmetric.WithReader(
+			sdkmetric.NewPeriodicReader(fakeMetricExporter{lifecycle}, sdkmetric.WithInterval(time.Hour))))
+	case "logger":
+		o.logger = append(o.logger, sdklog.WithProcessor(fakeLogProcessor{lifecycle}))
+	default:
+		t.Fatalf("unknown signal %q", signal)
+	}
+}
+
+func (o *signalOptions) provider() *provider {
+	p := &provider{}
+	if len(o.trace) > 0 {
+		p.tracerProvider = sdktrace.NewTracerProvider(o.trace...)
+	}
+	if len(o.meter) > 0 {
+		p.meterProvider = sdkmetric.NewMeterProvider(o.meter...)
+	}
+	if len(o.logger) > 0 {
+		p.loggerProvider = sdklog.NewLoggerProvider(o.logger...)
+	}
+	return p
+}
 
 // exportCounter counts exported items and closes recorded on the first one;
 // unlike tracetest's in-memory exporter, Shutdown keeps the count.
@@ -202,26 +246,16 @@ func newSignalFixture(t *testing.T, blocked string) *signalFixture {
 
 	bsp := sdktrace.NewBatchSpanProcessor(f.spans, sdktrace.WithBatchTimeout(time.Hour))
 	logBatch := sdklog.NewBatchProcessor(f.logs, sdklog.WithExportInterval(time.Hour))
-	traceOpts := []sdktrace.TracerProviderOption{sdktrace.WithSpanProcessor(bsp)}
-	meterOpts := []sdkmetric.Option{
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(f.metrics, sdkmetric.WithInterval(time.Hour))),
+	opts := signalOptions{
+		trace: []sdktrace.TracerProviderOption{sdktrace.WithSpanProcessor(bsp)},
+		meter: []sdkmetric.Option{
+			sdkmetric.WithReader(sdkmetric.NewPeriodicReader(f.metrics, sdkmetric.WithInterval(time.Hour))),
+		},
+		logger: []sdklog.LoggerProviderOption{sdklog.WithProcessor(logBatch)},
 	}
-	logOpts := []sdklog.LoggerProviderOption{sdklog.WithProcessor(logBatch)}
-	switch blocked {
-	case "trace":
-		traceOpts = append(traceOpts, sdktrace.WithSpanProcessor(heldSpanProcessor{held}))
-	case "meter":
-		meterOpts = append(meterOpts, sdkmetric.WithReader(
-			sdkmetric.NewPeriodicReader(heldMetricExporter{held}, sdkmetric.WithInterval(time.Hour))))
-	case "logger":
-		logOpts = append(logOpts, sdklog.WithProcessor(heldLogProcessor{held}))
-	}
+	opts.addFake(t, blocked, held.wait)
+	f.p = opts.provider()
 
-	f.p = &provider{
-		tracerProvider: sdktrace.NewTracerProvider(traceOpts...),
-		meterProvider:  sdkmetric.NewMeterProvider(meterOpts...),
-		loggerProvider: sdklog.NewLoggerProvider(logOpts...),
-	}
 	// Cleanups run last-in first-out: release the held component, shut the
 	// providers down, then stop the batch processors directly, since a provider
 	// Shutdown on an expired context returns before shutting them down.
@@ -304,9 +338,9 @@ func TestProviderIsolatesBlockedSignal(t *testing.T) {
 	}
 }
 
-// TestProviderFlushThenShutdownOnExpiredContext replays the app's shutdown
-// phase: ForceFlush exports the healthy signals' items while one signal is
-// held, the shared context then ends, and Shutdown on it returns an error.
+// TestProviderFlushThenShutdownOnExpiredContext: ForceFlush exports the healthy
+// signals' items while one signal is held, the shared context then ends, and
+// Shutdown on it returns an error.
 func TestProviderFlushThenShutdownOnExpiredContext(t *testing.T) {
 	for _, tc := range blockedSignalCases {
 		t.Run(tc.name, func(t *testing.T) {

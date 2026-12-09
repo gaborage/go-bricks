@@ -6,25 +6,22 @@ import (
 	"time"
 )
 
-const (
-	// DefaultShutdownTimeout is the default timeout for graceful shutdown.
-	DefaultShutdownTimeout = 10 * time.Second
-)
-
 // Shutdown is a convenience function for gracefully shutting down an observability provider.
-// It creates a context with timeout and calls the provider's Shutdown method.
+// A positive timeout bounds the call. A zero or negative timeout passes a context with no
+// deadline: the framework's own provider then bounds itself by observability.shutdown.timeout
+// alone (a positive timeout can only shorten that key), and a custom Provider gets no bound.
 // Returns an error if shutdown fails or times out.
 func Shutdown(provider Provider, timeout time.Duration) error {
 	if provider == nil {
 		return nil
 	}
 
-	if timeout <= 0 {
-		timeout = DefaultShutdownTimeout
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 
 	if err := provider.Shutdown(ctx); err != nil {
 		return fmt.Errorf("observability shutdown failed: %w", err)

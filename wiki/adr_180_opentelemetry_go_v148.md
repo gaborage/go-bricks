@@ -118,11 +118,10 @@ GoBricks deployment can observe:
   exporter's own `Shutdown`, after the drain. `ForceFlush` passes its context into the export,
   so the earlier of that context and `trace.export.timeout` ends it (`sdk/trace`
   `batch_span_processor.go`). While it retries the batch span processor exports nothing else, so against a dead
-  collector each failed batch holds the exporter until that bound, and a trace flush can use
-  the whole shutdown budget; metrics and logs still flush, because the provider
-  flushes the three signals concurrently, each with the caller's whole context. The App then
-  calls `Shutdown` with that same context, so after such a flush `Shutdown` starts on an expired
-  context, and its final metric collection and late log exports may not be exported.
+  collector each failed batch holds the exporter until that bound. At shutdown,
+  `observability.shutdown.timeout` bounds the wait for it, and metrics and logs still export,
+  because the provider shuts the three signals down concurrently
+  ([ADR-029](adr_029_graceful_shutdown_order.md), 2026-12-09 amendment).
   Metric and log export still fail a refused connection at once. To fail faster, lower
   `observability.trace.export.timeout`.
 - **Flush and shutdown deadlines of the other signals (SDK v1.48.0):** the log batch processor's
