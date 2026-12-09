@@ -35,6 +35,8 @@ type DualModeLogProcessor struct {
 // NewDualModeLogProcessor creates a new dual-mode log processor.
 // samplingRate controls what fraction of INFO/DEBUG trace logs to export (0.0 to 1.0).
 // ERROR/WARN logs and action logs are always exported at 100%.
+// The two processors must not own the same exporter directly: the first to shut down would stop
+// it for the other. The framework's own construction shares one exporter safely.
 func NewDualModeLogProcessor(actionProcessor, traceProcessor sdklog.Processor, samplingRate float64) *DualModeLogProcessor {
 	if actionProcessor == nil {
 		panic("observability: actionProcessor cannot be nil") // NOSONAR: Fail-fast on invalid initialization (manifesto: configuration errors crash at startup)
