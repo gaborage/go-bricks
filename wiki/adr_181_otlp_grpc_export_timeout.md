@@ -29,11 +29,11 @@ would also remove the exporter's deadline.
 
 1. **The three OTLP/gRPC exporters take the signal's `export.timeout` through `WithTimeout`**
    (`createOTLPGRPCExporter`, `createOTLPGRPCMetricExporter`, `createOTLPGRPCLogExporter`). The
-   key now bounds a gRPC export, retries included, as it does on HTTP. The exporters' one-minute
-   retry budget is not a deadline: it is compared with the next backoff only after an attempt
-   has returned, and ends the retries when that backoff would cross it; with no per-attempt
-   bound on gRPC, a stalled attempt runs until the key ends the export. The option wins over `OTEL_EXPORTER_OTLP_TIMEOUT` and the
-   per-signal variants, so those variables reach no OTLP exporter.
+   key now bounds a gRPC export, retries included, as it does on HTTP; how it interacts with the
+   exporters' retry limit and a stalled attempt is stated in
+   [observability.md](observability.md#export-timeouts). The option wins over
+   `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants, so those variables reach no OTLP
+   exporter.
 2. **A negative `export.timeout` fails `Validate`** with the new
    `observability.ErrInvalidExportTimeout`, prefixed `trace:`, `metrics:` or `logs:`, under the
    same gating as the attempt key: tracing is judged unless `trace.enabled` is explicitly false,
@@ -58,33 +58,16 @@ would also remove the exporter's deadline.
 
 ## Consequences
 
-- **Breaking (silent):** against an unreachable collector a gRPC export retries until the
-  signal's `export.timeout` ends it, or until the one-minute retry budget abandons a backoff that
-  would cross it, so for up to 60s outside `development` where it ended at 10s. While it retries the batch span and log processors export nothing else and the
+- **Breaking (silent):** against an unreachable collector a gRPC export can retry until the
+  signal's `export.timeout` ends it, up to 60s outside `development`, where it ended at 10s by
+  default. While it retries the batch span and log processors export nothing else and the
   periodic metric reader starts no new collection, so each failed export holds its signal for up
-  to the whole key (a capped metric flush takes one key for the collection and one per batch),
-  and a flush against a dead collector can use the caller's whole context. The three signals
-  flush concurrently, so one signal's hold does not cost the others their flush, but the App
-  then calls `Shutdown` with the same context, which starts expired, so its final metric
-  collection and late log exports may not be exported. The exporter applies the key to each
-  export during `Shutdown` too, where the periodic reader applies no export timeout of its own
-  when the context has a deadline. To fail faster, lower the key.
+  to the whole key, and a flush against a dead collector can use the caller's whole context
+  ([ADR-029](adr_029_graceful_shutdown_order.md) amendment). To fail faster, lower the key.
 - **Breaking (silent):** `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_TIMEOUT`
-  no longer reach the gRPC exporters. The old per-export bound was whichever ended first of the
-  exporter's timeout (the variable; 10s when unset; none when zero or negative) and the caller's deadline
-  (`export.timeout`; for the periodic reader's `Shutdown` export, the shutdown context alone). To
-  keep it, set `observability.<signal>.export.timeout` to the smaller of a positive variable and
-  the key's current value, and keep the key when the variable is zero or negative (a zero key
-  becomes the environment default; a negative key fails `Validate`, so never carry a negative
-  variable over). For metrics, keeping the key keeps the periodic and `ForceFlush` bound, not
-  necessarily the `Shutdown` one: with no exporter deadline, the final export at `Shutdown` ran
-  until the shutdown context ended, and the key now bounds it (a 60s key with 120s left on the
-  shutdown context: up to 120s before, 60s now). With a positive variable, on a metrics signal one key cannot keep both the periodic and `ForceFlush`
-  bound (the smaller) and the `Shutdown` bound (the variable): the smaller keeps the first and
-  shortens the second, the variable keeps the second and lengthens the first. Convert the
-  variable's integer milliseconds to a duration (`5000` is `5s`; a bare `5000` fails to decode
-  and the App fails to start), and move a value an OTLP/HTTP signal also read to its attempt key
-  (ADR-180) before deleting the variable.
+  no longer reach the gRPC exporters. [C75.9](migrations.md) gives the rule for carrying a value
+  into `export.timeout`, with its zero-variable and metric `Shutdown` exceptions, and the
+  millisecond-to-duration conversion.
 - **Breaking:** a negative `export.timeout` on an enabled signal fails `Validate`, which inside an
   App is a WARN and a no-op provider for every signal.
 - With the `development` default (10s) the gRPC hold is unchanged unless a `*_TIMEOUT` variable

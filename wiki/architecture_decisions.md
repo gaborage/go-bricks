@@ -3143,8 +3143,8 @@ GoBricks passed the OTLP/gRPC exporters no timeout, so each ended an export at i
 (or `OTEL_EXPORTER_OTLP_*TIMEOUT`) underneath the documented `export.timeout`, silently capping a
 production 60s key. The three gRPC exporters now take the signal's `export.timeout` through
 `WithTimeout`, which wins over the environment variables, so the key bounds a gRPC export,
-retries included; the exporters' one-minute retry budget only abandons a retry whose backoff
-would cross it. A negative `export.timeout`, which
+retries included ([observability.md](observability.md#export-timeouts)). A negative
+`export.timeout`, which
 the SDK read as no deadline or its 30s default, now fails `Validate` with
 `ErrInvalidExportTimeout` under the attempt key's gating. Amends ADR-180 and ADR-137. See
 [migrations.md](migrations.md) `[C75.9]`, `[C75.10]`.

@@ -17505,10 +17505,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   OTLP/HTTP trace exporter retries a refused or reset connection inside `trace.export.timeout`,
   where it failed at once (C75.7); a configured header whose name the exporter's protocol refuses
   is dropped from exports, where every export failed (C75.8). ADR-180; ADR-137, amended.
-- gist: the OTLP/gRPC exporters take the signal's `export.timeout` as their export deadline, so
-  against an unreachable collector an export retries until that key (60s outside `development`)
-  where it ended at the exporter's 10s default, and `OTEL_EXPORTER_OTLP_*TIMEOUT` no longer
-  reaches them (C75.9); a negative `export.timeout` on an enabled signal fails `Validate`
+- gist: the OTLP/gRPC exporters take the signal's `export.timeout` as their export deadline,
+  where they used their own timeout, and `OTEL_EXPORTER_OTLP_*TIMEOUT` no longer reaches them
+  (C75.9); a negative `export.timeout` on an enabled signal fails `Validate`
   (C75.10). ADR-181; ADR-180 and ADR-137, amended.
 
 ### [C75.1] the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet · breaking · when: match
@@ -17828,27 +17827,23 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   set (none when zero or negative), or the processor's `export.timeout` when that ended first.
 - after: each gRPC exporter takes the signal's `export.timeout` as its export deadline (10s for
   `observability.environment: development`, 60s otherwise), and the `*_TIMEOUT` variables no
-  longer reach it. Against an unreachable collector an export retries until that deadline, or
-  until the exporter's one-minute retry budget, checked only after an attempt returns, abandons
-  a backoff that would cross it: up to 60s outside `development`, where it ended at 10s. With no
-  per-attempt bound on gRPC, a stalled attempt runs until the deadline. While it retries, the batch span and log processors export nothing else
-  and the periodic metric reader starts no new collection, so each failed export holds its signal
-  for up to the whole key (a capped metric flush, one key for the collection and one per batch,
-  C75.5), queues fill and drop as before, and a flush against a dead collector can use the
-  caller's whole context. The provider flushes the three signals concurrently, so the others
-  still flush, but the App then calls `Shutdown` with that same context, which then starts
-  expired: its final metric collection and late log exports may not be exported. The exporter
-  applies the key to each export during `Shutdown` too, where the periodic reader applies no
-  `metrics.export.timeout` of its own. With the `development` default nothing changes unless a
-  `*_TIMEOUT` variable was set.
+  longer reach it. Against an unreachable collector an export can retry until that deadline, up
+  to 60s outside `development`, where it ended at 10s by default; how the deadline, the retry
+  limit and a stalled attempt interact, metric `Shutdown` included, is in
+  [observability.md](observability.md#export-timeouts). While it retries, the batch span and log
+  processors export nothing else and the periodic metric reader starts no new collection, so each
+  failed export holds its signal for up to the whole key, queues fill and drop as before, and a
+  flush against a dead collector can use the caller's whole context, leaving `Shutdown` an expired
+  one ([ADR-029](adr_029_graceful_shutdown_order.md) amendment). With the `development` default
+  nothing changes unless a `*_TIMEOUT` variable was set.
 - apply: nothing is required. To fail faster against a dead collector, lower
   `observability.<signal>.export.timeout` (env `OBSERVABILITY_<SIGNAL>_EXPORT_TIMEOUT`), which
   also bounds the processor's export call. Where a gRPC signal read a `*_TIMEOUT` variable (a
   signal's own `*_<SIGNAL>_TIMEOUT` over the generic one), the old per-export bound was whichever
   ended first of the exporter's timeout (the variable; 10s when unset; none when zero or
   negative) and the
-  caller's deadline (`export.timeout`; for the periodic reader's `Shutdown` export, the shutdown
-  context alone). To keep it, set the key to the smaller of a positive variable and the key's
+  caller's deadline (`export.timeout`; for the periodic reader's `Shutdown` export on a context
+  with a deadline, as the App's is, that context alone). To keep it, set the key to the smaller of a positive variable and the key's
   current value (its environment default when unset), since copying a larger variable over the
   key lengthens it, and keep the key when the variable is zero or negative, which set no exporter
   deadline (a zero key becomes the environment default). Never carry a negative variable into the
@@ -17890,7 +17885,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - before: on v0.74.0 a negative value was accepted: the batch span processor set no export
   deadline, the periodic metric reader and the batch log processor fell back to the SDK default
   (30s unless an `OTEL_*` variable set it), and the gRPC exporters ended an export at their own
-  10s.
+  timeout (10s by default, or `OTEL_EXPORTER_OTLP_*TIMEOUT`).
 - after: `Validate` fails with `observability.ErrInvalidExportTimeout`, prefixed `trace:`,
   `metrics:` or `logs:`. `observability.NewProvider` returns that error; inside an App it is a
   WARN (`Failed to initialize observability, using no-op provider`) and a no-op provider for
