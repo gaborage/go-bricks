@@ -70,14 +70,16 @@ would also remove the exporter's deadline.
   export during `Shutdown` too, where the periodic reader applies no export timeout of its own
   when the context has a deadline. To fail faster, lower the key.
 - **Breaking (silent):** `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_TIMEOUT`
-  no longer reach the gRPC exporters; set `observability.<signal>.export.timeout`, converting the
+  no longer reach the gRPC exporters; set `observability.<signal>.export.timeout` to the smaller of
+  the variable and the key's current value, which was the old bound (the processor's deadline and
+  the exporter's applied together, so whichever ended first won), converting the
   variable's integer milliseconds to a duration (`5000` is `5s`; a bare `5000` fails to decode
   and the App fails to start), and move a value an OTLP/HTTP signal also read to its attempt key
   (ADR-180) before deleting the variable.
 - **Breaking:** a negative `export.timeout` on an enabled signal fails `Validate`, which inside an
   App is a WARN and a no-op provider for every signal.
 - With the `development` default (10s) the gRPC hold is unchanged unless a `*_TIMEOUT` variable
-  was set.
+  below 10s was set.
 
 ## References
 
