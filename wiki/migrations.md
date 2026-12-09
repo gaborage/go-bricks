@@ -17641,8 +17641,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `export.timeout` bounded the whole export.
 - after: the exporters run on a framework-built client whose timeout is
   `observability.<signal>.export.attempt.timeout` (default 10s in every environment; zero takes
-  the default), and the `*_TIMEOUT` variables no longer reach them. `export.timeout` still bounds
-  the whole export; how the two keys interact is in
+  the default), and the `*_TIMEOUT` variables no longer reach them. `export.timeout` stays the
+  SDK's deadline for one export; how the two keys interact is in
   [observability.md](observability.md#export-timeouts). The env TLS channels (`*_CERTIFICATE`,
   `*_CLIENT_CERTIFICATE`, `*_CLIENT_KEY`) still apply. A negative attempt key on an enabled signal
   fails `Validate` with `observability.ErrInvalidExportAttemptTimeout`, prefixed `trace:`,
