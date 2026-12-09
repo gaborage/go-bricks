@@ -547,9 +547,9 @@ type MetricsConfig struct {
 
 // MetricsExportConfig defines export timeout configuration for metrics.
 type MetricsExportConfig struct {
-	// Timeout bounds one collect-and-export cycle of the periodic reader, or each batch when
-	// exports are capped, and is the gRPC exporter's export deadline. Default 10s (development or
-	// stdout) or 60s; negative values are rejected. See wiki/observability.md#export-timeouts.
+	// Timeout bounds one metric export by the periodic reader, and is the gRPC exporter's export
+	// deadline. Default 10s (development or stdout) or 60s; negative values are rejected. See
+	// wiki/observability.md#export-timeouts.
 	Timeout time.Duration `mapstructure:"timeout"`
 
 	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.

@@ -508,9 +508,9 @@ observability:
     # Default: 10s
     interval: 10s
 
-    # export.timeout bounds one collect-and-export of the periodic reader, or each batch
-    # when exports are capped, and is the gRPC exporter's export deadline
-    # (semantics: wiki/observability.md#export-timeouts). Negative values fail validation.
+    # export.timeout bounds one metric export by the periodic reader, and is the gRPC
+    # exporter's export deadline (semantics: wiki/observability.md#export-timeouts).
+    # Negative values fail validation.
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:

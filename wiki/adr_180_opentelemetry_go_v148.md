@@ -81,9 +81,9 @@ GoBricks deployment can observe:
 3. **The runtime read floor uses `WithMinimumRefreshInterval`.** The type assertion that guarded
    the old option, and its startup error, are removed.
 4. **`metrics.max.batch.size: 0` is documented as an environment passthrough:** it passes no cap,
-   so `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` applies when set, and then the export timeout applies
-   per batch as with a positive key ([observability.md](observability.md#export-timeouts)). A
-   positive key wins. No code changes; a test pins both halves.
+   so `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` applies when set, and then each batch gets its own
+   export timeout during periodic export and `ForceFlush`, as with a positive key
+   ([observability.md](observability.md#export-timeouts) covers `Shutdown`). A positive key wins. No code changes; a test pins both halves.
 
 ## Alternatives considered
 
