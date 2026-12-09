@@ -17717,7 +17717,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - detect:
   - (a) every enabled signal that exports to stdout: its `observability.<signal>.endpoint` is
     `stdout` or unset (unset selects stdout).
-    `git grep -nE '(endpoint[[:space:]]*:|_ENDPOINT[[:space:]]*[=:])[[:space:]]*"?stdout'`
+    `git grep -nE "(endpoint[[:space:]]*:|_ENDPOINT[[:space:]]*[=:])[[:space:]]*[\"']?stdout"`
     finds the explicit ones in configuration and manifests; an unset endpoint has no line to
     find, so read each enabled signal's configuration in every environment.
   - (b) every machine reader of that output: a log-shipper or collector parse rule, an alert, a
