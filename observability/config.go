@@ -556,10 +556,11 @@ type MetricsConfig struct {
 type MetricsExportConfig struct {
 	// Timeout bounds one collect-and-export cycle of the periodic reader, or each batch when
 	// exports are capped (a positive Max.Batch.Size, or OTEL_METRIC_EXPORT_MAX_BATCH_SIZE when
-	// it is 0), so it bounds every attempt and retry of that export, which the exporter's
-	// one-minute retry budget can end sooner. The gRPC exporter also takes it as its own
-	// export deadline, over OTEL_EXPORTER_OTLP_TIMEOUT and OTEL_EXPORTER_OTLP_METRICS_TIMEOUT.
-	// Negative values are rejected.
+	// it is 0), during periodic export and ForceFlush, so it bounds every attempt and retry of
+	// that export, which the exporter's one-minute retry budget can end sooner. A Shutdown whose
+	// context has a deadline is bounded by that deadline instead. The gRPC exporter also takes it
+	// as its own export deadline, during Shutdown too, over OTEL_EXPORTER_OTLP_TIMEOUT and
+	// OTEL_EXPORTER_OTLP_METRICS_TIMEOUT. Negative values are rejected.
 	Timeout time.Duration `mapstructure:"timeout"`
 
 	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.

@@ -131,7 +131,9 @@ GoBricks deployment can observe:
   `batch_span_processor.go`). While it retries the batch span processor exports nothing else, so against a dead
   collector each failed batch holds the exporter until that bound, and a trace flush can use
   the whole shutdown budget; metrics and logs still flush, because the provider
-  flushes and shuts down the three signals concurrently, each with the caller's whole context.
+  flushes the three signals concurrently, each with the caller's whole context. The App then
+  calls `Shutdown` with that same context, so after such a flush `Shutdown` starts on an expired
+  context, and its final metric collection and late log exports may not be exported.
   Metric and log export still fail a refused connection at once. To fail faster, lower
   `observability.trace.export.timeout`.
 - **Flush and shutdown deadlines of the other signals (SDK v1.48.0):** the log batch processor's
@@ -142,7 +144,9 @@ GoBricks deployment can observe:
   `metrics.export.timeout`, the caller's context bounding only the wait; its `Shutdown` stops the
   reader's loop, canceling an export that loop is running, then collects and exports on the
   caller's context, and applies no `metrics.export.timeout` when that context carries a deadline
-  (`sdk/metric` `periodic_reader.go`).
+  (`sdk/metric` `periodic_reader.go`). Observable callbacks run inline in that collection, and
+  `Shutdown` also waits for a collection its loop is running, so a callback that ignores its
+  context holds `Shutdown` past the deadline (`pipeline.go` `produce`).
 - **Breaking:** on OTLP/HTTP, `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants have no
   effect; set `observability.<signal>.export.attempt.timeout`, converting the variable's integer
   milliseconds to a duration (`5000` is `5s`). They still reach the gRPC
@@ -161,8 +165,9 @@ GoBricks deployment can observe:
 - **Breaking (upstream):** `runtime.go.*` and `runtime.uptime` series stop; use the `go.*` runtime
   metrics.
 - Informational: the stdout exporters' JSON changes shape (span, event and metric attributes as
-  one-key objects; log bodies and attributes in the non-OTLP AnyValue representation), dev output
-  only. The resource schema URL moves from semconv 1.43.0 to 1.45.0 through `resource.Default()`.
+  one-key objects; log bodies and attributes in the non-OTLP AnyValue representation). The
+  endpoint (`stdout`, the default), not the environment, selects that exporter, so a parser of
+  its output needs checking in any environment. The resource schema URL moves from semconv 1.43.0 to 1.45.0 through `resource.Default()`.
   `otel/log/global` moved to its own deprecated module; GoBricks does not import it.
   `TracerProvider.Shutdown` waits for in-flight processor calls and returns `ctx.Err()` without
   shutting down any processor if the context ends first; teardown stays best-effort (ADR-029).
