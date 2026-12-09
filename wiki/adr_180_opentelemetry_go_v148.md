@@ -87,7 +87,7 @@ GoBricks deployment can observe:
    the old option, and its startup error, are removed.
 4. **`metrics.max.batch.size: 0` is documented as an environment passthrough:** it passes no cap,
    so `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` applies when set, and then each batch gets its own
-   `metrics.export.timeout`, as with a positive key. A positive key wins. No code changes; a test
+   `metrics.export.timeout` during periodic export and `ForceFlush` (during a `Shutdown` whose context has a deadline the reader applies none, and that deadline bounds the final collection and each batch), as with a positive key. A positive key wins. No code changes; a test
    pins both halves.
 
 ## Alternatives considered
@@ -157,7 +157,7 @@ GoBricks deployment can observe:
   inside an App is a WARN and a no-op provider for every signal.
 - **Upstream, passed through:** with `metrics.max.batch.size` at 0, a set
   `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` now caps and splits every metric export, each batch with its
-  own export timeout.
+  own export timeout during periodic export and `ForceFlush` (during a `Shutdown` whose context has a deadline the reader applies none, and that deadline bounds the final collection and each batch).
 - **Upstream, passed through:** a configured header name the exporter's protocol refuses (an
   `observability.<signal>.headers` name, or an `OTEL_EXPORTER_OTLP_*HEADERS` one on gRPC) is
   dropped, reported as `invalid header key` on stderr, and exports run

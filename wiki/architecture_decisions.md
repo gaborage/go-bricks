@@ -3125,7 +3125,7 @@ defaults do not); the framework applies the env TLS channels to that client itse
 exporters are unchanged (ADR-181 later bounds them by `export.timeout`). `metrics.cardinalitylimit` stays the only cardinality seam and still
 rejects zero; the runtime read floor moves to `WithMinimumRefreshInterval`;
 `metrics.max.batch.size: 0` lets `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` apply, each batch then with
-its own export timeout. Upstream, the OTLP/HTTP trace exporter now retries a refused or reset
+its own export timeout during periodic export and `ForceFlush` (during a `Shutdown` whose context has a deadline the reader applies none, and that deadline bounds the final collection and each batch). Upstream, the OTLP/HTTP trace exporter now retries a refused or reset
 connection inside `trace.export.timeout`, where v0.74.0 failed it at once; metrics and logs still
 fail it at once (#9300). `WithHeaders` drops a header whose name is invalid, where every export
 failed. Amends ADR-137. See [migrations.md](migrations.md) `[C75.2]`–`[C75.8]`.
