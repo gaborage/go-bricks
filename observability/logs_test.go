@@ -768,8 +768,8 @@ func TestCreateOTLPHTTPLogExporterURLPath(t *testing.T) {
 	})
 }
 
-func newLogHTTPExport(t *testing.T, endpoint string, insecure bool) (func(context.Context) error, error) {
-	p := &provider{config: Config{Logs: LogsConfig{Endpoint: endpoint, Compression: CompressionNone, Insecure: BoolPtr(insecure)}}}
+func newLogHTTPExport(t *testing.T, endpoint string, insecure bool, attempt time.Duration) (func(context.Context) error, error) {
+	p := &provider{config: Config{Logs: LogsConfig{Endpoint: endpoint, Compression: CompressionNone, Insecure: BoolPtr(insecure), Export: ExportConfig{Attempt: AttemptConfig{Timeout: attempt}}}}}
 	exporter, err := p.createOTLPHTTPLogExporter(context.Background())
 	if err != nil {
 		return nil, err
@@ -778,7 +778,7 @@ func newLogHTTPExport(t *testing.T, endpoint string, insecure bool) (func(contex
 	return func(ctx context.Context) error { return exporter.Export(ctx, probeLogRecords()) }, nil
 }
 
-func newLogGRPCExport(t *testing.T, endpoint string, insecure bool) (func(context.Context) error, error) {
+func newLogGRPCExport(t *testing.T, endpoint string, insecure bool, _ time.Duration) (func(context.Context) error, error) {
 	p := &provider{config: Config{Logs: LogsConfig{Endpoint: endpoint, Compression: CompressionNone, Insecure: BoolPtr(insecure)}}}
 	exporter, err := p.createOTLPGRPCLogExporter(context.Background())
 	if err != nil {

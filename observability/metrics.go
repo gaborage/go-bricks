@@ -18,24 +18,13 @@ import (
 var metricInitHook func() error
 
 // newRuntimeReadFloorOption builds the runtime read-floor option; tests swap it.
-var newRuntimeReadFloorOption = runtime.WithMinimumReadMemStatsInterval
+var newRuntimeReadFloorOption = runtime.WithMinimumRefreshInterval
 
 // runtimeReadFloor keeps the runtime/metrics read floor below the export interval: each
 // export runs its callback after a variable delay, so a floor equal to the interval would
 // skip roughly every other export. Upstream resets a zero floor to its 15s default.
 func runtimeReadFloor(interval time.Duration) time.Duration {
 	return interval / 2
-}
-
-// runtimeReadFloorProducerOption types the read floor for runtime.NewProducer; a ProducerOption is
-// also a runtime.Option, so runtime.Start takes the same value.
-func runtimeReadFloorProducerOption(interval time.Duration) (runtime.ProducerOption, error) {
-	opt := newRuntimeReadFloorOption(runtimeReadFloor(interval))
-	producerOpt, ok := opt.(runtime.ProducerOption)
-	if !ok {
-		return nil, fmt.Errorf("runtime read floor option %T is not a runtime.ProducerOption", opt)
-	}
-	return producerOpt, nil
 }
 
 // initMeterProvider initializes the OpenTelemetry meter provider.
@@ -46,10 +35,7 @@ func (p *provider) initMeterProvider(ctx context.Context) error {
 		return fmt.Errorf(errCreateResourceFmt, err)
 	}
 
-	runtimeOpt, err := runtimeReadFloorProducerOption(p.config.Metrics.Interval)
-	if err != nil {
-		return fmt.Errorf("failed to configure runtime metrics: %w", err)
-	}
+	runtimeOpt := newRuntimeReadFloorOption(runtimeReadFloor(p.config.Metrics.Interval))
 
 	exporter, err := p.createMetricExporter(ctx)
 	if err != nil {
@@ -167,6 +153,7 @@ func (p *provider) createOTLPHTTPMetricExporter(ctx context.Context, useInsecure
 	}
 	opts := []otlpmetrichttp.Option{
 		otlpmetrichttp.WithEndpointURL(endpointURL),
+		otlpmetrichttp.WithHTTPClient(newOTLPHTTPClient(otlpMetricsTransport, otlpEnvTLSConfig("METRICS"), p.config.Metrics.Export.Attempt.Timeout)),
 	}
 
 	// Configure compression

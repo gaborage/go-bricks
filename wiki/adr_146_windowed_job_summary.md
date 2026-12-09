@@ -114,6 +114,10 @@ naming `scheduler.summary.window`. `Init` gains no check.
 (#2099, #2100), the bridge-ordering fix (#2096), and trace
 selection (#2101).
 
+**Amendment (2026-12-08, [ADR-180](adr_180_opentelemetry_go_v148.md)).** Since OpenTelemetry Go
+v1.48.0 the SDK no longer reads `OTEL_GO_X_CARDINALITY_LIMIT`, so residual risk 5 applies through
+`observability.metrics.cardinalitylimit` alone: the key is the only seam.
+
 ## References
 
 - `scheduler/windowed.go` — `Windowed`, `Recorder`, `compileWindowed`

@@ -301,8 +301,8 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 
 	provider, err := construct(ctx, &obsCfg)
 	if err != nil {
-		// Construction failure is an environment problem (unreachable collector, bad
-		// resource probe), not a malformed config: it stays non-fatal, as before.
+		// Non-fatal, unlike a decode failure: this covers both environment problems (bad
+		// resource probe, exporter setup) and values Validate rejects (e.g. a negative timeout).
 		b.log.Warn().Err(err).Msg("Failed to initialize observability, using no-op provider")
 		return observability.MustNewProvider(&observability.Config{Enabled: false}), nil
 	}

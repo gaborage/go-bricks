@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"strings"
@@ -44,6 +45,9 @@ const (
 	// EnvironmentDevelopment is the default environment name for development mode.
 	EnvironmentDevelopment = "development"
 )
+
+// defaultExportAttemptTimeout is the default per-attempt timeout of an OTLP/HTTP export.
+const defaultExportAttemptTimeout = 10 * time.Second
 
 // BoolPtr returns a pointer to the provided bool value.
 // Helpful when optional boolean configuration fields are used.
@@ -191,6 +195,10 @@ func (c *Config) applyTraceBatchDefaults() {
 		}
 	}
 
+	if c.Trace.Export.Attempt.Timeout == 0 {
+		c.Trace.Export.Attempt.Timeout = defaultExportAttemptTimeout
+	}
+
 	// Max queue and batch size defaults
 	if c.Trace.Max.Queue.Size == 0 {
 		c.Trace.Max.Queue.Size = 2048
@@ -243,6 +251,10 @@ func (c *Config) applyMetricsDefaults() {
 			// Production: 60s to handle real-world network conditions
 			c.Metrics.Export.Timeout = 60 * time.Second
 		}
+	}
+
+	if c.Metrics.Export.Attempt.Timeout == 0 {
+		c.Metrics.Export.Attempt.Timeout = defaultExportAttemptTimeout
 	}
 }
 
@@ -333,6 +345,10 @@ func (c *Config) applyLogsBatchDefaults() {
 		}
 	}
 
+	if c.Logs.Export.Attempt.Timeout == 0 {
+		c.Logs.Export.Attempt.Timeout = defaultExportAttemptTimeout
+	}
+
 	// Max queue size default
 	if c.Logs.Max.Queue.Size == 0 {
 		c.Logs.Max.Queue.Size = 2048
@@ -414,8 +430,24 @@ type BatchConfig struct {
 
 // ExportConfig defines export timeout configuration.
 type ExportConfig struct {
-	// Timeout specifies the maximum time to wait for span export.
-	// Prevents slow backends from blocking the application.
+	// Timeout bounds the batch processor's export call for one batch of spans or log records,
+	// so on OTLP/HTTP it bounds every attempt and retry of that export, which the exporter's
+	// one-minute retry budget can end sooner. The gRPC exporters
+	// end an export at their own deadline (10s, or OTEL_EXPORTER_OTLP_*TIMEOUT).
+	Timeout time.Duration `mapstructure:"timeout"`
+
+	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.
+	Attempt AttemptConfig `mapstructure:"attempt"`
+}
+
+// AttemptConfig defines the per-attempt timeout of an OTLP/HTTP export.
+type AttemptConfig struct {
+	// Timeout is each OTLP/HTTP request's client timeout; a timed-out attempt is retried
+	// until the earlier of the export's deadline (its Timeout or the caller's context) and
+	// the exporter's one-minute retry budget, so only when that Timeout exceeds this one (the equal
+	// 10s development defaults leave no room). Default 10s. OTEL_EXPORTER_OTLP_TIMEOUT and the
+	// per-signal variants do not reach the HTTP exporters. The gRPC exporters ignore it.
+	// Negative values are rejected.
 	Timeout time.Duration `mapstructure:"timeout"`
 }
 
@@ -502,25 +534,32 @@ type MetricsConfig struct {
 
 	// Max contains export batching limits.
 	// Max.Batch.Size caps the metric data points per Export call; the export timeout
-	// applies per batch. 0 (the default) means no cap, unlike the trace and logs keys,
-	// where 0 becomes 512. Negative values are rejected.
+	// applies per batch. 0 (the default) passes no cap, unlike the trace and logs keys,
+	// where 0 becomes 512, so OTEL_METRIC_EXPORT_MAX_BATCH_SIZE applies if set and exports
+	// are uncapped otherwise. Negative values are rejected.
 	Max MetricsMaxConfig `mapstructure:"max"`
 
 	// CardinalityLimit caps the attribute sets each instrument keeps per reader: a limit
 	// of L keeps L-1 sets plus one otel.metric.overflow=true series. For synchronous
 	// instruments exported as Cumulative that is a lifetime cap; for those exported as
 	// Delta (counters and histograms under "delta") it applies per cycle.
-	// nil (the default) passes no option, so OTEL_GO_X_CARDINALITY_LIMIT or the SDK
-	// default of 2000 applies — a deliberate exception to the explicit-default posture.
-	// Values of zero or less are rejected.
+	// nil (the default) passes no option, so the SDK default of 2000 applies — a deliberate
+	// exception to the explicit-default posture; no environment variable changes it.
+	// Values of zero or less are rejected: there is no unlimited mode.
 	CardinalityLimit *int `mapstructure:"cardinalitylimit"`
 }
 
 // MetricsExportConfig defines export timeout configuration for metrics.
 type MetricsExportConfig struct {
-	// Timeout specifies the maximum time to wait for metric export.
-	// Prevents slow backends from blocking the application.
+	// Timeout bounds one collect-and-export cycle of the periodic reader, or each batch when
+	// exports are capped (a positive Max.Batch.Size, or OTEL_METRIC_EXPORT_MAX_BATCH_SIZE when
+	// it is 0), so on OTLP/HTTP it bounds every attempt and retry of that export, which the
+	// exporter's one-minute retry budget can end sooner. The gRPC
+	// exporter ends an export at its own deadline (10s, or OTEL_EXPORTER_OTLP_*TIMEOUT).
 	Timeout time.Duration `mapstructure:"timeout"`
+
+	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.
+	Attempt AttemptConfig `mapstructure:"attempt"`
 }
 
 // LogsConfig defines configuration for log export via OTLP.
@@ -697,6 +736,12 @@ func (c *Config) validateTraceConfig() error {
 		}
 	}
 
+	if c.Trace.Enabled == nil || *c.Trace.Enabled {
+		if err := validateAttemptTimeout("trace", c.Trace.Export.Attempt.Timeout); err != nil {
+			return err
+		}
+	}
+
 	// Validate compression
 	if err := validateCompression(c.Trace.Compression); err != nil {
 		return err
@@ -741,12 +786,8 @@ func (c *Config) validateMetricsConfig() error {
 		return err
 	}
 
-	if c.Metrics.Max.Batch.Size < 0 {
-		return ErrInvalidMetricsMaxBatchSize
-	}
-
-	if c.Metrics.CardinalityLimit != nil && *c.Metrics.CardinalityLimit <= 0 {
-		return ErrInvalidMetricsCardinalityLimit
+	if err := c.validateMetricsBounds(); err != nil {
+		return err
 	}
 
 	if c.Metrics.Endpoint == EndpointStdout || c.Metrics.Endpoint == "" {
@@ -769,6 +810,29 @@ func (c *Config) validateMetricsConfig() error {
 	return validateEndpointFormat(c.Metrics.Endpoint, protocol)
 }
 
+func (c *Config) validateMetricsBounds() error {
+	if c.Metrics.Max.Batch.Size < 0 {
+		return ErrInvalidMetricsMaxBatchSize
+	}
+
+	if err := validateAttemptTimeout("metrics", c.Metrics.Export.Attempt.Timeout); err != nil {
+		return err
+	}
+
+	if c.Metrics.CardinalityLimit != nil && *c.Metrics.CardinalityLimit <= 0 {
+		return ErrInvalidMetricsCardinalityLimit
+	}
+
+	return nil
+}
+
+func validateAttemptTimeout(signal string, d time.Duration) error {
+	if d < 0 {
+		return fmt.Errorf("%s: %w", signal, ErrInvalidExportAttemptTimeout)
+	}
+	return nil
+}
+
 func (c *Config) validateLogsConfig() error {
 	// Treat nil as false, only validate if explicitly enabled
 	if c.Logs.Enabled == nil || !*c.Logs.Enabled {
@@ -781,6 +845,10 @@ func (c *Config) validateLogsConfig() error {
 		if math.IsNaN(rate) || rate < 0.0 || rate > 1.0 {
 			return ErrInvalidLogSamplingRate
 		}
+	}
+
+	if err := validateAttemptTimeout("logs", c.Logs.Export.Attempt.Timeout); err != nil {
+		return err
 	}
 
 	// Validate compression
