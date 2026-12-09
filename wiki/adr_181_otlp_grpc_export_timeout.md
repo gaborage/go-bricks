@@ -71,11 +71,15 @@ would also remove the exporter's deadline.
   when the context has a deadline. To fail faster, lower the key.
 - **Breaking (silent):** `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_TIMEOUT`
   no longer reach the gRPC exporters. The old per-export bound was whichever ended first of the
-  exporter's timeout (the variable; 10s when unset; none when zero) and the caller's deadline
+  exporter's timeout (the variable; 10s when unset; none when zero or negative) and the caller's deadline
   (`export.timeout`; for the periodic reader's `Shutdown` export, the shutdown context alone). To
   keep it, set `observability.<signal>.export.timeout` to the smaller of a positive variable and
-  the key's current value, and keep the key when the variable is zero (a zero key becomes the
-  environment default). On a metrics signal one key cannot keep both the periodic and `ForceFlush`
+  the key's current value, and keep the key when the variable is zero or negative (a zero key
+  becomes the environment default; a negative key fails `Validate`, so never carry a negative
+  variable over). For metrics, keeping the key keeps the periodic and `ForceFlush` bound, not
+  necessarily the `Shutdown` one: with no exporter deadline, the final export at `Shutdown` ran
+  until the shutdown context ended, and the key now bounds it (a 60s key with 120s left on the
+  shutdown context: up to 120s before, 60s now). With a positive variable, on a metrics signal one key cannot keep both the periodic and `ForceFlush`
   bound (the smaller) and the `Shutdown` bound (the variable): the smaller keeps the first and
   shortens the second, the variable keeps the second and lengthens the first. Convert the
   variable's integer milliseconds to a duration (`5000` is `5s`; a bare `5000` fails to decode
@@ -89,5 +93,5 @@ would also remove the exporter's deadline.
 ## References
 
 - `observability/provider.go` (`createOTLPGRPCExporter`), `observability/metrics.go` (`createOTLPGRPCMetricExporter`), `observability/logs.go` (`createOTLPGRPCLogExporter`), `observability/config.go` (`validateExportTimeouts`), `observability/errors.go` (`ErrInvalidExportTimeout`)
-- `observability/export_timeout_test.go` (`TestOTLPGRPCExportersAreBoundedByTheExportTimeoutKey`), `observability/config_test.go` (`TestConfigValidateExportTimeout`, `TestNewProviderRejectsANegativeExportTimeout`)
+- `observability/export_timeout_test.go` (`TestOTLPGRPCExportersAreBoundedByTheExportTimeoutKey`), `observability/config_test.go` (`TestConfigValidateExportTimeout`), `observability/provider_test.go` (`TestNewProviderInvalidConfig`, case `negative_export_timeout`)
 - See [migrations.md](migrations.md) `[C75.9]`, `[C75.10]`.

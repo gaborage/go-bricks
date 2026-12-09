@@ -17678,9 +17678,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `OBSERVABILITY_TRACE_EXPORT_ATTEMPT_TIMEOUT=5s` (or `5000ms`; `METRICS` and `LOGS` likewise,
   and a generic `OTEL_EXPORTER_OTLP_TIMEOUT` goes to each HTTP signal's key; where a signal also
   sets its own `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, the exporter used that one, so move the
-  signal-specific value for that signal). Only a positive value carries over. Never move a
-  negative one: `-1` becomes `-1ms`, which fails `Validate`, and inside an App every
-  signal falls back to the no-op provider. A zero or negative
+  signal-specific value for that signal). Only a positive value carries over, to either key.
+  Never move a negative one: `-1` becomes `-1ms`, which fails `Validate` on the attempt key and
+  on `export.timeout` alike, and inside an App every signal falls back to the no-op provider; on
+  a gRPC signal treat it as a zero variable (C75.9). On an OTLP/HTTP signal a zero or negative
   variable meant no attempt timeout, and the key has no such mode: unset or zero gives the 10s
   default attempt bound, so set a positive value where 10s is too short (one at or above the
   signal's `export.timeout` makes a single attempt that the export's deadline ends, as before;
@@ -17851,7 +17852,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   stdout exporters, the processors' own use of `export.timeout`, and every key and signature.
 - before: on v0.74.0 each gRPC exporter ended an export, retries included, at its own deadline:
   10s, or `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_TIMEOUT` when
-  set (none when zero), or the processor's `export.timeout` when that ended first.
+  set (none when zero or negative), or the processor's `export.timeout` when that ended first.
 - after: each gRPC exporter takes the signal's `export.timeout` as its export deadline (10s for
   `observability.environment: development`, 60s otherwise), and the `*_TIMEOUT` variables no
   longer reach it. Against an unreachable collector an export retries until that deadline, or
@@ -17871,12 +17872,18 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `observability.<signal>.export.timeout` (env `OBSERVABILITY_<SIGNAL>_EXPORT_TIMEOUT`), which
   also bounds the processor's export call. Where a gRPC signal read a `*_TIMEOUT` variable (a
   signal's own `*_<SIGNAL>_TIMEOUT` over the generic one), the old per-export bound was whichever
-  ended first of the exporter's timeout (the variable; 10s when unset; none when zero) and the
+  ended first of the exporter's timeout (the variable; 10s when unset; none when zero or
+  negative) and the
   caller's deadline (`export.timeout`; for the periodic reader's `Shutdown` export, the shutdown
   context alone). To keep it, set the key to the smaller of a positive variable and the key's
   current value (its environment default when unset), since copying a larger variable over the
-  key lengthens it, and keep the key when the variable is zero, which set no exporter deadline (a
-  zero key becomes the environment default). On a metrics signal one key cannot keep both the
+  key lengthens it, and keep the key when the variable is zero or negative, which set no exporter
+  deadline (a zero key becomes the environment default). Never carry a negative variable into the
+  key: a negative `export.timeout` fails `Validate` (C75.10), and inside an App every signal falls
+  back to the no-op provider. For metrics, keeping the key keeps the periodic and `ForceFlush`
+  bound, not necessarily the `Shutdown` one: with no exporter deadline, the final export at
+  `Shutdown` ran until the shutdown context ended, and the key now bounds it (a 60s key with 120s
+  left on the shutdown context: up to 120s before, 60s now). With a positive variable, on a metrics signal one key cannot keep both the
   periodic and `ForceFlush` bound (the smaller) and the `Shutdown` bound (the variable): the
   smaller keeps the first and shortens the second, the variable keeps the second and lengthens
   the first. Move the variable's value to the attempt key of every OTLP/HTTP signal that read it (C75.4), before
