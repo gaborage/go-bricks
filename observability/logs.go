@@ -109,6 +109,7 @@ func (p *provider) createOTLPHTTPLogExporter(ctx context.Context) (sdklog.Export
 	}
 	opts := []otlploghttp.Option{
 		otlploghttp.WithEndpointURL(endpointURL),
+		otlploghttp.WithHTTPClient(newOTLPHTTPClient(otlpLogsTransport, otlpLogsEnvTLSConfig(), p.config.Logs.Export.Attempt.Timeout)),
 	}
 
 	// Configure compression

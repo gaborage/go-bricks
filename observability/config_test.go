@@ -1618,6 +1618,70 @@ func TestConfigValidateMetricsCardinalityLimit(t *testing.T) {
 	}
 }
 
+func TestConfigApplyDefaultsExportAttemptTimeout(t *testing.T) {
+	for _, env := range []string{EnvironmentDevelopment, "production"} {
+		t.Run(env, func(t *testing.T) {
+			cfg := Config{Enabled: true, Environment: env, Trace: TraceConfig{Endpoint: "https://collector:4318"}}
+			cfg.ApplyDefaults()
+
+			assert.Equal(t, 10*time.Second, cfg.Trace.Export.Attempt.Timeout)
+			assert.Equal(t, 10*time.Second, cfg.Metrics.Export.Attempt.Timeout)
+			assert.Equal(t, 10*time.Second, cfg.Logs.Export.Attempt.Timeout)
+		})
+	}
+
+	cfg := Config{Trace: TraceConfig{Export: ExportConfig{Attempt: AttemptConfig{Timeout: time.Second}}}}
+	cfg.ApplyDefaults()
+	assert.Equal(t, time.Second, cfg.Trace.Export.Attempt.Timeout, "an explicit value is kept")
+}
+
+func TestConfigValidateExportAttemptTimeout(t *testing.T) {
+	signals := []struct {
+		name string
+		set  func(*Config, time.Duration)
+		off  func(*Config)
+	}{
+		{name: "trace", set: func(c *Config, d time.Duration) { c.Trace.Export.Attempt.Timeout = d }, off: func(c *Config) { c.Trace.Enabled = BoolPtr(false) }},
+		{name: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Export.Attempt.Timeout = d }, off: func(c *Config) { c.Metrics.Enabled = BoolPtr(false) }},
+		{name: "logs", set: func(c *Config, d time.Duration) { c.Logs.Export.Attempt.Timeout = d }, off: func(c *Config) { c.Logs.Enabled = BoolPtr(false) }},
+	}
+	tests := []struct {
+		name     string
+		timeout  time.Duration
+		disabled bool
+		wantErr  bool
+	}{
+		{name: "negative_rejected", timeout: -time.Nanosecond, wantErr: true},
+		{name: "negative_ignored_when_signal_disabled", timeout: -time.Nanosecond, disabled: true},
+		{name: "zero_accepted", timeout: 0},
+		{name: "positive_accepted", timeout: time.Second},
+	}
+
+	for _, sig := range signals {
+		for _, tt := range tests {
+			t.Run(sig.name+"_"+tt.name, func(t *testing.T) {
+				cfg := Config{
+					Enabled: true,
+					Service: ServiceConfig{Name: testServiceName},
+					Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
+					Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
+				}
+				sig.set(&cfg, tt.timeout)
+				if tt.disabled {
+					sig.off(&cfg)
+				}
+				err := cfg.Validate()
+				if tt.wantErr {
+					require.ErrorIs(t, err, ErrInvalidExportAttemptTimeout)
+					assert.ErrorContains(t, err, sig.name+":")
+					return
+				}
+				assert.NoError(t, err)
+			})
+		}
+	}
+}
+
 func TestMetricsCardinalityLimitDecode(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1645,6 +1709,43 @@ func TestMetricsCardinalityLimitDecode(t *testing.T) {
 			assert.Equal(t, tt.want, obs.Metrics.CardinalityLimit)
 		})
 	}
+}
+
+func TestExportAttemptTimeoutDecode(t *testing.T) {
+	want := map[string]time.Duration{"trace": 3 * time.Second, "metrics": 4 * time.Second, "logs": 5 * time.Second}
+	attempts := func(obs *Config) map[string]time.Duration {
+		return map[string]time.Duration{
+			"trace":   obs.Trace.Export.Attempt.Timeout,
+			"metrics": obs.Metrics.Export.Attempt.Timeout,
+			"logs":    obs.Logs.Export.Attempt.Timeout,
+		}
+	}
+
+	t.Run("yaml_keys", func(t *testing.T) {
+		tree := map[string]any{}
+		for signal, d := range want {
+			tree[signal] = map[string]any{"export": map[string]any{"attempt": map[string]any{"timeout": d.String()}}}
+		}
+		cfg, err := config.LoadFromMap(map[string]any{"observability": tree})
+		require.NoError(t, err)
+
+		var obs Config
+		require.NoError(t, cfg.Unmarshal("observability", &obs))
+		assert.Equal(t, want, attempts(&obs))
+	})
+
+	t.Run("env_vars", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		for signal, d := range want {
+			t.Setenv("OBSERVABILITY_"+strings.ToUpper(signal)+"_EXPORT_ATTEMPT_TIMEOUT", d.String())
+		}
+		cfg, err := config.Load()
+		require.NoError(t, err)
+
+		var obs Config
+		require.NoError(t, cfg.Unmarshal("observability", &obs))
+		assert.Equal(t, want, attempts(&obs))
+	})
 }
 
 func TestConfigTemporalityDefaults(t *testing.T) {

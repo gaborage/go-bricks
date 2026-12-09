@@ -46,6 +46,9 @@ var ErrInvalidMetricsMaxBatchSize = errors.New("observability: metrics max batch
 // ErrInvalidMetricsCardinalityLimit is returned when metrics.cardinalitylimit is set to zero or less.
 var ErrInvalidMetricsCardinalityLimit = errors.New("observability: metrics cardinality limit must be positive")
 
+// ErrInvalidExportAttemptTimeout is returned when an enabled signal's export.attempt.timeout is negative.
+var ErrInvalidExportAttemptTimeout = errors.New("observability: export attempt timeout must not be negative")
+
 // errCreateResourceFmt is the format string for resource creation errors.
 // Used across provider.go, metrics.go, and logs.go for consistent error messages.
 const errCreateResourceFmt = "failed to create resource: %w"

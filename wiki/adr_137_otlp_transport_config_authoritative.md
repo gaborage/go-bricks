@@ -78,7 +78,7 @@ Environment channels after this change:
 | Cut | `*_PROTOCOL` | trace HTTP exporter; the `protocol` key picks HTTP or gRPC |
 | Kept | `*_HEADERS` | only when the config sets no headers for that signal |
 | Kept | `*_CERTIFICATE`, `*_CLIENT_CERTIFICATE`, `*_CLIENT_KEY` | TLS path only; they can never turn TLS on. With `insecure: true`, an env CA still makes HTTP exporter construction fail (upstream, unchanged) |
-| Kept | `*_TIMEOUT` | |
+| Kept | `*_TIMEOUT` | gRPC only since ADR-180 (see the amendment below) |
 | Kept | gRPC `*_COMPRESSION` | only when the config compression is not gzip |
 
 ## Alternatives considered
@@ -108,6 +108,15 @@ Environment channels after this change:
   HTTP endpoint already did, at construction.
 - Six exporters, both downgrade vectors, every gRPC target form, the kept channels and the
   protobuf pin are covered by tests that observe the transport on the wire.
+
+**Amendment (2026-12-08, [ADR-180](adr_180_opentelemetry_go_v148.md)).** The `*_TIMEOUT` row splits
+by protocol: the OTLP/HTTP exporters now run on a framework-built `http.Client`, so
+`OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants no longer reach them (set
+`observability.<signal>.export.attempt.timeout`, a duration where the variables count
+milliseconds); they still reach the gRPC exporters. Because
+that client bypasses the exporters' own TLS construction, the framework applies the kept
+`*_CERTIFICATE`, `*_CLIENT_CERTIFICATE` and `*_CLIENT_KEY` channels to it itself, mirroring each
+exporter.
 
 ## References
 

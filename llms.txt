@@ -5704,8 +5704,8 @@ observability:
     histogramaggregation: exponential
     max:
       batch:
-        size: 1000                  # ≤1000 data points per Export call; 0 (default) = no cap; negative fails validation
-    # cardinalitylimit: 5000        # attribute sets per instrument per reader (L-1 + 1 overflow); unset = OTEL_GO_X_CARDINALITY_LIMIT or 2000
+        size: 1000                  # ≤1000 data points per Export call; 0 (default) = no cap unless OTEL_METRIC_EXPORT_MAX_BATCH_SIZE is set; negative fails validation
+    # cardinalitylimit: 5000        # attribute sets per instrument per reader (L-1 + 1 overflow); unset = SDK default 2000; 0 fails validation
   logs:
     enabled: true
     endpoint: otel-collector:4317
@@ -5758,13 +5758,13 @@ HTTP path rule: the path is the export path, used exactly (never joined with `/v
 
 ### OTLP Env Precedence
 
-The configured `endpoint` and `insecure` keys alone decide each exporter's host, path and TLS (ADR-137). The exporters' own variables are cut: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_INSECURE`, `OTEL_EXPORTER_OTLP_PROTOCOL` and their `_TRACES_`/`_METRICS_`/`_LOGS_` variants (trace HTTP export is always protobuf). Still applied: `*_HEADERS` when the signal has no headers of its own or inherited (metrics and logs inherit `trace.headers`), `*_CERTIFICATE`/`*_CLIENT_CERTIFICATE`/`*_CLIENT_KEY` on the TLS path, `*_TIMEOUT`, gRPC compression when the config compression is not gzip. Set endpoint or TLS from the environment with `OBSERVABILITY_<SIGNAL>_ENDPOINT` / `OBSERVABILITY_<SIGNAL>_INSECURE` (they override YAML).
+The configured `endpoint` and `insecure` keys alone decide each exporter's host, path and TLS (ADR-137). The exporters' own variables are cut: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_INSECURE`, `OTEL_EXPORTER_OTLP_PROTOCOL` and their `_TRACES_`/`_METRICS_`/`_LOGS_` variants (trace HTTP export is always protobuf). Still applied: `*_HEADERS` when the signal has no headers of its own or inherited (metrics and logs inherit `trace.headers`), `*_CERTIFICATE`/`*_CLIENT_CERTIFICATE`/`*_CLIENT_KEY` on the TLS path, `*_TIMEOUT` on gRPC only, gRPC compression when the config compression is not gzip. On OTLP/HTTP `observability.<signal>.export.attempt.timeout` (default 10s) replaces `*_TIMEOUT` as each attempt's timeout (ADR-180). Set endpoint or TLS from the environment with `OBSERVABILITY_<SIGNAL>_ENDPOINT` / `OBSERVABILITY_<SIGNAL>_INSECURE` (they override YAML).
 
 ### Resource Attributes & Export Behavior
 
 The framework attaches `service.name`, `service.version`, and `deployment.environment.name` to every signal's resource. `service.instance.id` and `process.*`/`host.*` attributes are NOT auto-attached by go-bricks, and it exposes no resource seam — set them through `OTEL_RESOURCE_ATTRIBUTES` if you need them. Override `service.name`/`service.version` via `observability.service.{name,version}`.
 
-**Export timeout** defaults to 10s when `observability.environment` is `development` (its value when the key is unset) **or** the signal's endpoint is `stdout`, and 60s otherwise (accommodates TLS + cross-region latency). `observability.environment` is a separate key and is never derived from `app.env`, so `app.env: production` against a remote collector still gets 10s unless you set it. Each signal has its own key — set `observability.trace.export.timeout`, `observability.metrics.export.timeout`, and `observability.logs.export.timeout` independently; there is no global override.
+**Export timeout** defaults to 10s when `observability.environment` is `development` (its value when the key is unset) **or** the signal's endpoint is `stdout`, and 60s otherwise (accommodates TLS + cross-region latency). `observability.environment` is a separate key and is never derived from `app.env`, so `app.env: production` against a remote collector still gets 10s unless you set it. Each signal has its own key — set `observability.trace.export.timeout`, `observability.metrics.export.timeout`, and `observability.logs.export.timeout` independently; there is no global override. `export.timeout` is the SDK's deadline for one export; `observability.<signal>.export.attempt.timeout` (OTLP/HTTP only, default 10s) bounds each attempt. OTLP/gRPC is unchanged on this key. What each covers, including metric batching and `Shutdown`, is in [observability.md](wiki/observability.md#export-timeouts).
 
 **Trace sampling:** `observability.trace.sample.rate` (default `1.0`) decides root spans and spans whose remote parent arrived sampled, so an upstream `-01` flag cannot force recording. A remote parent marked not sampled (a `traceparent` ending `-00`) always drops the span at any rate, and a span under a local parent inherits that parent's decision. `0.0` records nothing unless another `TracerProvider` in the process supplies a sampled local parent. Below `1.0`, a trace sampled upstream at a higher rate, or by a different algorithm, can lose this service's spans. See ADR-138.
 
@@ -6155,8 +6155,8 @@ curl -i http://localhost:8080/health
 
 # Console output includes spans like:
 # {"Name":"HTTP GET /health","SpanContext":{"TraceID":"abc123...","SpanID":"def456..."},
-#  "StartTime":"...","EndTime":"...","Attributes":[{"Key":"http.request.method","Value":"GET"},
-#  {"Key":"http.route","Value":"/health"},{"Key":"http.response.status_code","Value":200}]}
+#  "StartTime":"...","EndTime":"...","Attributes":[{"http.request.method":"GET"},
+#  {"http.route":"/health"},{"http.response.status_code":200}]}
 ```
 
 **Production endpoint examples:**

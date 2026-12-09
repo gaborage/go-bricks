@@ -1475,7 +1475,7 @@ func TestCreateOTLPHTTPExporterURLPath(t *testing.T) {
 
 // otlpExportFactory builds one OTLP exporter for endpoint and returns a call that
 // pushes one item through it; the exporter is shut down when the test ends.
-type otlpExportFactory func(t *testing.T, endpoint string, insecure bool) (func(context.Context) error, error)
+type otlpExportFactory func(t *testing.T, endpoint string, insecure bool, attempt time.Duration) (func(context.Context) error, error)
 
 // otlpExporterCase is one of the six OTLP exporter constructors.
 type otlpExporterCase struct {
@@ -1510,10 +1510,24 @@ func otlpSignalEnv(signal, suffix string) string {
 // and per-signal, so a subtest never inherits the developer's shell.
 func clearOTLPEnv(t *testing.T, signal string) {
 	t.Helper()
-	for _, suffix := range []string{"ENDPOINT", "INSECURE", "HEADERS", "CERTIFICATE", "PROTOCOL"} {
+	for _, suffix := range []string{"ENDPOINT", "INSECURE", "HEADERS", "CERTIFICATE", "CLIENT_CERTIFICATE", "CLIENT_KEY", "TIMEOUT", "PROTOCOL"} {
 		t.Setenv("OTEL_EXPORTER_OTLP_"+suffix, "")
 		t.Setenv(otlpSignalEnv(signal, suffix), "")
 	}
+}
+
+// writeTempFile writes b to a new temp file named name and returns its path.
+func writeTempFile(t *testing.T, name string, b []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, b, 0o600))
+	return path
+}
+
+// writeServerCAFile writes srv's certificate as PEM to a temp file and returns its path.
+func writeServerCAFile(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	return writeTempFile(t, "ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 }
 
 // transportProbe is a listener that reports, per accepted connection, whether
@@ -1566,7 +1580,7 @@ func reportFirstByte(conn net.Conn, opened chan<- string) {
 // connection, then cancels it and returns how that connection opened.
 func firstTransport(t *testing.T, probe transportProbe, newExport otlpExportFactory, endpoint string) string {
 	t.Helper()
-	export, err := newExport(t, endpoint, false)
+	export, err := newExport(t, endpoint, false, 0)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1716,8 +1730,7 @@ func TestOTLPHTTPExportersKeptEnvChannels(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(srv.Close)
-			caPath := filepath.Join(t.TempDir(), "ca.pem")
-			require.NoError(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600))
+			caPath := writeServerCAFile(t, srv)
 
 			clearOTLPEnv(t, exp.signal)
 			t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", caPath)
@@ -1725,7 +1738,7 @@ func TestOTLPHTTPExportersKeptEnvChannels(t *testing.T) {
 			t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
 			t.Setenv(otlpSignalEnv(exp.signal, "PROTOCOL"), "http/json")
 
-			export, err := exp.newExport(t, srv.URL, false)
+			export, err := exp.newExport(t, srv.URL, false, 0)
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -1748,14 +1761,14 @@ func TestOTLPHTTPExportersRefuseUnsplittableEndpoint(t *testing.T) {
 			continue
 		}
 		t.Run(exp.name, func(t *testing.T) {
-			_, err := exp.newExport(t, "https://user@collector:4318/v1/traces", false)
+			_, err := exp.newExport(t, "https://user@collector:4318/v1/traces", false, 0)
 			assert.ErrorIs(t, err, ErrInvalidEndpointFormat)
 		})
 	}
 }
 
-func newTraceHTTPExport(t *testing.T, endpoint string, insecure bool) (func(context.Context) error, error) {
-	p := &provider{config: Config{Trace: TraceConfig{Endpoint: endpoint, Insecure: insecure, Compression: CompressionNone}}}
+func newTraceHTTPExport(t *testing.T, endpoint string, insecure bool, attempt time.Duration) (func(context.Context) error, error) {
+	p := &provider{config: Config{Trace: TraceConfig{Endpoint: endpoint, Insecure: insecure, Compression: CompressionNone, Export: ExportConfig{Attempt: AttemptConfig{Timeout: attempt}}}}}
 	exporter, err := p.createOTLPHTTPExporter(context.Background())
 	if err != nil {
 		return nil, err
@@ -1766,7 +1779,7 @@ func newTraceHTTPExport(t *testing.T, endpoint string, insecure bool) (func(cont
 	}, nil
 }
 
-func newTraceGRPCExport(t *testing.T, endpoint string, insecure bool) (func(context.Context) error, error) {
+func newTraceGRPCExport(t *testing.T, endpoint string, insecure bool, _ time.Duration) (func(context.Context) error, error) {
 	p := &provider{config: Config{Trace: TraceConfig{Endpoint: endpoint, Insecure: insecure, Compression: CompressionNone}}}
 	exporter, err := p.createOTLPGRPCExporter(context.Background())
 	if err != nil {

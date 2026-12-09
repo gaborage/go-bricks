@@ -213,7 +213,8 @@ observability:
 | `trace.headers` | map[string]string | - | Custom headers for authentication |
 | `trace.sample.rate` | float64 | `1.0` | Sampling rate for root spans and sampled remote parents (0.0 = none, 1.0 = all); a not-sampled remote parent always drops the span (ADR-138) |
 | `trace.batch.timeout` | duration | `500ms (development/stdout) / 5s (production)` | Time to wait before sending batch |
-| `trace.export.timeout` | duration | `10s (development/stdout) / 60s (production)` | Maximum time for export operation |
+| `trace.export.timeout` | duration | `10s (development/stdout) / 60s (otherwise)` | Bounds one span export by the batch processor. See [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `trace.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`; zero takes the default, negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
 | `trace.max.queue.size` | int | `2048` | Maximum buffered spans |
 | `trace.max.batch.size` | int | `512` | Maximum spans per batch |
 
@@ -227,9 +228,17 @@ observability:
 | `metrics.insecure` | bool | Fallback to `trace.insecure` | Use insecure connection (no TLS); decides TLS alone, like `trace.insecure` |
 | `metrics.headers` | map[string]string | Fallback to `trace.headers` | Custom headers for metrics authentication |
 | `metrics.interval` | duration | `10s` | Metric export interval |
-| `metrics.export.timeout` | duration | `10s (development/stdout) / 60s (production)` | Maximum time for metric export operation |
-| `metrics.max.batch.size` | int | `0` (no cap) | Maximum metric data points per Export call. With a positive size, collection gets one `metrics.export.timeout` and each of the `ceil(points/size)` batches gets its own, so a cycle can take `(1 + ceil(points/size)) × metrics.export.timeout`; uncapped, collection and the single export share one timeout. `0` means no cap, unlike `trace.max.batch.size` and `logs.max.batch.size`, where `0` becomes 512. Negative values fail validation |
-| `metrics.cardinalitylimit` | int | unset (`OTEL_GO_X_CARDINALITY_LIMIT`, else the SDK default 2000) | Attribute sets each instrument keeps per reader: a limit of L keeps L-1 sets plus one `otel.metric.overflow=true` series, a lifetime cap for synchronous instruments under cumulative temporality and a per-cycle cap for counters and histograms under delta (UpDownCounters and gauges stay cumulative). Unset passes no option, the one metrics key without an explicit default. Zero or negative fails validation |
+| `metrics.export.timeout` | duration | `10s (development/stdout) / 60s (otherwise)` | Bounds one metric export by the periodic reader. See [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `metrics.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_METRICS_TIMEOUT`; zero takes the default, negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `metrics.max.batch.size` | int | `0` (no cap) | Maximum metric data points per Export call. `0` passes no cap, unlike `trace.max.batch.size` and `logs.max.batch.size`, where `0` becomes 512, so `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` applies when set; a positive key wins. Negative values fail validation. Timeouts per batch: [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `metrics.cardinalitylimit` | int | unset (the SDK default 2000) | Attribute sets each instrument keeps per reader: a limit of L keeps L-1 sets plus one `otel.metric.overflow=true` series, a lifetime cap for synchronous instruments under cumulative temporality and a per-cycle cap for counters and histograms under delta (UpDownCounters and gauges stay cumulative). Unset passes no option, the one metrics key without an explicit default; no environment variable changes it. Zero or negative fails validation: there is no unlimited mode |
+
+### Logs Configuration
+
+| Field | Type | Default | Description |
+| ------- | ------ | --------- | ------------- |
+| `logs.export.timeout` | duration | `10s (development/stdout) / 60s (otherwise)` | Bounds one log export by the batch processor. See [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `logs.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_LOGS_TIMEOUT`; zero takes the default, negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
 
 **Logs:** `logs.insecure` does not inherit `trace.insecure`: it defaults to `false` on its own.
 

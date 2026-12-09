@@ -453,6 +453,7 @@ func (p *provider) createOTLPHTTPExporter(ctx context.Context) (sdktrace.SpanExp
 	opts := []otlptracehttp.Option{
 		otlptracehttp.WithEndpointURL(endpointURL),
 		otlptracehttp.WithEncoding(otlptracehttp.EncodingProtobuf),
+		otlptracehttp.WithHTTPClient(newOTLPHTTPClient(otlpTracesTransport, otlpEnvTLSConfig("TRACES"), p.config.Trace.Export.Attempt.Timeout)),
 	}
 
 	// Configure compression

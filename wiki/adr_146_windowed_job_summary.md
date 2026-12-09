@@ -3,6 +3,10 @@
 **Status:** Accepted
 **Date:** 2026-10-13
 
+**Amendment (2026-12-08, [ADR-180](adr_180_opentelemetry_go_v148.md)).** Since OpenTelemetry Go
+v1.48.0 the SDK no longer reads `OTEL_GO_X_CARDINALITY_LIMIT`, so residual risk 5 applies through
+`observability.metrics.cardinalitylimit` alone: the key is the only seam.
+
 ## Context
 
 A `FixedRate` job writes one `log.type=action` line per run. Action lines export at every

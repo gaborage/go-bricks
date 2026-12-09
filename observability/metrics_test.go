@@ -3,6 +3,7 @@ package observability
 import (
 	"context"
 	goruntime "runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +13,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -463,8 +463,11 @@ func assertMetricExists(t *testing.T, metrics []metricdata.ResourceMetrics, name
 	assert.Fail(t, "metric not found", "Expected metric '%s' to exist in exported metrics. %v", name, msgAndArgs)
 }
 
-// inMemoryMetricExporter is a test exporter that captures metrics in memory.
+// inMemoryMetricExporter is a test exporter that captures metrics in memory. Each metric's Data
+// still aliases data-point buffers the reader reuses on its next collect, so read data-point
+// values only where no collect can follow (recordSeriesAndFlush's hour-long interval).
 type inMemoryMetricExporter struct {
+	mu      sync.Mutex
 	metrics []metricdata.ResourceMetrics
 }
 
@@ -476,8 +479,17 @@ func (e *inMemoryMetricExporter) Aggregation(sdkmetric.InstrumentKind) sdkmetric
 	return sdkmetric.AggregationDefault{}
 }
 
+// Export copies the scope and metric slices: the periodic reader reuses rm's buffers on the
+// next collect and clears producer-owned scopes as soon as Export returns.
 func (e *inMemoryMetricExporter) Export(_ context.Context, rm *metricdata.ResourceMetrics) error {
-	e.metrics = append(e.metrics, *rm)
+	cp := *rm
+	cp.ScopeMetrics = slices.Clone(rm.ScopeMetrics)
+	for i := range cp.ScopeMetrics {
+		cp.ScopeMetrics[i].Metrics = slices.Clone(cp.ScopeMetrics[i].Metrics)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.metrics = append(e.metrics, cp)
 	return nil
 }
 
@@ -490,7 +502,9 @@ func (e *inMemoryMetricExporter) Shutdown(_ context.Context) error {
 }
 
 func (e *inMemoryMetricExporter) GetMetrics() []metricdata.ResourceMetrics {
-	return e.metrics
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.metrics)
 }
 
 func TestRuntimeReadFloor(t *testing.T) {
@@ -511,19 +525,11 @@ func TestRuntimeReadFloor(t *testing.T) {
 	}
 }
 
-// TestRuntimeReadFloorProducerOptionOnThePinnedRuntimeVersion pins the ProducerOption assertion on the
-// pinned contrib version, so a bump that breaks it fails here instead of at startup.
-func TestRuntimeReadFloorProducerOptionOnThePinnedRuntimeVersion(t *testing.T) {
-	_, err := runtimeReadFloorProducerOption(10 * time.Second)
-	require.NoError(t, err)
-}
-
 // TestRuntimeMetricsReadFreshInsideTheExportInterval collects twice, 0.75 interval apart, on a
 // reader that cannot tick: each collect must carry a fresh runtime/metrics read.
 func TestRuntimeMetricsReadFreshInsideTheExportInterval(t *testing.T) {
 	const interval = 400 * time.Millisecond
-	floorOpt, err := runtimeReadFloorProducerOption(interval)
-	require.NoError(t, err)
+	floorOpt := newRuntimeReadFloorOption(runtimeReadFloor(interval))
 
 	reader := sdkmetric.NewManualReader(sdkmetric.WithProducer(runtime.NewProducer(floorOpt)))
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -542,10 +548,11 @@ func TestRuntimeMetricsReadFreshInsideTheExportInterval(t *testing.T) {
 // TestInitMeterProviderPassesTheReadFloorToBothRuntimeDoors runs a reader too slow to tick with
 // the floor injected: a door that misses the floor keeps upstream's 15s and repeats its sample.
 func TestInitMeterProviderPassesTheReadFloorToBothRuntimeDoors(t *testing.T) {
+	t.Setenv(envMetricExportMaxBatchSize, "")
 	var derived []time.Duration
-	swapRuntimeReadFloorOption(t, func(d time.Duration) runtime.Option {
+	swapRuntimeReadFloorOption(t, func(d time.Duration) runtime.ProducerOption {
 		derived = append(derived, d)
-		return runtime.WithMinimumReadMemStatsInterval(time.Nanosecond)
+		return runtime.WithMinimumRefreshInterval(time.Nanosecond)
 	})
 
 	exporter := &runtimeSampleExporter{}
@@ -574,21 +581,6 @@ func TestInitMeterProviderPassesTheReadFloorToBothRuntimeDoors(t *testing.T) {
 	requireRuntimeSample(t, samples[1])
 	assert.Greater(t, samples[1].goroutines, samples[0].goroutines, "runtime.Start did not receive the read floor")
 	assert.True(t, samples[1].schedTime.After(samples[0].schedTime), "runtime.NewProducer did not receive the read floor")
-}
-
-func TestInitMeterProviderRejectsAReadFloorThatIsNotAProducerOption(t *testing.T) {
-	swapRuntimeReadFloorOption(t, func(time.Duration) runtime.Option {
-		return runtime.WithMeterProvider(metricnoop.NewMeterProvider())
-	})
-
-	p := newRuntimeFloorTestProvider()
-	err := p.initMeterProvider(context.Background())
-	if p.meterProvider != nil {
-		t.Cleanup(func() { _ = p.meterProvider.Shutdown(context.Background()) })
-	}
-
-	require.ErrorContains(t, err, "is not a runtime.ProducerOption")
-	assert.Nil(t, p.meterProvider)
 }
 
 func newRuntimeFloorTestProvider() *provider {
@@ -650,7 +642,7 @@ func requireRuntimeSample(t *testing.T, sample runtimeSample) {
 	require.False(t, sample.schedTime.IsZero(), "go.schedule.duration missing")
 }
 
-func swapRuntimeReadFloorOption(t *testing.T, build func(time.Duration) runtime.Option) {
+func swapRuntimeReadFloorOption(t *testing.T, build func(time.Duration) runtime.ProducerOption) {
 	t.Helper()
 	prev := newRuntimeReadFloorOption
 	newRuntimeReadFloorOption = build
@@ -1182,9 +1174,12 @@ func countDataPoints(rm *metricdata.ResourceMetrics) int {
 
 // recordSeriesAndFlush builds a stdout provider whose metric exporter is replaced
 // by exporter, records one counter across `series` attribute sets and force-flushes
-// once. The wrapper and provider are restored and shut down at test cleanup.
-func recordSeriesAndFlush(t *testing.T, exporter sdkmetric.Exporter, metrics *MetricsConfig, name string, series int) {
+// once. envBatchSize pins OTEL_METRIC_EXPORT_MAX_BATCH_SIZE ("" blanks it) so the
+// developer's shell cannot split the flush. The wrapper and provider are restored
+// and shut down at test cleanup.
+func recordSeriesAndFlush(t *testing.T, exporter sdkmetric.Exporter, metrics *MetricsConfig, envBatchSize, name string, series int) {
 	t.Helper()
+	t.Setenv(envMetricExportMaxBatchSize, envBatchSize)
 	metrics.Enabled = BoolPtr(true)
 	metrics.Endpoint = EndpointStdout
 	metrics.Interval = time.Hour
@@ -1221,16 +1216,17 @@ func recordSeriesAndFlush(t *testing.T, exporter sdkmetric.Exporter, metrics *Me
 }
 
 // flushExportSizes records five counter series with metrics.max.batch.size = size
-// and returns each Export call's point count.
-func flushExportSizes(t *testing.T, size int) []int {
+// and OTEL_METRIC_EXPORT_MAX_BATCH_SIZE = envBatchSize, and returns each Export
+// call's point count.
+func flushExportSizes(t *testing.T, size int, envBatchSize string) []int {
 	t.Helper()
 	exporter := &countingMetricExporter{}
-	recordSeriesAndFlush(t, exporter, &MetricsConfig{Max: MetricsMaxConfig{Batch: MaxBatchConfig{Size: size}}}, "test.batch.counter", 5)
+	recordSeriesAndFlush(t, exporter, &MetricsConfig{Max: MetricsMaxConfig{Batch: MaxBatchConfig{Size: size}}}, envBatchSize, "test.batch.counter", 5)
 	return exporter.exportSizes()
 }
 
 func TestMetricsMaxBatchSizeCapsEachExport(t *testing.T) {
-	sizes := flushExportSizes(t, 2)
+	sizes := flushExportSizes(t, 2, "")
 
 	require.GreaterOrEqual(t, len(sizes), 2, "a capped flush must split into several Export calls")
 	for i, n := range sizes {
@@ -1239,10 +1235,31 @@ func TestMetricsMaxBatchSizeCapsEachExport(t *testing.T) {
 }
 
 func TestMetricsMaxBatchSizeZeroExportsOneBatch(t *testing.T) {
-	sizes := flushExportSizes(t, 0)
+	sizes := flushExportSizes(t, 0, "")
 
 	require.Len(t, sizes, 1, "an uncapped flush is a single Export call")
 	assert.GreaterOrEqual(t, sizes[0], 5)
+}
+
+const envMetricExportMaxBatchSize = "OTEL_METRIC_EXPORT_MAX_BATCH_SIZE"
+
+func TestMetricsMaxBatchSizeZeroLetsTheEnvironmentCap(t *testing.T) {
+	sizes := flushExportSizes(t, 0, "2")
+
+	require.GreaterOrEqual(t, len(sizes), 2, "the variable must split an uncapped flush")
+	for i, n := range sizes {
+		assert.LessOrEqual(t, n, 2, "Export call %d carried %d points", i, n)
+	}
+}
+
+func TestMetricsMaxBatchSizePositiveWinsOverTheEnvironment(t *testing.T) {
+	sizes := flushExportSizes(t, 3, "1")
+
+	require.GreaterOrEqual(t, len(sizes), 2, "a capped flush must split into several Export calls")
+	assert.Contains(t, sizes, 3, "the key's cap, not the variable's, sizes the batches")
+	for i, n := range sizes {
+		assert.LessOrEqual(t, n, 3, "Export call %d carried %d points", i, n)
+	}
 }
 
 // flushCounterPoints records one counter across `series` attribute sets with the
@@ -1250,7 +1267,7 @@ func TestMetricsMaxBatchSizeZeroExportsOneBatch(t *testing.T) {
 func flushCounterPoints(t *testing.T, limit *int, series int) []metricdata.DataPoint[int64] {
 	t.Helper()
 	exporter := &inMemoryMetricExporter{}
-	recordSeriesAndFlush(t, exporter, &MetricsConfig{CardinalityLimit: limit}, testCardinalityCounter, series)
+	recordSeriesAndFlush(t, exporter, &MetricsConfig{CardinalityLimit: limit}, "", testCardinalityCounter, series)
 
 	for _, rm := range exporter.GetMetrics() {
 		for _, sm := range rm.ScopeMetrics {
@@ -1282,22 +1299,15 @@ func TestMetricsCardinalityLimitKeepsLimitMinusOneSetsPlusOverflow(t *testing.T)
 	assert.Equal(t, 1, overflowPoints(points))
 }
 
-func TestMetricsCardinalityLimitNilHonorsEnv(t *testing.T) {
+// TestMetricsCardinalityLimitUnsetUsesTheSDKDefault pins the unset key to the SDK's 2000 limit and
+// sets the env var the SDK ignores, so an SDK that reads it fails here.
+func TestMetricsCardinalityLimitUnsetUsesTheSDKDefault(t *testing.T) {
 	t.Setenv("OTEL_GO_X_CARDINALITY_LIMIT", "3")
 
-	points := flushCounterPoints(t, nil, 5)
+	points := flushCounterPoints(t, nil, 2005)
 
-	assert.Len(t, points, 3)
+	assert.Len(t, points, 2000)
 	assert.Equal(t, 1, overflowPoints(points))
-}
-
-func TestMetricsCardinalityLimitKeyBeatsEnv(t *testing.T) {
-	t.Setenv("OTEL_GO_X_CARDINALITY_LIMIT", "3")
-
-	points := flushCounterPoints(t, new(10), 5)
-
-	assert.Len(t, points, 5)
-	assert.Zero(t, overflowPoints(points))
 }
 
 func TestCreateOTLPHTTPMetricExporterURLPath(t *testing.T) {
@@ -1318,8 +1328,8 @@ func TestCreateOTLPHTTPMetricExporterURLPath(t *testing.T) {
 	})
 }
 
-func newMetricHTTPExport(t *testing.T, endpoint string, insecure bool) (func(context.Context) error, error) {
-	p := &provider{config: Config{Metrics: MetricsConfig{Endpoint: endpoint, Compression: CompressionNone}}}
+func newMetricHTTPExport(t *testing.T, endpoint string, insecure bool, attempt time.Duration) (func(context.Context) error, error) {
+	p := &provider{config: Config{Metrics: MetricsConfig{Endpoint: endpoint, Compression: CompressionNone, Export: MetricsExportConfig{Attempt: AttemptConfig{Timeout: attempt}}}}}
 	exporter, err := p.createOTLPHTTPMetricExporter(context.Background(), insecure, nil)
 	if err != nil {
 		return nil, err
@@ -1328,7 +1338,7 @@ func newMetricHTTPExport(t *testing.T, endpoint string, insecure bool) (func(con
 	return func(ctx context.Context) error { return exporter.Export(ctx, probeResourceMetrics()) }, nil
 }
 
-func newMetricGRPCExport(t *testing.T, endpoint string, insecure bool) (func(context.Context) error, error) {
+func newMetricGRPCExport(t *testing.T, endpoint string, insecure bool, _ time.Duration) (func(context.Context) error, error) {
 	p := &provider{config: Config{Metrics: MetricsConfig{Endpoint: endpoint, Compression: CompressionNone}}}
 	exporter, err := p.createOTLPGRPCMetricExporter(context.Background(), insecure, nil)
 	if err != nil {

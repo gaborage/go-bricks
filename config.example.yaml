@@ -443,12 +443,18 @@ observability:
     batch:
       timeout: 5s
 
-    # export.timeout specifies the maximum time to wait for span export.
-    # Prevents slow backends from blocking the application.
+    # export.timeout bounds the batch processor's export of one span batch
+    # (semantics: wiki/observability.md#export-timeouts).
     # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_TIMEOUT
-    # Default: 30s
+    # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
+      # attempt.timeout bounds each OTLP/HTTP attempt; on HTTP it replaces OTEL_EXPORTER_OTLP_*TIMEOUT,
+      # which the gRPC exporter still reads (it ignores this key). Negative values fail validation.
+      # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_ATTEMPT_TIMEOUT
+      # Default: 10s
+      attempt:
+        timeout: 10s
 
     # max.queue.size limits the number of spans buffered for export.
     # Prevents memory exhaustion under high load.
@@ -501,18 +507,26 @@ observability:
     # Default: 10s
     interval: 10s
 
-    # export.timeout specifies the maximum time to wait for metric export.
+    # export.timeout bounds one metric export by the periodic reader
+    # (semantics: wiki/observability.md#export-timeouts).
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_TIMEOUT
-    # Default: 30s
+    # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
+      # attempt.timeout bounds each OTLP/HTTP attempt; on HTTP it replaces OTEL_EXPORTER_OTLP_*TIMEOUT,
+      # which the gRPC exporter still reads (it ignores this key). Negative values fail validation.
+      # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_ATTEMPT_TIMEOUT
+      # Default: 10s
+      attempt:
+        timeout: 10s
 
     max:
       batch:
-        # max.batch.size caps the metric data points sent in one Export call.
-        # With a positive size a collection cycle splits into ceil(points/size)
-        # calls, and export.timeout applies to each call. Unlike the trace and logs
-        # max.batch.size, 0 means no cap. Negative values fail validation.
+        # max.batch.size caps the metric data points sent in one Export call
+        # (per-batch timeouts: wiki/observability.md#export-timeouts). Unlike the
+        # trace and logs max.batch.size, 0 passes no cap, so
+        # OTEL_METRIC_EXPORT_MAX_BATCH_SIZE applies when set. Negative values fail
+        # validation.
         # Can be overridden by environment variable: OBSERVABILITY_METRICS_MAX_BATCH_SIZE
         # Default: 0
         size: 0
@@ -523,8 +537,8 @@ observability:
     # cycle for counters and histograms under delta (UpDownCounters and gauges stay
     # cumulative). Tenant, server.address and routing-key dimensions can exceed
     # the SDK default of 2000.
-    # Leave it unset to keep OTEL_GO_X_CARDINALITY_LIMIT or that default; zero or
-    # negative fails validation.
+    # Leave it unset to keep that default (no environment variable changes it); zero
+    # or negative fails validation, so there is no unlimited mode.
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_CARDINALITYLIMIT
     # cardinalitylimit: 5000
 
