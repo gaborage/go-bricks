@@ -4,16 +4,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Delegation policy (read first)
 
-The session model is the orchestrator, not the worker. Its context is the scarcest resource in the session; spend it on decomposition, judgment calls, synthesis, and talking to the user. Delegate the rest to subagents via the Agent tool when the work is big enough to repay the handoff (a subagent starts with none of this context and returns only a summary), picking the cheapest model that can do the job well:
+The session's context is its scarcest resource; spend it on decomposition, judgment calls, synthesis, and talking to the user. Delegate work whose reading or output would crowd that context out, and do the rest yourself. A subagent starts with none of this context, re-reads what it needs, and returns only a summary you then read, so delegate only when the work is big enough to repay that handoff, picking the cheapest model that can do the job well:
 
 - `model: "opus"` — the default worker tier. Anything requiring real judgment: implementation, debugging, architecture-aware exploration, adversarial review.
 - `model: "sonnet"` — cheap tier for mechanical or low-stakes work: running tests and reporting output, simple greps/lookups with a known target, rote refactors from an exact spec, formatting, screenshot capture, admin chores. If getting it slightly wrong is cheap to catch, use sonnet.
 
-- **Exploration/research**: when an answer means reading across many files, spawn `Explore` agents (model: opus) with tightly scoped questions and consume their synthesized reports, because raw file dumps crowd out the orchestrator's context. Read directly when the target is already known. Trivial "find the file that defines X" lookups can go to sonnet.
-- **Implementation**: for any multi-file change, spawn `general-purpose` agents (model: opus) with exact file paths, the relevant doctrine from this file, and a definition of done (tests to run). Independent changes get parallel agents in one message.
-- **Verification/review**: adversarial review and blast-radius checks go to opus agents. Plain test runs and lint passes go to sonnet agents.
-- The orchestrator itself only edits directly when the change is small (one or two files, already-known locations).
-- **Tripwire:** before the first Edit/Write, count the files the change will touch. Three or more, or any screenshot/browser-proof chore: spawn agents instead. Inline orchestrator work is sequential diagnosis (each command depends on the previous answer) and 1-2 file edits.
+- **Exploration/research**: when an answer means reading across many files, spawn `Explore` agents (model: opus) with tightly scoped questions and consume their synthesized reports, because raw file dumps crowd out the session's context. Read directly when the target is already known. Trivial "find the file that defines X" lookups can go to sonnet.
+- **Implementation**: for sizeable, independent tracks with clean boundaries (separate packages or stack links), spawn `general-purpose` agents (model: opus) with exact file paths, the relevant doctrine from this file, and a definition of done (tests to run). Independent tracks get parallel agents in one message.
+- **Verification/review**: check your own work in the main loop; the review stages are the pre-push gates in Workflow Rules and the `project-conventions-reviewer` agent before a push. Plain test runs and lint passes go to sonnet agents.
+- Work directly on sequential diagnosis (each command depends on the previous answer) and on edits you can finish in a handful of tool calls at known locations. Screenshot and browser-proof chores go to sonnet agents.
 
 Token rules:
 
