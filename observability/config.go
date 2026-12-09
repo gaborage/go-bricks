@@ -430,10 +430,8 @@ type BatchConfig struct {
 
 // ExportConfig defines export timeout configuration.
 type ExportConfig struct {
-	// Timeout bounds the batch processor's export call for one batch of spans or log records,
-	// so on OTLP/HTTP it bounds every attempt and retry of that export, which the exporter's
-	// one-minute retry budget can end sooner. The gRPC exporters
-	// end an export at their own deadline (10s, or OTEL_EXPORTER_OTLP_*TIMEOUT).
+	// Timeout bounds the batch processor's export call for one batch of spans or log records.
+	// Default 10s (development or stdout) or 60s; see wiki/observability.md#export-timeouts.
 	Timeout time.Duration `mapstructure:"timeout"`
 
 	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.
@@ -442,14 +440,9 @@ type ExportConfig struct {
 
 // AttemptConfig defines the per-attempt timeout of an OTLP/HTTP export.
 type AttemptConfig struct {
-	// Timeout is each OTLP/HTTP request's client timeout; a request whose round trip times out
-	// is retried until the export's deadline (ExportConfig.Timeout; ADR-180 covers flush and
-	// shutdown), so only when that Timeout exceeds this one (the equal 10s development defaults
-	// leave no room). A timeout while the response body is read is not retried, and the
-	// exporter's one-minute retry budget only abandons a retry whose backoff would cross it.
-	// Default 10s. OTEL_EXPORTER_OTLP_TIMEOUT and the
-	// per-signal variants do not reach the HTTP exporters. The gRPC exporters ignore it.
-	// Negative values are rejected.
+	// Timeout bounds each OTLP/HTTP attempt, replacing OTEL_EXPORTER_OTLP_TIMEOUT and the
+	// per-signal variants; the gRPC exporters ignore it. Default 10s; negative values are
+	// rejected. See wiki/observability.md#export-timeouts.
 	Timeout time.Duration `mapstructure:"timeout"`
 }
 
@@ -535,11 +528,10 @@ type MetricsConfig struct {
 	Export MetricsExportConfig `mapstructure:"export"`
 
 	// Max contains export batching limits.
-	// Max.Batch.Size caps the metric data points per Export call; the export timeout
-	// applies per batch during periodic export and ForceFlush (Export.Timeout has the
-	// Shutdown case). 0 (the default) passes no cap, unlike the trace and logs keys,
-	// where 0 becomes 512, so OTEL_METRIC_EXPORT_MAX_BATCH_SIZE applies if set and exports
-	// are uncapped otherwise. Negative values are rejected.
+	// Max.Batch.Size caps the metric data points per Export call (per-batch timeouts:
+	// wiki/observability.md#export-timeouts). 0 (the default) passes no cap, unlike the trace
+	// and logs keys, where 0 becomes 512, so OTEL_METRIC_EXPORT_MAX_BATCH_SIZE applies if set
+	// and exports are uncapped otherwise. Negative values are rejected.
 	Max MetricsMaxConfig `mapstructure:"max"`
 
 	// CardinalityLimit caps the attribute sets each instrument keeps per reader: a limit
@@ -555,11 +547,8 @@ type MetricsConfig struct {
 // MetricsExportConfig defines export timeout configuration for metrics.
 type MetricsExportConfig struct {
 	// Timeout bounds one collect-and-export cycle of the periodic reader, or each batch when
-	// exports are capped (a positive Max.Batch.Size, or OTEL_METRIC_EXPORT_MAX_BATCH_SIZE when
-	// it is 0), during periodic export and ForceFlush, so on OTLP/HTTP it bounds every attempt
-	// and retry of that export, which the exporter's one-minute retry budget can end sooner. A
-	// Shutdown whose context has a deadline is bounded by that deadline instead. The gRPC
-	// exporter ends an export at its own deadline (10s, or OTEL_EXPORTER_OTLP_*TIMEOUT).
+	// exports are capped. Default 10s (development or stdout) or 60s; see
+	// wiki/observability.md#export-timeouts.
 	Timeout time.Duration `mapstructure:"timeout"`
 
 	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.

@@ -3119,16 +3119,15 @@ serves, and a late registration fails loudly at its call site.
 OpenTelemetry Go v1.48.0 made the OTLP/HTTP exporters' one timeout bound the whole export as well
 as each attempt (#9080), which would have silently capped the framework's 60s key at 10s and lost
 the retry after a stalled attempt. The three HTTP exporters now run on a framework-built client
-whose timeout is the per-attempt key, so an attempt whose request round trip times out is retried inside `export.timeout` (a timeout while the response body is read is returned without retry, and the exporters' one-minute retry budget only abandons a retry whose backoff would cross it)
-as on v0.74.0 (only when `export.timeout` exceeds the attempt key, which the equal 10s development
-defaults do not); the framework applies the env TLS channels to that client itself, mirroring the exporters. The gRPC
-exporters are unchanged. `metrics.cardinalitylimit` stays the only cardinality seam and still
-rejects zero; the runtime read floor moves to `WithMinimumRefreshInterval`;
-`metrics.max.batch.size: 0` lets `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` apply, each batch then with
-its own export timeout during periodic export and `ForceFlush` (during a `Shutdown` whose context has a deadline the reader applies none, and that deadline bounds the final collection and each batch). Upstream, the OTLP/HTTP trace exporter now retries a refused or reset
-connection inside `trace.export.timeout`, where v0.74.0 failed it at once; metrics and logs still
-fail it at once (#9300). `WithHeaders` drops a header whose name is invalid, where every export
-failed. Amends ADR-137. See [migrations.md](migrations.md) `[C75.2]`–`[C75.8]`.
+whose timeout is the per-attempt key, while `export.timeout` bounds the whole export
+([observability.md](observability.md#export-timeouts)); the framework applies the env TLS channels
+to that client itself, mirroring the exporters. The gRPC exporters are unchanged.
+`metrics.cardinalitylimit` stays the only cardinality seam and still rejects zero; the runtime read
+floor moves to `WithMinimumRefreshInterval`; `metrics.max.batch.size: 0` lets
+`OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` apply. Upstream, the OTLP/HTTP trace exporter now retries a
+refused or reset connection, where v0.74.0 failed it at once; metrics and logs still fail it at
+once (#9300). `WithHeaders` drops a header whose name is invalid, where every export failed. Amends
+ADR-137. See [migrations.md](migrations.md) `[C75.2]`–`[C75.8]`.
 
 **Key Benefits:** an OTLP/HTTP attempt stays short while its retries use the rest of the export
 budget, and the attempt bound is an explicit key instead of an environment variable.

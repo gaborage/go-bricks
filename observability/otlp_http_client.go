@@ -40,9 +40,9 @@ func newOTLPHTTPTransport() *http.Transport {
 
 // newOTLPHTTPClient is supplied to the OTLP/HTTP exporters because their own WithTimeout bounds
 // each attempt and the whole export with one value; here attempt bounds a request and the SDK
-// processor's export.timeout bounds the export with its retries; the exporter's one-minute
-// retry budget only stops a retry whose backoff would cross it. The client uses the signal's
-// transport, or a clone of it carrying tlsCfg when the environment supplies one, as upstream does.
+// processor's export.timeout bounds the export with its retries
+// (wiki/observability.md#export-timeouts). The client uses the signal's transport, or a clone
+// of it carrying tlsCfg when the environment supplies one, as upstream does.
 func newOTLPHTTPClient(transport *http.Transport, tlsCfg *tls.Config, attempt time.Duration) *http.Client {
 	client := &http.Client{Transport: transport, Timeout: attempt}
 	if tlsCfg != nil {
