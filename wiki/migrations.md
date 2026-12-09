@@ -17840,8 +17840,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `OBSERVABILITY_<SIGNAL>_EXPORT_TIMEOUT`) in any configuration source, or a negative
   `Trace.Export.Timeout`, `Metrics.Export.Timeout` or `Logs.Export.Timeout` in a hand-built
   `observability.Config`.
-- gate: match = such a value on an enabled signal (tracing counts as enabled unless
-  `trace.enabled` is explicitly false; metrics and logs only when `enabled: true`). no-match =
+- gate: match = such a value on a signal that is judged: any signal whose `enabled` is not
+  explicitly false while `observability.enabled` is true (an unset `enabled` is defaulted on
+  before validation; on a hand-built `Config` validated without `ApplyDefaults`, metrics and
+  logs are judged only when `Enabled` is set true). no-match =
   every value is zero (the default) or positive, or sits on a disabled signal.
 - scope: `observability.Config.Validate` and the new sentinel `observability.ErrInvalidExportTimeout`.
 - before: on v0.74.0 a negative value was accepted: the batch span processor set no export

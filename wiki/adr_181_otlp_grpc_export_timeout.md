@@ -37,7 +37,8 @@ would also remove the exporter's deadline.
 2. **A negative `export.timeout` fails `Validate`** with the new
    `observability.ErrInvalidExportTimeout`, prefixed `trace:`, `metrics:` or `logs:`, under the
    same gating as the attempt key: tracing is judged unless `trace.enabled` is explicitly false,
-   metrics and logs only when enabled. One helper, `validateExportTimeouts`, judges both keys of
+   metrics and logs when enabled, which inside an App includes an unset `enabled`, because
+   `ApplyDefaults` turns every unset signal on before `Validate` runs. One helper, `validateExportTimeouts`, judges both keys of
    a signal. Inside an App `Validate` runs during provider construction, so the rejection is a
    WARN and a no-op provider for every signal, not a failed start.
 3. The OTLP/HTTP exporters are unchanged: they keep the framework-built client and its
