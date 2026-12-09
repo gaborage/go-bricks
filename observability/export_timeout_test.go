@@ -151,6 +151,7 @@ func TestExportTimeoutBoundsTheWholeHTTPExport(t *testing.T) {
 			for _, signal := range otlpSignals {
 				clearOTLPEnv(t, signal)
 			}
+			t.Setenv(envMetricExportMaxBatchSize, "")
 			endpoint, _ := newStallingHTTPCollector(t)
 			cfg := tc.config(endpoint, ExportConfig{Timeout: exportTimeout, Attempt: AttemptConfig{Timeout: 200 * time.Millisecond}})
 			cfg.Enabled = true
