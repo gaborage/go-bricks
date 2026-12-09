@@ -17850,8 +17850,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   deadline (a zero key becomes the environment default). Never carry a negative variable into the
   key: a negative `export.timeout` fails `Validate` (C75.10), and inside an App every signal falls
   back to the no-op provider. For metrics, keeping the key keeps the periodic and `ForceFlush`
-  bound, not necessarily the `Shutdown` one: with no exporter deadline, the final export at
-  `Shutdown` ran until the shutdown context ended, and the key now bounds it (a 60s key with 120s
+  bound, not necessarily the `Shutdown` one: with no exporter deadline and a `Shutdown` context
+  that has a deadline, as the App's does, the final export at `Shutdown` ran until that context
+  ended, and the key now bounds it (a 60s key with 120s
   left on the shutdown context: up to 120s before, 60s now). With a positive variable, on a metrics signal one key cannot keep both the
   periodic and `ForceFlush` bound (the smaller) and the `Shutdown` bound (the variable): the
   smaller keeps the first and shortens the second, the variable keeps the second and lengthens
