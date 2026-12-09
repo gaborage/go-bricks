@@ -3,6 +3,23 @@
 **Status:** Accepted
 **Date:** 2026-06-10
 
+> **Amended (2026-12-08, the signals flush concurrently):** inside phase 4, `Provider.ForceFlush`
+> and `Provider.Shutdown` run the trace, meter and logger providers concurrently, each with the
+> caller's whole context, and join their errors in that fixed order, so a signal whose collector
+> is down no longer costs the others their flush; before, they ran one after another, and the
+> signals after a blocked one got an expired context. The App still calls `ForceFlush` and then
+> `Shutdown` on one shutdown context, so after a signal has held the flush to the deadline,
+> `Shutdown` runs on an expired context and telemetry emitted after the flush is not guaranteed
+> to be exported: the trace and logger providers return before shutting down their batch
+> processors, and the periodic reader's final collection and export run on the expired context.
+> The signals also no longer flush in trace, meter, logger order, so metrics that another
+> signal's final export records (the SDK's experimental self-observability instruments under
+> `OTEL_GO_X_OBSERVABILITY`) may miss the meter's final collection, and the logger no longer
+> shuts down last, so a record logged from another signal's final export or collect (a consumer's
+> observable callback logging through the framework logger, say) may arrive after it has stopped.
+> A signal's panic has its stack written to stderr at once and is re-raised on the caller only once
+> every signal has returned; the other signals' errors are then dropped. The phase order is unchanged.
+>
 > **Amended (2026-09-30, the consumer stop joins its handlers — breaking):** phase 2 no longer
 > only cancels. `Manager.StopConsumers(ctx)` — and `Registry.StopConsumers(ctx)` and
 > `RegistryInterface`, which gain the same `context.Context` parameter — cancels every consumer,

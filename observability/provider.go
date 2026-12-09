@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	rtdebug "runtime/debug"
 	"sync"
 	"time"
 
@@ -545,72 +546,107 @@ func (p *provider) ShouldDisableStdout() bool {
 	return p.config.Logs.DisableStdout
 }
 
-// Shutdown gracefully shuts down the provider.
-//
-//nolint:dupl // Shutdown and ForceFlush have similar structure but different semantics
+// Shutdown flushes and shuts down the trace, meter and logger providers
+// concurrently, each with ctx, so a signal whose exporter holds ctx until it
+// ends cannot cost the others their final export.
 func (p *provider) Shutdown(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	var errs []error
-
-	if p.tracerProvider != nil {
-		if err := p.tracerProvider.Shutdown(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("failed to shutdown trace provider: %w", err))
-		}
-	}
-
-	if p.meterProvider != nil {
-		if err := p.meterProvider.Shutdown(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("failed to shutdown meter provider: %w", err))
-		}
-	}
-
-	if p.loggerProvider != nil {
-		if err := p.loggerProvider.Shutdown(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("failed to shutdown logger provider: %w", err))
-		}
-	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("shutdown errors: %w", errors.Join(errs...))
-	}
-
-	return nil
+	return runConcurrently(ctx, "shutdown", p.signals(), signalProvider.Shutdown)
 }
 
-// ForceFlush immediately flushes any pending telemetry data.
-//
-//nolint:dupl // Shutdown and ForceFlush have similar structure but different semantics
+// ForceFlush exports pending telemetry from the trace, meter and logger
+// providers concurrently, each with ctx.
 func (p *provider) ForceFlush(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	var errs []error
+	return runConcurrently(ctx, "flush", p.signals(), signalProvider.ForceFlush)
+}
 
+// signalProvider is the lifecycle surface the three SDK providers share.
+type signalProvider interface {
+	ForceFlush(ctx context.Context) error
+	Shutdown(ctx context.Context) error
+}
+
+type namedSignal struct {
+	name     string
+	provider signalProvider
+}
+
+// signals lists the configured providers in the order their errors are reported.
+func (p *provider) signals() []namedSignal {
+	signals := make([]namedSignal, 0, 3)
 	if p.tracerProvider != nil {
-		if err := p.tracerProvider.ForceFlush(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("failed to flush trace provider: %w", err))
-		}
+		signals = append(signals, namedSignal{name: "trace", provider: p.tracerProvider})
 	}
-
 	if p.meterProvider != nil {
-		if err := p.meterProvider.ForceFlush(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("failed to flush meter provider: %w", err))
-		}
+		signals = append(signals, namedSignal{name: "meter", provider: p.meterProvider})
 	}
-
 	if p.loggerProvider != nil {
-		if err := p.loggerProvider.ForceFlush(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("failed to flush logger provider: %w", err))
+		signals = append(signals, namedSignal{name: "logger", provider: p.loggerProvider})
+	}
+	return signals
+}
+
+// signalResult is one signal's outcome in runConcurrently.
+type signalResult struct {
+	err      error
+	panicked bool
+	value    any
+}
+
+// runConcurrently calls call on every signal in its own goroutine, all with ctx,
+// and returns once every call has. Errors are joined in signal order, whatever
+// order the calls finish in. A call that exits without returning is reported as
+// an error. A call's panic is re-raised on the caller once every call has
+// returned; errors from the other signals are then dropped.
+func runConcurrently(ctx context.Context, verb string, signals []namedSignal, call func(signalProvider, context.Context) error) error {
+	results := make([]signalResult, len(signals))
+	var wg sync.WaitGroup
+	for i, s := range signals {
+		wg.Go(func() { callSignal(ctx, verb, s, call, &results[i]) })
+	}
+	wg.Wait()
+
+	errs := make([]error, len(results))
+	for i, r := range results {
+		if r.panicked {
+			panic(r.value)
 		}
+		errs[i] = r.err
 	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("flush errors: %w", errors.Join(errs...))
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%s errors: %w", verb, err)
 	}
-
 	return nil
+}
+
+// callSignal records call's outcome in res. A panic is recovered and its stack
+// written to stderr at once, under a header naming the panic's type, so it is
+// on record even when another signal never returns; a runtime.Goexit becomes an
+// error.
+func callSignal(ctx context.Context, verb string, s namedSignal, call func(signalProvider, context.Context) error, res *signalResult) {
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		if r := recover(); r != nil {
+			res.panicked, res.value = true, r
+			header := fmt.Sprintf("observability: %s %s provider panicked (type: %T); stack of the panicking goroutine:\n",
+				verb, s.name, r)
+			_, _ = os.Stderr.Write(append([]byte(header), rtdebug.Stack()...))
+			return
+		}
+		res.err = fmt.Errorf("failed to %s %s provider: call exited without returning", verb, s.name)
+	}()
+	if err := call(s.provider, ctx); err != nil {
+		res.err = fmt.Errorf("failed to %s %s provider: %w", verb, s.name, err)
+	}
+	completed = true
 }
 
 // cleanupPartialInit safely shuts down any partially initialized providers.
