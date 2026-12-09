@@ -49,13 +49,8 @@ GoBricks deployment can observe:
    `OBSERVABILITY_<SIGNAL>_EXPORT_ATTEMPT_TIMEOUT`, default 10s in every environment). With a
    supplied client the exporter sets no deadline of its own, so each attempt is bounded by the
    attempt key and the whole export, retries included, by the SDK processor's or reader's
-   `export.timeout`, as on v0.74.0. The exporters' one-minute retry budget never cancels a
-   request in flight: it only stops a retry whose backoff would cross it, so with
-   `export.attempt.timeout: 90s` and `export.timeout: 120s` a stalled first request runs 90s.
-   Retry depends on where the attempt times out: a timeout returned by the request round trip
-   is retried, one that fires while the response body is read is returned without retry. That
-   retry has room only when `export.timeout` exceeds the
-   attempt key, which the equal 10s defaults of `observability.environment: development` do not.
+   `export.timeout`, as on v0.74.0. When a timed-out attempt is retried, and what the exporters'
+   retry limit does, is stated once in [observability.md](observability.md#export-timeouts).
    As each upstream exporter package does, the framework keeps one package-level transport per
    signal, built from the exporters' own settings (proxy from the environment, the same dialer,
    idle and handshake limits), not `http.DefaultTransport`, which another package may replace:
@@ -86,9 +81,9 @@ GoBricks deployment can observe:
 3. **The runtime read floor uses `WithMinimumRefreshInterval`.** The type assertion that guarded
    the old option, and its startup error, are removed.
 4. **`metrics.max.batch.size: 0` is documented as an environment passthrough:** it passes no cap,
-   so `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` applies when set, and then each batch gets its own
-   `metrics.export.timeout` during periodic export and `ForceFlush` (during a `Shutdown` whose context has a deadline the reader applies none, and that deadline bounds the final collection and each batch), as with a positive key. A positive key wins. No code changes; a test
-   pins both halves.
+   so `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` applies when set, and then the export timeout applies
+   per batch as with a positive key ([observability.md](observability.md#export-timeouts)). A
+   positive key wins. No code changes; a test pins both halves.
 
 ## Alternatives considered
 
@@ -111,18 +106,12 @@ GoBricks deployment can observe:
 ## Consequences
 
 - **Behavior kept:** on all three OTLP/HTTP signals each attempt times out at 10s by default and
-  an attempt whose request round trip times out is retried until the signal's `export.timeout`
-  ends the export, as on v0.74.0; a timeout while the response body is read is returned without
-  retry (`otlptracehttp`/`otlpmetrichttp` v1.48.0 and `otlploghttp` v0.24.0 `client.go`). The
-  exporters' one-minute retry budget is checked only after an attempt returns: a retry whose
-  backoff would cross it is abandoned before waiting, with `max retry time would elapse`
-  (#9632), and a request in flight is never cut by it. The
-  retry has room only when `export.timeout` exceeds `export.attempt.timeout`; with the equal 10s
-  defaults of `observability.environment: development` the first attempt uses the whole budget.
+  the whole export at the signal's `export.timeout`, as on v0.74.0 (`otlptracehttp`/`otlpmetrichttp`
+  v1.48.0 and `otlploghttp` v0.24.0 `client.go`); [observability.md](observability.md#export-timeouts)
+  states when a timed-out attempt is retried and what the retry limit (#9632) does.
 - **Upstream, passed through:** an OTLP/HTTP trace export retries a refused or reset connection
-  (backoff starting near 5s, randomized) until the export's deadline, or until the exporter's
-  one-minute retry budget abandons a backoff that would cross it, where v0.74.0 failed it at
-  once. The deadline depends on what started the export. A timer- or size-triggered export and
+  until the export ends ([observability.md](observability.md#export-timeouts)), where v0.74.0
+  failed it at once. The deadline depends on what started the export. A timer- or size-triggered export and
   the final drain on `Shutdown` run on the batch span processor's own context, derived from
   `context.Background()`, bounded by `trace.export.timeout`: `Shutdown` returns `ctx.Err()`
   when its context ends while the drain keeps exporting, and its context reaches only the
@@ -156,8 +145,7 @@ GoBricks deployment can observe:
 - **Breaking:** a negative `export.attempt.timeout` on an enabled signal fails `Validate`, which
   inside an App is a WARN and a no-op provider for every signal.
 - **Upstream, passed through:** with `metrics.max.batch.size` at 0, a set
-  `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` now caps and splits every metric export, each batch with its
-  own export timeout during periodic export and `ForceFlush` (during a `Shutdown` whose context has a deadline the reader applies none, and that deadline bounds the final collection and each batch).
+  `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` now caps and splits every metric export ([C75.5](migrations.md)).
 - **Upstream, passed through:** a configured header name the exporter's protocol refuses (an
   `observability.<signal>.headers` name, or an `OTEL_EXPORTER_OTLP_*HEADERS` one on gRPC) is
   dropped, reported as `invalid header key` on stderr, and exports run

@@ -443,17 +443,15 @@ observability:
     batch:
       timeout: 5s
 
-    # export.timeout bounds the batch processor's export of one span batch, so every
-    # attempt and retry of it; the gRPC exporter also takes it as its own export
-    # deadline, over OTEL_EXPORTER_OTLP_*TIMEOUT. Negative values fail validation.
+    # export.timeout bounds the batch processor's export of one span batch, and is the
+    # gRPC exporter's export deadline (semantics: wiki/observability.md#export-timeouts).
+    # Negative values fail validation.
     # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
-      # attempt.timeout bounds each OTLP/HTTP request; one whose round trip times out is
-      # retried until export.timeout ends the export (a body-read timeout is not retried).
-      # OTEL_EXPORTER_OTLP_*TIMEOUT does not reach the HTTP exporter; the gRPC exporter
-      # ignores this key. Negative values fail validation.
+      # attempt.timeout bounds each OTLP/HTTP attempt and replaces OTEL_EXPORTER_OTLP_*TIMEOUT;
+      # the gRPC exporter ignores it. Negative values fail validation.
       # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_ATTEMPT_TIMEOUT
       # Default: 10s
       attempt:
@@ -510,19 +508,15 @@ observability:
     # Default: 10s
     interval: 10s
 
-    # export.timeout bounds one collect-and-export (each batch when exports are
-    # capped) during periodic export and ForceFlush, so every attempt and retry of it;
-    # a Shutdown with a deadline is bounded by that deadline instead. The gRPC exporter
-    # also takes it as its own export deadline, over OTEL_EXPORTER_OTLP_*TIMEOUT.
-    # Negative values fail validation.
+    # export.timeout bounds one collect-and-export of the periodic reader, or each batch
+    # when exports are capped, and is the gRPC exporter's export deadline
+    # (semantics: wiki/observability.md#export-timeouts). Negative values fail validation.
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
-      # attempt.timeout bounds each OTLP/HTTP request; one whose round trip times out is
-      # retried until export.timeout ends the export (a body-read timeout is not retried).
-      # OTEL_EXPORTER_OTLP_*TIMEOUT does not reach the HTTP exporter; the gRPC exporter
-      # ignores this key. Negative values fail validation.
+      # attempt.timeout bounds each OTLP/HTTP attempt and replaces OTEL_EXPORTER_OTLP_*TIMEOUT;
+      # the gRPC exporter ignores it. Negative values fail validation.
       # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_ATTEMPT_TIMEOUT
       # Default: 10s
       attempt:
@@ -530,14 +524,11 @@ observability:
 
     max:
       batch:
-        # max.batch.size caps the metric data points sent in one Export call.
-        # With a positive size a collection cycle splits into ceil(points/size)
-        # calls, and export.timeout applies to each call during periodic export
-        # and ForceFlush (during a Shutdown whose context has a deadline the reader
-        # applies none, and that deadline bounds the final collection and each
-        # batch). Unlike the trace and logs max.batch.size, 0 passes no cap, so
-        # OTEL_METRIC_EXPORT_MAX_BATCH_SIZE
-        # applies when set. Negative values fail validation.
+        # max.batch.size caps the metric data points sent in one Export call
+        # (per-batch timeouts: wiki/observability.md#export-timeouts). Unlike the
+        # trace and logs max.batch.size, 0 passes no cap, so
+        # OTEL_METRIC_EXPORT_MAX_BATCH_SIZE applies when set. Negative values fail
+        # validation.
         # Can be overridden by environment variable: OBSERVABILITY_METRICS_MAX_BATCH_SIZE
         # Default: 0
         size: 0
