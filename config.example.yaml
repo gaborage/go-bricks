@@ -443,9 +443,9 @@ observability:
     batch:
       timeout: 5s
 
-    # export.timeout bounds the batch processor's export of one span batch, so on
-    # OTLP/HTTP every attempt and retry of it. The gRPC exporter still ends an export
-    # at its own 10s (or OTEL_EXPORTER_OTLP_*TIMEOUT).
+    # export.timeout bounds the batch processor's export of one span batch, so every
+    # attempt and retry of it; the gRPC exporter also takes it as its own export
+    # deadline, over OTEL_EXPORTER_OTLP_*TIMEOUT. Negative values fail validation.
     # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:
@@ -511,8 +511,9 @@ observability:
     interval: 10s
 
     # export.timeout bounds one collect-and-export (each batch when exports are
-    # capped), so on OTLP/HTTP every attempt and retry of it. The gRPC exporter still
-    # ends an export at its own 10s (or OTEL_EXPORTER_OTLP_*TIMEOUT).
+    # capped), so every attempt and retry of it; the gRPC exporter also takes it as its
+    # own export deadline, over OTEL_EXPORTER_OTLP_*TIMEOUT. Negative values fail
+    # validation.
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:

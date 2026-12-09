@@ -143,17 +143,35 @@ func TestNewProviderWithContextNilConfigReturnsError(t *testing.T) {
 }
 
 func TestNewProviderInvalidConfig(t *testing.T) {
-	cfg := &Config{
-		Enabled: true,
-		Service: ServiceConfig{
-			Name: "", // Missing required field
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr error
+	}{
+		{
+			name:    "missing_service_name",
+			cfg:     Config{Enabled: true},
+			wantErr: ErrMissingServiceName,
+		},
+		{
+			name: "negative_export_timeout",
+			cfg: Config{
+				Enabled: true,
+				Service: ServiceConfig{Name: testServiceName},
+				Trace:   TraceConfig{Endpoint: EndpointStdout, Export: ExportConfig{Timeout: -time.Second}},
+			},
+			wantErr: ErrInvalidExportTimeout,
 		},
 	}
 
-	provider, err := NewProvider(cfg)
-	require.Error(t, err)
-	assert.Nil(t, provider)
-	assert.ErrorIs(t, err, ErrMissingServiceName)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider, err := NewProvider(&tt.cfg)
+			require.Error(t, err)
+			assert.Nil(t, provider)
+			assert.ErrorIs(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestNewProviderTracingEnabled(t *testing.T) {
@@ -1474,8 +1492,9 @@ func TestCreateOTLPHTTPExporterURLPath(t *testing.T) {
 }
 
 // otlpExportFactory builds one OTLP exporter for endpoint and returns a call that
-// pushes one item through it; the exporter is shut down when the test ends.
-type otlpExportFactory func(t *testing.T, endpoint string, insecure bool, attempt time.Duration) (func(context.Context) error, error)
+// pushes one item through it; the exporter is shut down when the test ends. timeout
+// is export.attempt.timeout on HTTP and export.timeout on gRPC.
+type otlpExportFactory func(t *testing.T, endpoint string, insecure bool, timeout time.Duration) (func(context.Context) error, error)
 
 // otlpExporterCase is one of the six OTLP exporter constructors.
 type otlpExporterCase struct {
@@ -1779,8 +1798,8 @@ func newTraceHTTPExport(t *testing.T, endpoint string, insecure bool, attempt ti
 	}, nil
 }
 
-func newTraceGRPCExport(t *testing.T, endpoint string, insecure bool, _ time.Duration) (func(context.Context) error, error) {
-	p := &provider{config: Config{Trace: TraceConfig{Endpoint: endpoint, Insecure: insecure, Compression: CompressionNone}}}
+func newTraceGRPCExport(t *testing.T, endpoint string, insecure bool, timeout time.Duration) (func(context.Context) error, error) {
+	p := &provider{config: Config{Trace: TraceConfig{Endpoint: endpoint, Insecure: insecure, Compression: CompressionNone, Export: ExportConfig{Timeout: timeout}}}}
 	exporter, err := p.createOTLPGRPCExporter(context.Background())
 	if err != nil {
 		return nil, err

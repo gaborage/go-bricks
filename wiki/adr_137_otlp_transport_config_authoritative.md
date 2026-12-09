@@ -78,7 +78,7 @@ Environment channels after this change:
 | Cut | `*_PROTOCOL` | trace HTTP exporter; the `protocol` key picks HTTP or gRPC |
 | Kept | `*_HEADERS` | only when the config sets no headers for that signal |
 | Kept | `*_CERTIFICATE`, `*_CLIENT_CERTIFICATE`, `*_CLIENT_KEY` | TLS path only; they can never turn TLS on. With `insecure: true`, an env CA still makes HTTP exporter construction fail (upstream, unchanged) |
-| Kept | `*_TIMEOUT` | gRPC only since ADR-180 (see the amendment below) |
+| Kept | `*_TIMEOUT` | cut on HTTP by ADR-180 and on gRPC by ADR-181 (see the amendments below) |
 | Kept | gRPC `*_COMPRESSION` | only when the config compression is not gzip |
 
 ## Alternatives considered
@@ -117,6 +117,10 @@ milliseconds); they still reach the gRPC exporters. Because
 that client bypasses the exporters' own TLS construction, the framework applies the kept
 `*_CERTIFICATE`, `*_CLIENT_CERTIFICATE` and `*_CLIENT_KEY` channels to it itself, mirroring each
 exporter.
+
+**Amendment (2026-12-08, [ADR-181](adr_181_otlp_grpc_export_timeout.md)).** The gRPC exporters
+now take `observability.<signal>.export.timeout` through `WithTimeout`, which wins over
+`OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants, so `*_TIMEOUT` reaches no OTLP exporter.
 
 ## References
 

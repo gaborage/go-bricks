@@ -778,8 +778,8 @@ func newLogHTTPExport(t *testing.T, endpoint string, insecure bool, attempt time
 	return func(ctx context.Context) error { return exporter.Export(ctx, probeLogRecords()) }, nil
 }
 
-func newLogGRPCExport(t *testing.T, endpoint string, insecure bool, _ time.Duration) (func(context.Context) error, error) {
-	p := &provider{config: Config{Logs: LogsConfig{Endpoint: endpoint, Compression: CompressionNone, Insecure: BoolPtr(insecure)}}}
+func newLogGRPCExport(t *testing.T, endpoint string, insecure bool, timeout time.Duration) (func(context.Context) error, error) {
+	p := &provider{config: Config{Logs: LogsConfig{Endpoint: endpoint, Compression: CompressionNone, Insecure: BoolPtr(insecure), Export: ExportConfig{Timeout: timeout}}}}
 	exporter, err := p.createOTLPGRPCLogExporter(context.Background())
 	if err != nil {
 		return nil, err

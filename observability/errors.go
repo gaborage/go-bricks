@@ -49,6 +49,9 @@ var ErrInvalidMetricsCardinalityLimit = errors.New("observability: metrics cardi
 // ErrInvalidExportAttemptTimeout is returned when an enabled signal's export.attempt.timeout is negative.
 var ErrInvalidExportAttemptTimeout = errors.New("observability: export attempt timeout must not be negative")
 
+// ErrInvalidExportTimeout is returned when an enabled signal's export.timeout is negative.
+var ErrInvalidExportTimeout = errors.New("observability: export timeout must not be negative")
+
 // errCreateResourceFmt is the format string for resource creation errors.
 // Used across provider.go, metrics.go, and logs.go for consistent error messages.
 const errCreateResourceFmt = "failed to create resource: %w"

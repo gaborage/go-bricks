@@ -484,7 +484,7 @@ func (p *provider) createOTLPGRPCExporter(ctx context.Context) (sdktrace.SpanExp
 	debugLogger.Printf("Creating OTLP gRPC trace exporter: endpoint=%s, insecure=%v, compression=%s, headers_count=%d",
 		p.config.Trace.Endpoint, p.config.Trace.Insecure, p.config.Trace.Compression, len(p.config.Trace.Headers))
 
-	var opts []otlptracegrpc.Option
+	opts := []otlptracegrpc.Option{otlptracegrpc.WithTimeout(p.config.Trace.Export.Timeout)}
 
 	// Configure compression
 	if p.config.Trace.Compression == CompressionGzip {

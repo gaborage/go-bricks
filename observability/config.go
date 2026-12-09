@@ -431,9 +431,10 @@ type BatchConfig struct {
 // ExportConfig defines export timeout configuration.
 type ExportConfig struct {
 	// Timeout bounds the batch processor's export call for one batch of spans or log records,
-	// so on OTLP/HTTP it bounds every attempt and retry of that export, which the exporter's
-	// one-minute retry budget can end sooner. The gRPC exporters
-	// end an export at their own deadline (10s, or OTEL_EXPORTER_OTLP_*TIMEOUT).
+	// so it bounds every attempt and retry of that export, which the exporter's one-minute
+	// retry budget can end sooner. The gRPC exporters also take it as their own export
+	// deadline, over OTEL_EXPORTER_OTLP_TIMEOUT and the per-signal variants.
+	// Negative values are rejected.
 	Timeout time.Duration `mapstructure:"timeout"`
 
 	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.
@@ -555,9 +556,10 @@ type MetricsConfig struct {
 type MetricsExportConfig struct {
 	// Timeout bounds one collect-and-export cycle of the periodic reader, or each batch when
 	// exports are capped (a positive Max.Batch.Size, or OTEL_METRIC_EXPORT_MAX_BATCH_SIZE when
-	// it is 0), so on OTLP/HTTP it bounds every attempt and retry of that export, which the
-	// exporter's one-minute retry budget can end sooner. The gRPC
-	// exporter ends an export at its own deadline (10s, or OTEL_EXPORTER_OTLP_*TIMEOUT).
+	// it is 0), so it bounds every attempt and retry of that export, which the exporter's
+	// one-minute retry budget can end sooner. The gRPC exporter also takes it as its own
+	// export deadline, over OTEL_EXPORTER_OTLP_TIMEOUT and OTEL_EXPORTER_OTLP_METRICS_TIMEOUT.
+	// Negative values are rejected.
 	Timeout time.Duration `mapstructure:"timeout"`
 
 	// Attempt contains the per-attempt bound of the OTLP/HTTP exporter.
@@ -739,7 +741,7 @@ func (c *Config) validateTraceConfig() error {
 	}
 
 	if c.Trace.Enabled == nil || *c.Trace.Enabled {
-		if err := validateAttemptTimeout("trace", c.Trace.Export.Attempt.Timeout); err != nil {
+		if err := validateExportTimeouts("trace", c.Trace.Export); err != nil {
 			return err
 		}
 	}
@@ -817,7 +819,7 @@ func (c *Config) validateMetricsBounds() error {
 		return ErrInvalidMetricsMaxBatchSize
 	}
 
-	if err := validateAttemptTimeout("metrics", c.Metrics.Export.Attempt.Timeout); err != nil {
+	if err := validateExportTimeouts("metrics", ExportConfig(c.Metrics.Export)); err != nil {
 		return err
 	}
 
@@ -828,8 +830,11 @@ func (c *Config) validateMetricsBounds() error {
 	return nil
 }
 
-func validateAttemptTimeout(signal string, d time.Duration) error {
-	if d < 0 {
+func validateExportTimeouts(signal string, e ExportConfig) error {
+	if e.Timeout < 0 {
+		return fmt.Errorf("%s: %w", signal, ErrInvalidExportTimeout)
+	}
+	if e.Attempt.Timeout < 0 {
 		return fmt.Errorf("%s: %w", signal, ErrInvalidExportAttemptTimeout)
 	}
 	return nil
@@ -849,7 +854,7 @@ func (c *Config) validateLogsConfig() error {
 		}
 	}
 
-	if err := validateAttemptTimeout("logs", c.Logs.Export.Attempt.Timeout); err != nil {
+	if err := validateExportTimeouts("logs", c.Logs.Export); err != nil {
 		return err
 	}
 
