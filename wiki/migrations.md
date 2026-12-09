@@ -17654,16 +17654,18 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   signal's own `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` wins over the generic
   `OTEL_EXPORTER_OTLP_TIMEOUT`, which goes to each HTTP signal without one. Only a positive value
   carries over: a zero or negative variable meant no attempt timeout, which the key cannot
-  express (unset or zero gives 10s), and a negative key fails `Validate` (`-1` becomes `-1ms`), so
-  inside an App every signal falls back to the no-op provider. Convert as you move: the variable
+  express (unset or zero gives 10s), so set a positive value where 10s is too short, one at or
+  above `export.timeout` keeping the old single attempt that the export's deadline ends; a
+  negative key fails `Validate` (`-1` becomes `-1ms`), so inside an App every signal falls back to
+  the no-op provider. Convert as you move: the variable
   is an integer count of milliseconds, the key a Go duration string, so
   `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT=5000` becomes `OBSERVABILITY_TRACE_EXPORT_ATTEMPT_TIMEOUT=5s`
   (or `5000ms`). A bare `5000` is not read as milliseconds: the `observability` section fails to
   decode (`time: missing unit in duration` from an env var or a quoted YAML value, `unit-less
   numeric duration 5000` from a YAML integer) and the App fails to start with `observability
   configuration is present but invalid`, before the WARN and no-op fallback. The value is a
-  choice: keeping the old one reproduces v0.74.0, even at or above `export.timeout`, where the
-  export's deadline ends the single attempt as before; a lower value that leaves the export room
+  choice: keeping the old one keeps v0.74.0's attempt bound, even at or above `export.timeout`,
+  where the export's deadline ends the single attempt as before; a lower value that leaves the export room
   for a backoff after a timed-out attempt gains a retry, but can time out a request that used to
   complete ([observability.md](observability.md#export-timeouts)). (b) set zero (the default) or a
   positive duration. (c) key the literal.
