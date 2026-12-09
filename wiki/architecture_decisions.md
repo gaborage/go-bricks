@@ -3119,7 +3119,7 @@ serves, and a late registration fails loudly at its call site.
 OpenTelemetry Go v1.48.0 made the OTLP/HTTP exporters' one timeout bound the whole export as well
 as each attempt (#9080), which would have silently capped the framework's 60s key at 10s and lost
 the retry after a stalled attempt. The three HTTP exporters now run on a framework-built client
-whose timeout is the per-attempt key, while `export.timeout` bounds the whole export
+whose timeout is the per-attempt key, while `export.timeout` stays the SDK's deadline for one export
 ([observability.md](observability.md#export-timeouts)); the framework applies the env TLS channels
 to that client itself, mirroring the exporters. The gRPC exporters are unchanged (ADR-181 later
 bounds them by `export.timeout`).

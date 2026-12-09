@@ -441,9 +441,9 @@ type ExportConfig struct {
 
 // AttemptConfig defines the per-attempt timeout of an OTLP/HTTP export.
 type AttemptConfig struct {
-	// Timeout bounds each OTLP/HTTP attempt, replacing OTEL_EXPORTER_OTLP_TIMEOUT and the
-	// per-signal variants; the gRPC exporters ignore it. Default 10s; negative values are
-	// rejected. See wiki/observability.md#export-timeouts.
+	// Timeout bounds each OTLP/HTTP attempt (the gRPC exporters ignore it);
+	// OTEL_EXPORTER_OTLP_TIMEOUT and the per-signal variants reach no exporter. Default 10s;
+	// negative values are rejected. See wiki/observability.md#export-timeouts.
 	Timeout time.Duration `mapstructure:"timeout"`
 }
 
