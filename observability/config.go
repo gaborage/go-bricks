@@ -536,7 +536,8 @@ type MetricsConfig struct {
 
 	// Max contains export batching limits.
 	// Max.Batch.Size caps the metric data points per Export call; the export timeout
-	// applies per batch. 0 (the default) passes no cap, unlike the trace and logs keys,
+	// applies per batch during periodic export and ForceFlush (Export.Timeout has the
+	// Shutdown case). 0 (the default) passes no cap, unlike the trace and logs keys,
 	// where 0 becomes 512, so OTEL_METRIC_EXPORT_MAX_BATCH_SIZE applies if set and exports
 	// are uncapped otherwise. Negative values are rejected.
 	Max MetricsMaxConfig `mapstructure:"max"`
