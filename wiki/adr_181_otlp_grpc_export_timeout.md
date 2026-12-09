@@ -70,9 +70,14 @@ would also remove the exporter's deadline.
   export during `Shutdown` too, where the periodic reader applies no export timeout of its own
   when the context has a deadline. To fail faster, lower the key.
 - **Breaking (silent):** `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_TIMEOUT`
-  no longer reach the gRPC exporters; set `observability.<signal>.export.timeout` to the smaller of
-  the variable and the key's current value, which was the old bound (the processor's deadline and
-  the exporter's applied together, so whichever ended first won), converting the
+  no longer reach the gRPC exporters. The old per-export bound was whichever ended first of the
+  exporter's timeout (the variable; 10s when unset; none when zero) and the caller's deadline
+  (`export.timeout`; for the periodic reader's `Shutdown` export, the shutdown context alone). To
+  keep it, set `observability.<signal>.export.timeout` to the smaller of a positive variable and
+  the key's current value, and keep the key when the variable is zero (a zero key becomes the
+  environment default). On a metrics signal one key cannot keep both the periodic and `ForceFlush`
+  bound (the smaller) and the `Shutdown` bound (the variable): the smaller keeps the first and
+  shortens the second, the variable keeps the second and lengthens the first. Convert the
   variable's integer milliseconds to a duration (`5000` is `5s`; a bare `5000` fails to decode
   and the App fails to start), and move a value an OTLP/HTTP signal also read to its attempt key
   (ADR-180) before deleting the variable.
