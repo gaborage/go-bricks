@@ -511,8 +511,9 @@ observability:
     interval: 10s
 
     # export.timeout bounds one collect-and-export (each batch when exports are
-    # capped), so on OTLP/HTTP every attempt and retry of it. The gRPC exporter still
-    # ends an export at its own 10s (or OTEL_EXPORTER_OTLP_*TIMEOUT).
+    # capped) during periodic export and ForceFlush, so on OTLP/HTTP every attempt
+    # and retry of it; a Shutdown with a deadline is bounded by that deadline
+    # instead. The gRPC exporter still ends an export at its own 10s (or OTEL_EXPORTER_OTLP_*TIMEOUT).
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:
