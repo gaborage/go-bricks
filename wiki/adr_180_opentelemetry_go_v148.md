@@ -149,7 +149,9 @@ GoBricks deployment can observe:
   context holds `Shutdown` past the deadline (`pipeline.go` `produce`).
 - **Breaking:** on OTLP/HTTP, `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants have no
   effect; set `observability.<signal>.export.attempt.timeout`, converting the variable's integer
-  milliseconds to a duration (`5000` is `5s`). They still reach the gRPC
+  milliseconds to a duration (`5000` is `5s`). Only a positive value carries over: a zero or
+  negative variable meant no attempt timeout, which the key cannot express, and a negative key
+  fails `Validate` ([C75.4](migrations.md)). They still reach the gRPC
   exporters.
 - **Breaking:** a negative `export.attempt.timeout` on an enabled signal fails `Validate`, which
   inside an App is a WARN and a no-op provider for every signal.
