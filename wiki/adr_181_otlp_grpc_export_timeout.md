@@ -62,13 +62,18 @@ would also remove the exporter's deadline.
   signal's `export.timeout` ends it, or until the one-minute retry budget abandons a backoff that
   would cross it, so for up to 60s outside `development` where it ended at 10s. While it retries the batch span and log processors export nothing else and the
   periodic metric reader starts no new collection, so each failed export holds its signal for up
-  to the whole key, and a flush or shutdown against a dead collector can use the caller's whole
-  context (the three signals flush and shut down concurrently, so one signal's hold does not cost
-  the others). To fail faster, lower the key.
+  to the whole key (a capped metric flush takes one key for the collection and one per batch),
+  and a flush against a dead collector can use the caller's whole context. The three signals
+  flush concurrently, so one signal's hold does not cost the others their flush, but the App
+  then calls `Shutdown` with the same context, which starts expired, so its final metric
+  collection and late log exports may not be exported. The exporter applies the key to each
+  export during `Shutdown` too, where the periodic reader applies no export timeout of its own
+  when the context has a deadline. To fail faster, lower the key.
 - **Breaking (silent):** `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_TIMEOUT`
   no longer reach the gRPC exporters; set `observability.<signal>.export.timeout`, converting the
   variable's integer milliseconds to a duration (`5000` is `5s`; a bare `5000` fails to decode
-  and the App fails to start).
+  and the App fails to start), and move a value an OTLP/HTTP signal also read to its attempt key
+  (ADR-180) before deleting the variable.
 - **Breaking:** a negative `export.timeout` on an enabled signal fails `Validate`, which inside an
   App is a WARN and a no-op provider for every signal.
 - With the `development` default (10s) the gRPC hold is unchanged unless a `*_TIMEOUT` variable
