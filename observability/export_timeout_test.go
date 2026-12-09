@@ -3,6 +3,7 @@ package observability
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -26,10 +27,10 @@ const (
 	retryWindow = 500 * time.Millisecond
 )
 
-// TestOTLPHTTPExportersBoundEachAttemptByTheAttemptKey holds the first request: it must be
-// abandoned near export.attempt.timeout, with OTEL_EXPORTER_OTLP_*TIMEOUT set far above it, while
-// the export keeps waiting to retry instead of ending with the attempt.
-func TestOTLPHTTPExportersBoundEachAttemptByTheAttemptKey(t *testing.T) {
+// setOTLPTimeoutEnvFarAbove clears the OTLP env of every signal and sets the generic and
+// per-signal OTEL_EXPORTER_OTLP_*TIMEOUT to 60s.
+func setOTLPTimeoutEnvFarAbove(t *testing.T) {
+	t.Helper()
 	for _, signal := range otlpSignals {
 		clearOTLPEnv(t, signal)
 	}
@@ -37,6 +38,13 @@ func TestOTLPHTTPExportersBoundEachAttemptByTheAttemptKey(t *testing.T) {
 	for _, signal := range otlpSignals {
 		t.Setenv(otlpSignalEnv(signal, "TIMEOUT"), "60000")
 	}
+}
+
+// TestOTLPHTTPExportersBoundEachAttemptByTheAttemptKey holds the first request: it must be
+// abandoned near export.attempt.timeout, with OTEL_EXPORTER_OTLP_*TIMEOUT set far above it, while
+// the export keeps waiting to retry instead of ending with the attempt.
+func TestOTLPHTTPExportersBoundEachAttemptByTheAttemptKey(t *testing.T) {
+	setOTLPTimeoutEnvFarAbove(t)
 	for _, exp := range otlpExporterCases() {
 		if !exp.http {
 			continue
@@ -191,4 +199,64 @@ func newStallingHTTPCollector(t *testing.T) (url string, abandoned <-chan struct
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 	return srv.URL, gaveUp
+}
+
+// TestOTLPGRPCExportersAreBoundedByTheExportTimeoutKey exports to a collector that never answers,
+// with OTEL_EXPORTER_OTLP_*TIMEOUT set far above the key: the export must end near
+// export.timeout, not at the env value or the exporter's 10s default.
+func TestOTLPGRPCExportersAreBoundedByTheExportTimeoutKey(t *testing.T) {
+	const (
+		exportTimeout = 300 * time.Millisecond
+		upperBound    = 3 * time.Second
+		guard         = 2 * upperBound
+	)
+	setOTLPTimeoutEnvFarAbove(t)
+	for _, exp := range otlpExporterCases() {
+		if exp.http {
+			continue
+		}
+		t.Run(exp.name, func(t *testing.T) {
+			t.Parallel()
+			export, err := exp.newExport(t, newHangingGRPCCollector(t), true, exportTimeout)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(context.Background(), guard)
+			defer cancel()
+			start := time.Now()
+			err = export(ctx)
+			elapsed := time.Since(start)
+
+			require.Error(t, err)
+			assert.GreaterOrEqual(t, elapsed, exportTimeout, "the export ended before export.timeout")
+			assert.Less(t, elapsed, upperBound, "export.timeout did not bound the export")
+		})
+	}
+}
+
+// newHangingGRPCCollector returns the address of a listener that accepts connections and never
+// sends the HTTP/2 preface, so every RPC waits until its deadline.
+func newHangingGRPCCollector(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	var conns []net.Conn
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns = append(conns, conn)
+		}
+	})
+	t.Cleanup(func() {
+		_ = ln.Close()
+		wg.Wait()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	return ln.Addr().String()
 }

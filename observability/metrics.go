@@ -191,7 +191,7 @@ func (p *provider) createOTLPGRPCMetricExporter(ctx context.Context, useInsecure
 	debugLogger.Printf("Creating OTLP gRPC metric exporter: endpoint=%s, insecure=%v, compression=%s, temporality=%s, headers_count=%d",
 		p.config.Metrics.Endpoint, useInsecure, p.config.Metrics.Compression, p.config.Metrics.Temporality, len(headers))
 
-	var opts []otlpmetricgrpc.Option
+	opts := []otlpmetricgrpc.Option{otlpmetricgrpc.WithTimeout(p.config.Metrics.Export.Timeout)}
 
 	// Configure compression
 	if p.config.Metrics.Compression == CompressionGzip {

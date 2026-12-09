@@ -164,8 +164,15 @@ GoBricks deployment can observe:
 - Test exporters that retain a `*metricdata.ResourceMetrics` past `Export` copy its scope and
   metric slices, as the `Exporter` contract requires.
 
+**Amendment (2026-12-08, [ADR-181](adr_181_otlp_grpc_export_timeout.md)).** The gRPC exporters
+are no longer unchanged: they take the signal's `export.timeout` through `WithTimeout`, so a gRPC
+export is bounded by the key instead of the exporter's 10s default, and the `*_TIMEOUT` variables
+reach no OTLP exporter. A negative `export.timeout` on an enabled signal also fails `Validate`;
+`validateAttemptTimeout` became `validateExportTimeouts`, which judges both keys. See
+[migrations.md](migrations.md) `[C75.9]`, `[C75.10]`.
+
 ## References
 
-- `observability/otlp_http_client.go` (`newOTLPHTTPTransport`, `newOTLPHTTPClient`, `otlpEnvTLSConfig`, `otlpLogsEnvTLSConfig`), `observability/provider.go` (`createOTLPHTTPExporter`), `observability/metrics.go` (`createOTLPHTTPMetricExporter`, `newRuntimeReadFloorOption`), `observability/logs.go` (`createOTLPHTTPLogExporter`), `observability/config.go` (`AttemptConfig`, `validateAttemptTimeout`), `observability/errors.go` (`ErrInvalidExportAttemptTimeout`)
+- `observability/otlp_http_client.go` (`newOTLPHTTPTransport`, `newOTLPHTTPClient`, `otlpEnvTLSConfig`, `otlpLogsEnvTLSConfig`), `observability/provider.go` (`createOTLPHTTPExporter`), `observability/metrics.go` (`createOTLPHTTPMetricExporter`, `newRuntimeReadFloorOption`), `observability/logs.go` (`createOTLPHTTPLogExporter`), `observability/config.go` (`AttemptConfig`, `validateExportTimeouts`), `observability/errors.go` (`ErrInvalidExportAttemptTimeout`)
 - `observability/export_timeout_test.go` (`TestOTLPHTTPExportersBoundEachAttemptByTheAttemptKey`, `TestExportTimeoutBoundsTheWholeHTTPExport`), `observability/otlp_http_client_test.go`, `observability/metrics_test.go` (`TestMetricsMaxBatchSizeZeroLetsTheEnvironmentCap`, `TestMetricsMaxBatchSizePositiveWinsOverTheEnvironment`)
 - See [migrations.md](migrations.md) `[C75.2]`, `[C75.3]`, `[C75.4]`, `[C75.5]`, `[C75.6]`, `[C75.7]`, `[C75.8]`.

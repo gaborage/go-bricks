@@ -1635,15 +1635,36 @@ func TestConfigApplyDefaultsExportAttemptTimeout(t *testing.T) {
 	assert.Equal(t, time.Second, cfg.Trace.Export.Attempt.Timeout, "an explicit value is kept")
 }
 
+// timeoutKey sets one signal's timeout key to a duration.
+type timeoutKey struct {
+	signal string
+	set    func(*Config, time.Duration)
+}
+
+func TestConfigValidateExportTimeout(t *testing.T) {
+	assertTimeoutKeyValidation(t, ErrInvalidExportTimeout, []timeoutKey{
+		{signal: "trace", set: func(c *Config, d time.Duration) { c.Trace.Export.Timeout = d }},
+		{signal: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Export.Timeout = d }},
+		{signal: "logs", set: func(c *Config, d time.Duration) { c.Logs.Export.Timeout = d }},
+	})
+}
+
 func TestConfigValidateExportAttemptTimeout(t *testing.T) {
-	signals := []struct {
-		name string
-		set  func(*Config, time.Duration)
-		off  func(*Config)
-	}{
-		{name: "trace", set: func(c *Config, d time.Duration) { c.Trace.Export.Attempt.Timeout = d }, off: func(c *Config) { c.Trace.Enabled = BoolPtr(false) }},
-		{name: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Export.Attempt.Timeout = d }, off: func(c *Config) { c.Metrics.Enabled = BoolPtr(false) }},
-		{name: "logs", set: func(c *Config, d time.Duration) { c.Logs.Export.Attempt.Timeout = d }, off: func(c *Config) { c.Logs.Enabled = BoolPtr(false) }},
+	assertTimeoutKeyValidation(t, ErrInvalidExportAttemptTimeout, []timeoutKey{
+		{signal: "trace", set: func(c *Config, d time.Duration) { c.Trace.Export.Attempt.Timeout = d }},
+		{signal: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Export.Attempt.Timeout = d }},
+		{signal: "logs", set: func(c *Config, d time.Duration) { c.Logs.Export.Attempt.Timeout = d }},
+	})
+}
+
+// assertTimeoutKeyValidation pins that Validate rejects a negative value of each key with wantErr
+// and accepts zero, a positive value, and a negative value on a disabled signal.
+func assertTimeoutKeyValidation(t *testing.T, wantErr error, keys []timeoutKey) {
+	t.Helper()
+	disableSignal := map[string]func(*Config){
+		"trace":   func(c *Config) { c.Trace.Enabled = BoolPtr(false) },
+		"metrics": func(c *Config) { c.Metrics.Enabled = BoolPtr(false) },
+		"logs":    func(c *Config) { c.Logs.Enabled = BoolPtr(false) },
 	}
 	tests := []struct {
 		name     string
@@ -1657,23 +1678,23 @@ func TestConfigValidateExportAttemptTimeout(t *testing.T) {
 		{name: "positive_accepted", timeout: time.Second},
 	}
 
-	for _, sig := range signals {
+	for _, key := range keys {
 		for _, tt := range tests {
-			t.Run(sig.name+"_"+tt.name, func(t *testing.T) {
+			t.Run(key.signal+"_"+tt.name, func(t *testing.T) {
 				cfg := Config{
 					Enabled: true,
 					Service: ServiceConfig{Name: testServiceName},
 					Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
 					Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
 				}
-				sig.set(&cfg, tt.timeout)
+				key.set(&cfg, tt.timeout)
 				if tt.disabled {
-					sig.off(&cfg)
+					disableSignal[key.signal](&cfg)
 				}
 				err := cfg.Validate()
 				if tt.wantErr {
-					require.ErrorIs(t, err, ErrInvalidExportAttemptTimeout)
-					assert.ErrorContains(t, err, sig.name+":")
+					require.ErrorIs(t, err, wantErr)
+					assert.ErrorContains(t, err, key.signal+":")
 					return
 				}
 				assert.NoError(t, err)

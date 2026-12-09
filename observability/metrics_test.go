@@ -1338,8 +1338,8 @@ func newMetricHTTPExport(t *testing.T, endpoint string, insecure bool, attempt t
 	return func(ctx context.Context) error { return exporter.Export(ctx, probeResourceMetrics()) }, nil
 }
 
-func newMetricGRPCExport(t *testing.T, endpoint string, insecure bool, _ time.Duration) (func(context.Context) error, error) {
-	p := &provider{config: Config{Metrics: MetricsConfig{Endpoint: endpoint, Compression: CompressionNone}}}
+func newMetricGRPCExport(t *testing.T, endpoint string, insecure bool, timeout time.Duration) (func(context.Context) error, error) {
+	p := &provider{config: Config{Metrics: MetricsConfig{Endpoint: endpoint, Compression: CompressionNone, Export: MetricsExportConfig{Timeout: timeout}}}}
 	exporter, err := p.createOTLPGRPCMetricExporter(context.Background(), insecure, nil)
 	if err != nil {
 		return nil, err

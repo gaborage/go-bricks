@@ -2296,7 +2296,7 @@ the framework never offers.
 
 ### [ADR-137: OTLP Endpoint and TLS Config Are Authoritative Over `OTEL_*` Env](adr_137_otlp_transport_config_authoritative.md)
 
-**Date:** 2026-10-02 (amended 2026-12-08, ADR-180) | **Status:** Accepted | **Breaking:** `OTEL_EXPORTER_OTLP_*` endpoint, insecure and trace protocol variables no longer reach the OTLP exporters, and malformed OTLP endpoints fail `Validate`; per the amendment, `*_TIMEOUT` no longer reaches the OTLP/HTTP exporters (it still reaches gRPC)
+**Date:** 2026-10-02 (amended 2026-12-08, ADR-180, ADR-181) | **Status:** Accepted | **Breaking:** `OTEL_EXPORTER_OTLP_*` endpoint, insecure and trace protocol variables no longer reach the OTLP exporters, and malformed OTLP endpoints fail `Validate`; per the amendments, `*_TIMEOUT` reaches no OTLP exporter (HTTP since ADR-180, gRPC since ADR-181)
 
 The OTLP exporters read `OTEL_EXPORTER_OTLP_*` themselves, and GoBricks never marked a
 transport secure, so `*_INSECURE=true` or an `http://` env endpoint silently turned an
@@ -2306,7 +2306,7 @@ the trace HTTP exporter pins protobuf, and the gRPC exporters mark TLS explicitl
 constant placeholder URL before their real target. `Validate` rejects HTTP endpoints with
 userinfo, a query, a fragment, an encoded slash or no host, and gRPC `grpc://`. `*_HEADERS`,
 `*_CERTIFICATE` and gRPC compression (when the config compression is not gzip) stay; `*_TIMEOUT`
-stays on gRPC only, cut on HTTP by [ADR-180](adr_180_opentelemetry_go_v148.md). See [migrations.md](migrations.md)
+is cut on HTTP by [ADR-180](adr_180_opentelemetry_go_v148.md) and on gRPC by [ADR-181](adr_181_otlp_grpc_export_timeout.md). See [migrations.md](migrations.md)
 `[C72.3]` (endpoint rejections) and `[C72.4]` (environment channels).
 
 **Key Benefits:** TLS comes from the `insecure` key alone, as documented, whatever the
@@ -3114,14 +3114,15 @@ serves, and a late registration fails loudly at its call site.
 
 ### [ADR-180: OpenTelemetry Go v1.48.0 — a Framework-Built OTLP/HTTP Client Keeps Per-Attempt Timeouts](adr_180_opentelemetry_go_v148.md)
 
-**Date:** 2026-12-08 | **Status:** Accepted | **Breaking:** on OTLP/HTTP, `OTEL_EXPORTER_OTLP_*TIMEOUT` no longer reaches the exporters (new key `observability.<signal>.export.attempt.timeout`, default 10s), and a negative attempt key on an enabled signal fails `Validate`, which inside an App is a WARN and a no-op provider for every signal; upstream stopped reading `OTEL_GO_X_CARDINALITY_LIMIT` and removed the `runtime.go.*`/`runtime.uptime` metrics, and the OTLP/HTTP trace exporter retries a refused or reset connection inside `trace.export.timeout`
+**Date:** 2026-12-08 (amended 2026-12-08, ADR-181) | **Status:** Accepted | **Breaking:** on OTLP/HTTP, `OTEL_EXPORTER_OTLP_*TIMEOUT` no longer reaches the exporters (new key `observability.<signal>.export.attempt.timeout`, default 10s), and a negative attempt key on an enabled signal fails `Validate`, which inside an App is a WARN and a no-op provider for every signal; upstream stopped reading `OTEL_GO_X_CARDINALITY_LIMIT` and removed the `runtime.go.*`/`runtime.uptime` metrics, and the OTLP/HTTP trace exporter retries a refused or reset connection inside `trace.export.timeout`
 
 OpenTelemetry Go v1.48.0 made the OTLP/HTTP exporters' one timeout bound the whole export as well
 as each attempt (#9080), which would have silently capped the framework's 60s key at 10s and lost
 the retry after a stalled attempt. The three HTTP exporters now run on a framework-built client
 whose timeout is the per-attempt key, while `export.timeout` stays the SDK's deadline for one export
 ([observability.md](observability.md#export-timeouts)); the framework applies the env TLS channels
-to that client itself, mirroring the exporters. The gRPC exporters are unchanged.
+to that client itself, mirroring the exporters. The gRPC exporters are unchanged (ADR-181 later
+bounds them by `export.timeout`).
 `metrics.cardinalitylimit` stays the only cardinality seam and still rejects zero; the runtime read
 floor moves to `WithMinimumRefreshInterval`; `metrics.max.batch.size: 0` lets
 `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` apply. Upstream, the OTLP/HTTP trace exporter now retries a
@@ -3131,6 +3132,25 @@ ADR-137. See [migrations.md](migrations.md) `[C75.2]`–`[C75.8]`.
 
 **Key Benefits:** an OTLP/HTTP attempt stays short while its retries use the rest of the export
 budget, and the attempt bound is an explicit key instead of an environment variable.
+
+---
+
+### [ADR-181: OTLP/gRPC Exports Are Bounded by `export.timeout`](adr_181_otlp_grpc_export_timeout.md)
+
+**Date:** 2026-12-08 | **Status:** Accepted | **Breaking:** an OTLP/gRPC export is bounded by the signal's `export.timeout` instead of the exporter's 10s default, so against an unreachable collector it retries for up to 60s outside `development`; `OTEL_EXPORTER_OTLP_*TIMEOUT` no longer reaches the gRPC exporters; a negative `export.timeout` on an enabled signal fails `Validate`, which inside an App is a WARN and a no-op provider for every signal
+
+GoBricks passed the OTLP/gRPC exporters no timeout, so each ended an export at its own 10s default
+(or `OTEL_EXPORTER_OTLP_*TIMEOUT`) underneath the documented `export.timeout`, silently capping a
+production 60s key. The three gRPC exporters now take the signal's `export.timeout` through
+`WithTimeout`, which wins over the environment variables, so the key bounds a gRPC export,
+retries included ([observability.md](observability.md#export-timeouts)). A negative
+`export.timeout`, which
+the SDK read as no deadline or its 30s default, now fails `Validate` with
+`ErrInvalidExportTimeout` under the attempt key's gating. Amends ADR-180 and ADR-137. See
+[migrations.md](migrations.md) `[C75.9]`, `[C75.10]`.
+
+**Key Benefits:** one key bounds an export on every OTLP path, and no undocumented environment
+variable decides it.
 
 ---
 
@@ -3947,7 +3967,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-180) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-181) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

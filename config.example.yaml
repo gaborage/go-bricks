@@ -443,14 +443,15 @@ observability:
     batch:
       timeout: 5s
 
-    # export.timeout bounds the batch processor's export of one span batch
-    # (semantics: wiki/observability.md#export-timeouts).
+    # export.timeout bounds the batch processor's export of one span batch, and is the
+    # gRPC exporter's export deadline (semantics: wiki/observability.md#export-timeouts).
+    # Negative values fail validation.
     # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
-      # attempt.timeout bounds each OTLP/HTTP attempt; on HTTP it replaces OTEL_EXPORTER_OTLP_*TIMEOUT,
-      # which the gRPC exporter still reads (it ignores this key). Negative values fail validation.
+      # attempt.timeout bounds each OTLP/HTTP attempt (the gRPC exporter ignores it);
+      # OTEL_EXPORTER_OTLP_*TIMEOUT reaches no exporter. Negative values fail validation.
       # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_ATTEMPT_TIMEOUT
       # Default: 10s
       attempt:
@@ -507,14 +508,15 @@ observability:
     # Default: 10s
     interval: 10s
 
-    # export.timeout bounds one metric export by the periodic reader
-    # (semantics: wiki/observability.md#export-timeouts).
+    # export.timeout bounds one metric export by the periodic reader, and is the gRPC
+    # exporter's export deadline (semantics: wiki/observability.md#export-timeouts).
+    # Negative values fail validation.
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
-      # attempt.timeout bounds each OTLP/HTTP attempt; on HTTP it replaces OTEL_EXPORTER_OTLP_*TIMEOUT,
-      # which the gRPC exporter still reads (it ignores this key). Negative values fail validation.
+      # attempt.timeout bounds each OTLP/HTTP attempt (the gRPC exporter ignores it);
+      # OTEL_EXPORTER_OTLP_*TIMEOUT reaches no exporter. Negative values fail validation.
       # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_ATTEMPT_TIMEOUT
       # Default: 10s
       attempt:

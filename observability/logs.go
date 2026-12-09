@@ -145,7 +145,7 @@ func (p *provider) createOTLPGRPCLogExporter(ctx context.Context) (sdklog.Export
 	debugLogger.Printf("Creating OTLP gRPC log exporter: endpoint=%s, insecure=%v, compression=%s, headers_count=%d",
 		p.config.Logs.Endpoint, useInsecure, p.config.Logs.Compression, len(p.config.Logs.Headers))
 
-	var opts []otlploggrpc.Option
+	opts := []otlploggrpc.Option{otlploggrpc.WithTimeout(p.config.Logs.Export.Timeout)}
 
 	// Configure compression
 	if p.config.Logs.Compression == CompressionGzip {
