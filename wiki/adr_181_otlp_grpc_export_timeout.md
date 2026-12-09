@@ -79,7 +79,7 @@ would also remove the exporter's deadline.
 - **Breaking:** a negative `export.timeout` on an enabled signal fails `Validate`, which inside an
   App is a WARN and a no-op provider for every signal.
 - With the `development` default (10s) the gRPC hold is unchanged unless a `*_TIMEOUT` variable
-  below 10s was set.
+  was set.
 
 ## References
 

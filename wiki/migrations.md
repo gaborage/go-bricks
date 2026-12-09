@@ -17840,7 +17840,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   expired: its final metric collection and late log exports may not be exported. The exporter
   applies the key to each export during `Shutdown` too, where the periodic reader applies no
   `metrics.export.timeout` of its own. With the `development` default nothing changes unless a
-  `*_TIMEOUT` variable below 10s was set.
+  `*_TIMEOUT` variable was set.
 - apply: nothing is required. To fail faster against a dead collector, lower
   `observability.<signal>.export.timeout` (env `OBSERVABILITY_<SIGNAL>_EXPORT_TIMEOUT`), which
   also bounds the processor's export call; where a gRPC signal read a `*_TIMEOUT` variable (a
