@@ -450,8 +450,8 @@ observability:
     # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
-      # attempt.timeout bounds each OTLP/HTTP request; a timed-out attempt is retried
-      # until the earlier of export.timeout and the exporter's one-minute retry budget.
+      # attempt.timeout bounds each OTLP/HTTP request; one whose round trip times out is
+      # retried until export.timeout ends the export (a body-read timeout is not retried).
       # OTEL_EXPORTER_OTLP_*TIMEOUT does not reach the HTTP exporter; the gRPC exporter
       # ignores this key. Negative values fail validation.
       # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_ATTEMPT_TIMEOUT
@@ -517,8 +517,8 @@ observability:
     # Default: 10s (development or stdout) / 60s otherwise
     export:
       timeout: 30s
-      # attempt.timeout bounds each OTLP/HTTP request; a timed-out attempt is retried
-      # until the earlier of export.timeout and the exporter's one-minute retry budget.
+      # attempt.timeout bounds each OTLP/HTTP request; one whose round trip times out is
+      # retried until export.timeout ends the export (a body-read timeout is not retried).
       # OTEL_EXPORTER_OTLP_*TIMEOUT does not reach the HTTP exporter; the gRPC exporter
       # ignores this key. Negative values fail validation.
       # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_ATTEMPT_TIMEOUT

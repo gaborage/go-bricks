@@ -3,6 +3,10 @@
 **Status:** Accepted
 **Date:** 2026-10-13
 
+**Amendment (2026-12-08, [ADR-180](adr_180_opentelemetry_go_v148.md)).** Since OpenTelemetry Go
+v1.48.0 the SDK no longer reads `OTEL_GO_X_CARDINALITY_LIMIT`, so residual risk 5 applies through
+`observability.metrics.cardinalitylimit` alone: the key is the only seam.
+
 ## Context
 
 A `FixedRate` job writes one `log.type=action` line per run. Action lines export at every
@@ -113,10 +117,6 @@ naming `scheduler.summary.window`. `Init` gains no check.
 **Out of scope:** empty-window back-fill, histograms, the relay and drain adopters
 (#2099, #2100), the bridge-ordering fix (#2096), and trace
 selection (#2101).
-
-**Amendment (2026-12-08, [ADR-180](adr_180_opentelemetry_go_v148.md)).** Since OpenTelemetry Go
-v1.48.0 the SDK no longer reads `OTEL_GO_X_CARDINALITY_LIMIT`, so residual risk 5 applies through
-`observability.metrics.cardinalitylimit` alone: the key is the only seam.
 
 ## References
 

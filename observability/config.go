@@ -442,10 +442,12 @@ type ExportConfig struct {
 
 // AttemptConfig defines the per-attempt timeout of an OTLP/HTTP export.
 type AttemptConfig struct {
-	// Timeout is each OTLP/HTTP request's client timeout; a timed-out attempt is retried
-	// until the earlier of the export's deadline (its Timeout or the caller's context) and
-	// the exporter's one-minute retry budget, so only when that Timeout exceeds this one (the equal
-	// 10s development defaults leave no room). Default 10s. OTEL_EXPORTER_OTLP_TIMEOUT and the
+	// Timeout is each OTLP/HTTP request's client timeout; a request whose round trip times out
+	// is retried until the export's deadline (ExportConfig.Timeout; ADR-180 covers flush and
+	// shutdown), so only when that Timeout exceeds this one (the equal 10s development defaults
+	// leave no room). A timeout while the response body is read is not retried, and the
+	// exporter's one-minute retry budget only abandons a retry whose backoff would cross it.
+	// Default 10s. OTEL_EXPORTER_OTLP_TIMEOUT and the
 	// per-signal variants do not reach the HTTP exporters. The gRPC exporters ignore it.
 	// Negative values are rejected.
 	Timeout time.Duration `mapstructure:"timeout"`

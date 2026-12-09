@@ -29,7 +29,9 @@ GoBricks deployment can observe:
 5. **The OTLP/HTTP trace exporter retries a refused or reset connection** (#9300). Its
    `retryableNetworkError` classifies connection refused, connection reset and EOF as retryable,
    so a trace export against a collector that refuses connections retries until the export's
-   deadline or the exporters' one-minute retry budget, whichever ends first, where v1.47.0 failed it at once. The
+   deadline, where v1.47.0 failed it at once. The exporters' one-minute retry budget is not a
+   deadline: it is compared with the next backoff only after an attempt has returned, and ends
+   the retries with `max retry time would elapse` when that backoff would cross it. The
    metric and log HTTP exporters still fail it at once.
 6. **`WithHeaders` drops a header whose name is invalid** (GHSA-g3pw-h497-xqr9) on all six OTLP
    exporters and reports `invalid header key` without the name, where v1.47.0 sent it and every
@@ -46,8 +48,13 @@ GoBricks deployment can observe:
    `Timeout` is the new per-signal key `observability.<signal>.export.attempt.timeout` (env
    `OBSERVABILITY_<SIGNAL>_EXPORT_ATTEMPT_TIMEOUT`, default 10s in every environment). With a
    supplied client the exporter sets no deadline of its own, so each attempt is bounded by the
-   attempt key and the whole export, retries included, by the SDK processor's
-   `export.timeout` and the exporters' one-minute retry budget, as on v0.74.0; that retry has room only when `export.timeout` exceeds the
+   attempt key and the whole export, retries included, by the SDK processor's or reader's
+   `export.timeout`, as on v0.74.0. The exporters' one-minute retry budget never cancels a
+   request in flight: it only stops a retry whose backoff would cross it, so with
+   `export.attempt.timeout: 90s` and `export.timeout: 120s` a stalled first request runs 90s.
+   Retry depends on where the attempt times out: a timeout returned by the request round trip
+   is retried, one that fires while the response body is read is returned without retry. That
+   retry has room only when `export.timeout` exceeds the
    attempt key, which the equal 10s defaults of `observability.environment: development` do not.
    As each upstream exporter package does, the framework keeps one package-level transport per
    signal, built from the exporters' own settings (proxy from the environment, the same dialer,
@@ -104,22 +111,41 @@ GoBricks deployment can observe:
 ## Consequences
 
 - **Behavior kept:** on all three OTLP/HTTP signals each attempt times out at 10s by default and
-  a timed-out attempt is retried until the earlier of the signal's `export.timeout` and
-  the exporters' one-minute retry budget, as on v0.74.0 (a retry whose backoff would cross that budget is
-  now abandoned before waiting, with `max retry time would elapse`, #9632). The
+  an attempt whose request round trip times out is retried until the signal's `export.timeout`
+  ends the export, as on v0.74.0; a timeout while the response body is read is returned without
+  retry (`otlptracehttp`/`otlpmetrichttp` v1.48.0 and `otlploghttp` v0.24.0 `client.go`). The
+  exporters' one-minute retry budget is checked only after an attempt returns: a retry whose
+  backoff would cross it is abandoned before waiting, with `max retry time would elapse`
+  (#9632), and a request in flight is never cut by it. The
   retry has room only when `export.timeout` exceeds `export.attempt.timeout`; with the equal 10s
   defaults of `observability.environment: development` the first attempt uses the whole budget.
 - **Upstream, passed through:** an OTLP/HTTP trace export retries a refused or reset connection
-  (backoff starting near 5s, randomized) until the earlier of the export's deadline
-  (`trace.export.timeout` in the batch processor or the caller's context on
-  `ForceFlush`/`Shutdown`) and the exporter's one-minute retry budget, where v0.74.0 failed it at once. While it retries the batch span processor exports nothing else, so against a dead
+  (backoff starting near 5s, randomized) until the export's deadline, or until the exporter's
+  one-minute retry budget abandons a backoff that would cross it, where v0.74.0 failed it at
+  once. The deadline depends on what started the export. A timer- or size-triggered export and
+  the final drain on `Shutdown` run on the batch span processor's own context, derived from
+  `context.Background()`, bounded by `trace.export.timeout`: `Shutdown` returns `ctx.Err()`
+  when its context ends while the drain keeps exporting, and its context reaches only the
+  exporter's own `Shutdown`, after the drain. `ForceFlush` passes its context into the export,
+  so the earlier of that context and `trace.export.timeout` ends it (`sdk/trace`
+  `batch_span_processor.go`). While it retries the batch span processor exports nothing else, so against a dead
   collector each failed batch holds the exporter until that bound, and a trace flush can use
   the whole shutdown budget; metrics and logs still flush, because the provider
   flushes and shuts down the three signals concurrently, each with the caller's whole context.
   Metric and log export still fail a refused connection at once. To fail faster, lower
   `observability.trace.export.timeout`.
+- **Flush and shutdown deadlines of the other signals (SDK v1.48.0):** the log batch processor's
+  `ForceFlush` and `Shutdown` pass the caller's context into the final export, each chunk also
+  bounded by `logs.export.timeout`; only its timer- or size-triggered exports run on
+  `context.Background()` with that timeout (`sdk/log` `batch.go`). The periodic metric reader's
+  `ForceFlush` runs the collect-and-export on the reader's own context with
+  `metrics.export.timeout`, the caller's context bounding only the wait; its `Shutdown` stops the
+  reader's loop, canceling an export that loop is running, then collects and exports on the
+  caller's context, and applies no `metrics.export.timeout` when that context carries a deadline
+  (`sdk/metric` `periodic_reader.go`).
 - **Breaking:** on OTLP/HTTP, `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants have no
-  effect; set `observability.<signal>.export.attempt.timeout`. They still reach the gRPC
+  effect; set `observability.<signal>.export.attempt.timeout`, converting the variable's integer
+  milliseconds to a duration (`5000` is `5s`). They still reach the gRPC
   exporters.
 - **Breaking:** a negative `export.attempt.timeout` on an enabled signal fails `Validate`, which
   inside an App is a WARN and a no-op provider for every signal.

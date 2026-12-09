@@ -112,7 +112,8 @@ Environment channels after this change:
 **Amendment (2026-12-08, [ADR-180](adr_180_opentelemetry_go_v148.md)).** The `*_TIMEOUT` row splits
 by protocol: the OTLP/HTTP exporters now run on a framework-built `http.Client`, so
 `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants no longer reach them (set
-`observability.<signal>.export.attempt.timeout`); they still reach the gRPC exporters. Because
+`observability.<signal>.export.attempt.timeout`, a duration where the variables count
+milliseconds); they still reach the gRPC exporters. Because
 that client bypasses the exporters' own TLS construction, the framework applies the kept
 `*_CERTIFICATE`, `*_CLIENT_CERTIFICATE` and `*_CLIENT_KEY` channels to it itself, mirroring each
 exporter.
