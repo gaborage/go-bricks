@@ -17675,8 +17675,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   not read as milliseconds: the `observability` section fails to decode (`time: missing unit in
   duration` from an env var or a quoted YAML value, `unit-less numeric duration 5000` from a
   YAML integer) and the App fails to start with `observability configuration is present but
-  invalid`, before the WARN and no-op fallback. Keep the moved value
-  below the signal's `export.timeout` (10s by default when `observability.environment` is
+  invalid`, before the WARN and no-op fallback. On an OTLP/HTTP signal, keep the moved attempt
+  value below the signal's `export.timeout` (10s by default when `observability.environment` is
   `development`): an attempt timeout at or above it is accepted but never takes effect, because
   the export's deadline ends the attempt first and no retry follows. (b) set zero (the
   default) or a positive duration. (c) key the literal.
