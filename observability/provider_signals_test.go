@@ -452,8 +452,8 @@ func TestRunConcurrentlyReRaisesAPanicOnTheCaller(t *testing.T) {
 // exitingSignal ends its goroutine through runtime.Goexit, as t.FailNow does.
 type exitingSignal struct{}
 
-func (exitingSignal) ForceFlush(context.Context) error { runtime.Goexit(); return nil }
-func (exitingSignal) Shutdown(context.Context) error   { runtime.Goexit(); return nil }
+func (exitingSignal) ForceFlush(context.Context) error     { runtime.Goexit(); return nil }
+func (e exitingSignal) Shutdown(ctx context.Context) error { return e.ForceFlush(ctx) }
 
 func TestRunConcurrentlyReportsGoexitAsAnError(t *testing.T) {
 	for _, sc := range signalCalls {
