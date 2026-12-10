@@ -17966,9 +17966,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   config:`; then, with `observability.enabled` true, grep every configuration source for a
   negative `observability.trace.batch.timeout`, `observability.logs.batch.timeout` or
   `observability.metrics.interval` (env `OBSERVABILITY_TRACE_BATCH_TIMEOUT`,
-  `OBSERVABILITY_LOGS_BATCH_TIMEOUT`, `OBSERVABILITY_METRICS_INTERVAL`), which v0.74.0 accepted.
-- gate: match = either finding on an enabled signal. no-match = observability is disabled, or
-  neither finding appears.
+  `OBSERVABILITY_LOGS_BATCH_TIMEOUT`, `OBSERVABILITY_METRICS_INTERVAL`), which v0.74.0 accepted;
+  plus `git grep -nE '[=!]= *observability\.ErrInvalid(Protocol|EndpointFormat|Compression)' -- '*.go'`
+  and any assertion on those three errors' text.
+- gate: match = the WARN or a negative key on an enabled signal, or a comparison the grep or the
+  text search finds. no-match = none of the three.
 - scope: the App bootstrap's observability step and `observability.Config.Validate`; new
   sentinels `observability.ErrInvalidBatchTimeout` (trace and logs) and
   `ErrInvalidMetricsInterval`; `Validate`'s protocol, endpoint and compression errors now carry
@@ -17989,7 +17991,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   ([observability.md](observability.md#export-timeouts)).
 - apply: fix the value the error names; for the three timing keys set zero (the default) or a
   positive duration. Repoint an alert that watched the no-op WARN for config mistakes to the
-  failed start.
+  failed start. Replace a `==`, `!=` or text comparison of the protocol, endpoint or compression
+  error with `errors.Is`.
 - verify: the service starts with no `Failed to initialize observability` WARN.
 - ref: [ADR-182](adr_182_observability_invalid_config_fails_startup.md) · `app/bootstrap.go`
   (`initializeObservability`) · `observability/config.go` (`Validate`)

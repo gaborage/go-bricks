@@ -3163,7 +3163,8 @@ variable decides it.
 The bootstrap calls `Validate` after `ApplyDefaults` and returns its error before provider
 construction; a construction failure afterwards is an environment problem and keeps the WARN and
 the no-op provider. Two new sentinels reject a negative batch timeout or metric interval. A
-disabled signal's keys, trace included, are never judged, and `export.attempt.timeout` only on an
+disabled signal's keys, trace included, are never judged (except `trace.protocol`, which a
+metrics or logs signal with no protocol of its own inherits), and `export.attempt.timeout` only on an
 OTLP/HTTP signal; an attempt key above `export.timeout` there starts with one WARN
 ([observability.md](observability.md#export-timeouts)). Amends ADR-180, ADR-181 and ADR-137. See
 [migrations.md](migrations.md) `[C75.12]`.
