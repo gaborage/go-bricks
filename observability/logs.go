@@ -3,6 +3,7 @@ package observability
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
@@ -183,11 +184,16 @@ func (p *provider) createOTLPGRPCLogExporter(ctx context.Context) (sdklog.Export
 func (p *provider) createDualModeProcessor(baseExporter sdklog.Exporter) sdklog.Processor {
 	debugLogger.Println("Creating dual-mode log processor (action logs + trace logs)")
 
+	// Both batch processors hold the base exporter; it stops when the second one shuts down.
+	holders := new(atomic.Int32)
+	holders.Store(2)
+	shared := sharedLogExporter{Exporter: baseExporter, holders: holders}
+
 	// Create batch processor for action logs (100% sampling, all severities)
-	actionProcessor := p.createBatchProcessor(baseExporter, logTypeAction)
+	actionProcessor := p.createBatchProcessor(shared, logTypeAction)
 
 	// Create batch processor for trace logs (WARN+ always, INFO/DEBUG sampled)
-	traceProcessor := p.createBatchProcessor(baseExporter, logTypeTrace)
+	traceProcessor := p.createBatchProcessor(shared, logTypeTrace)
 
 	// Get sampling rate for INFO/DEBUG trace logs (default 0.0 = drop all)
 	samplingRate := 0.0
@@ -197,6 +203,22 @@ func (p *provider) createDualModeProcessor(baseExporter sdklog.Exporter) sdklog.
 
 	debugLogger.Printf("Dual-mode log processor created successfully (sampling_rate=%.2f)", samplingRate)
 	return NewDualModeLogProcessor(actionProcessor, traceProcessor, samplingRate)
+}
+
+// sharedLogExporter hands one exporter to several holders. Its copies share holders, the
+// count of holders that have not shut down yet.
+type sharedLogExporter struct {
+	sdklog.Exporter
+	holders *atomic.Int32
+}
+
+// Shutdown shuts the wrapped exporter down when the last holder calls it, and is a no-op for
+// every other holder. The batch processor calls it after its own drain export.
+func (e sharedLogExporter) Shutdown(ctx context.Context) error {
+	if e.holders.Add(-1) != 0 {
+		return nil
+	}
+	return e.Exporter.Shutdown(ctx)
 }
 
 // createBatchProcessor creates a batch processor that stamps its own log.type on records.
