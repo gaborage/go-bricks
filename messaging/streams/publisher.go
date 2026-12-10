@@ -15,7 +15,7 @@ import (
 	"github.com/rabbitmq/rabbitmq-stream-go-client/pkg/stream"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/messaging/internal/tenantstamp"
@@ -192,7 +192,7 @@ func newPublisher(streamName string, super bool) *Publisher {
 		spanStartOpts: []trace.SpanStartOption{
 			trace.WithSpanKind(trace.SpanKindProducer),
 			trace.WithAttributes(
-				attribute.String(string(semconv.MessagingSystemKey), messagingSystem),
+				attribute.String(tracking.AttrMessagingSystem, messagingSystem),
 				semconv.MessagingOperationName(spanOperationPublish),
 				semconv.MessagingDestinationName(streamName),
 			),

@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	rawbackoff "github.com/gaborage/go-bricks/internal/backoff"
@@ -412,7 +412,7 @@ func createPublishSpan(ctx context.Context, options publishOptions, dataLen int,
 
 	// Set messaging semantic attributes using semconv helpers where available
 	attrs := []attribute.KeyValue{
-		attribute.String(string(semconv.MessagingSystemKey), messagingSystemRabbitMQ),
+		attribute.String(tracking.AttrMessagingSystem, messagingSystemRabbitMQ),
 		semconv.MessagingOperationName(operationPublish),
 		semconv.MessagingDestinationName(destination),
 		semconv.MessagingMessageBodySize(dataLen),
@@ -421,8 +421,7 @@ func createPublishSpan(ctx context.Context, options publishOptions, dataLen int,
 		attrs = append(attrs, attribute.String(attrMessagingRabbitMQExchange, options.Exchange))
 	}
 	if options.RoutingKey != "" {
-		// Use official semconv helper for RabbitMQ routing key
-		attrs = append(attrs, semconv.MessagingRabbitMQDestinationRoutingKey(options.RoutingKey))
+		attrs = append(attrs, attribute.String(tracking.AttrRabbitMQDestinationRoutingKey, options.RoutingKey))
 	}
 	span.SetAttributes(attrs...)
 
@@ -1032,7 +1031,7 @@ func attemptSpanAttributes(arm *retryArm) []attribute.KeyValue {
 	}
 	if arm.deliveryTag != nil {
 		// #nosec G115 -- delivery tags are sequential and never overflow int in practice
-		attrs = append(attrs, semconv.MessagingRabbitMQMessageDeliveryTag(int(*arm.deliveryTag)))
+		attrs = append(attrs, attribute.Int(tracking.AttrRabbitMQMessageDeliveryTag, int(*arm.deliveryTag)))
 	}
 	return attrs
 }

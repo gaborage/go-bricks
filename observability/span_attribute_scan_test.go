@@ -283,7 +283,7 @@ func TestScanAttributeCallsJudgesArgumentShape(t *testing.T) {
 		},
 		{
 			name:         "semconv_helper_carrying_the_message_is_matched",
-			imports:      `import semconv "go.opentelemetry.io/otel/semconv/v1.43.0"`,
+			imports:      `import semconv "go.opentelemetry.io/otel/semconv/v1.45.0"`,
 			body:         `span.AddEvent("failed", trace.WithAttributes(semconv.ExceptionMessage(err.Error())))`,
 			findings:     1,
 			constructors: 1,

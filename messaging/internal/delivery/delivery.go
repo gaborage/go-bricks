@@ -20,7 +20,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/leasescope"
@@ -341,7 +341,7 @@ func handlerErrorResult(err error) *Result {
 func spanAttributes(req *Request) []attribute.KeyValue {
 	attrs := make([]attribute.KeyValue, 0, spanAttrCap)
 	attrs = append(attrs,
-		attribute.String(string(semconv.MessagingSystemKey), messagingSystem),
+		attribute.String(tracking.AttrMessagingSystem, messagingSystem),
 		semconv.MessagingOperationName(spanOperationReceive),
 		semconv.MessagingDestinationName(req.Destination),
 		semconv.MessagingMessageBodySize(req.BodySize),

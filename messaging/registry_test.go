@@ -22,7 +22,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/testutil"
@@ -4546,7 +4546,7 @@ func TestRegistryProcessMessageSpanCarriesEveryDeliveryAttribute(t *testing.T) {
 	span := spans[0]
 	assert.Equal(t, testQueueName+" receive", span.Name)
 	assert.Equal(t, trace.SpanKindConsumer, span.SpanKind)
-	assertAttribute(t, span.Attributes, string(semconv.MessagingSystemKey), "rabbitmq")
+	assertAttribute(t, span.Attributes, "messaging.system", "rabbitmq")
 	assertAttribute(t, span.Attributes, string(semconv.MessagingOperationNameKey), "receive")
 	assertAttribute(t, span.Attributes, string(semconv.MessagingDestinationNameKey), testQueueName)
 	assertAttribute(t, span.Attributes, string(semconv.MessagingMessageBodySizeKey), int64(len(testMessageBody)))
