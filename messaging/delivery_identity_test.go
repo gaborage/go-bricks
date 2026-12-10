@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"github.com/gaborage/go-bricks/messaging/internal/tracking"
 )
@@ -219,7 +219,7 @@ func TestProcessMessageSinksNeverEmitAnUnvouchedIdentifier(t *testing.T) {
 			attrs := spans[0].Attributes
 			assertOptionalAttribute(t, attrs, string(semconv.MessagingMessageConversationIDKey), tt.wantCorrelation)
 			assertOptionalAttribute(t, attrs, string(semconv.MessagingMessageIDKey), tt.wantMessageID)
-			assertOptionalAttribute(t, attrs, string(semconv.MessagingRabbitMQDestinationRoutingKeyKey), tt.wantRoutingKey)
+			assertOptionalAttribute(t, attrs, "messaging.rabbitmq.destination.routing_key", tt.wantRoutingKey)
 			assertOptionalAttribute(t, attrs, attrMessagingRabbitMQExchange, tt.wantExchange)
 
 			// Seam 2: the failure line's fields.

@@ -340,6 +340,7 @@ func TestPublisherPublishKeepsTheSendErrorMessageOffTheSpan(t *testing.T) {
 	require.Error(t, err)
 
 	span := obtest.NewSpanCollector(t, tp.Exporter).First()
+	obtest.AssertSpanAttribute(t, &span, "messaging.system", "rabbitmq")
 	assert.Equal(t, codes.Error, span.Status.Code)
 	assert.Equal(t, "*fmt.wrapError", span.Status.Description)
 	obtest.AssertExceptionTypeOnly(t, &span, "*fmt.wrapError")

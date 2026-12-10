@@ -16,7 +16,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/logger"
@@ -73,7 +73,7 @@ func TestPublishCreatesSpan(t *testing.T) {
 
 	// Verify required attributes
 	attrs := span.Attributes
-	assertAttribute(t, attrs, string(semconv.MessagingSystemKey), "rabbitmq")
+	assertAttribute(t, attrs, "messaging.system", "rabbitmq")
 	assertAttribute(t, attrs, string(semconv.MessagingOperationNameKey), "publish")
 	assertAttribute(t, attrs, string(semconv.MessagingDestinationNameKey), testQueueOtel)
 	assertAttribute(t, attrs, string(semconv.MessagingMessageBodySizeKey), int64(len(data)))

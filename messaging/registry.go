@@ -11,7 +11,7 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel/attribute"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"github.com/gaborage/go-bricks/logger"
 	pipeline "github.com/gaborage/go-bricks/messaging/internal/delivery"
@@ -1657,7 +1657,7 @@ func consumeSpanExtras(id deliveryIdentity) []attribute.KeyValue {
 		extras = append(extras, attribute.String(attrMessagingRabbitMQExchange, id.exchange))
 	}
 	if id.routingKey != "" {
-		extras = append(extras, semconv.MessagingRabbitMQDestinationRoutingKey(id.routingKey))
+		extras = append(extras, attribute.String(tracking.AttrRabbitMQDestinationRoutingKey, id.routingKey))
 	}
 	if id.messageID != "" {
 		extras = append(extras, semconv.MessagingMessageID(id.messageID))

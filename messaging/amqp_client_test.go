@@ -24,7 +24,6 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/credurl"
@@ -3308,7 +3307,7 @@ func TestPublishRetryEpilogueRecordsEveryArm(t *testing.T) {
 			wantLogPairs: [][2]string{{"delivery_tag", "7"}, {"retry_count", "3"}},
 			wantAttrKeys: []string{
 				"reason",
-				string(semconv.MessagingRabbitMQMessageDeliveryTagKey),
+				"messaging.rabbitmq.message.delivery_tag",
 				"retry_count",
 			},
 			wantSpanTag: 7,
@@ -3335,7 +3334,7 @@ func TestPublishRetryEpilogueRecordsEveryArm(t *testing.T) {
 			// The broker's reply text stays off the span (ADR-083).
 			wantAttrKeys: []string{
 				"reason",
-				string(semconv.MessagingRabbitMQMessageDeliveryTagKey),
+				"messaging.rabbitmq.message.delivery_tag",
 				"retry_count",
 			},
 			wantSpanTag: 7,
@@ -3378,7 +3377,7 @@ func TestPublishRetryEpilogueRecordsEveryArm(t *testing.T) {
 			assert.Equal(t, tt.wantAttrKeys, attributeKeys(event.Attributes))
 			assertAttributeValue(t, event.Attributes, "reason", tt.arm.spanReason)
 			if tt.wantSpanTag != 0 {
-				assertAttribute(t, event.Attributes, string(semconv.MessagingRabbitMQMessageDeliveryTagKey), tt.wantSpanTag)
+				assertAttribute(t, event.Attributes, "messaging.rabbitmq.message.delivery_tag", tt.wantSpanTag)
 			}
 		})
 	}
@@ -3439,11 +3438,11 @@ func TestPublishRetryEpilogueRecordsNoRetryOnTheLastAttempt(t *testing.T) {
 	// The broker's reply text stays off the span (ADR-083).
 	assert.Equal(t, []string{
 		"reason",
-		string(semconv.MessagingRabbitMQMessageDeliveryTagKey),
+		"messaging.rabbitmq.message.delivery_tag",
 		"attempts",
 	}, attributeKeys(exhausted[0]))
 	assertAttributeValue(t, exhausted[0], "reason", "message returned")
-	assertAttribute(t, exhausted[0], string(semconv.MessagingRabbitMQMessageDeliveryTagKey), int64(7))
+	assertAttribute(t, exhausted[0], "messaging.rabbitmq.message.delivery_tag", int64(7))
 	assertAttribute(t, exhausted[0], "attempts", int64(2))
 }
 

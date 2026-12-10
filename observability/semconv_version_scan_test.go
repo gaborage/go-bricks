@@ -56,7 +56,7 @@ func semconvVersionsUnder(t *testing.T, root string) (versions map[string]string
 // trees: a stale version behind a build tag must still split the set, and a
 // subpackage of the current version must not.
 func TestSemconvVersionsUnderJudgesPlantedTrees(t *testing.T) {
-	const current = "package p\n\nimport semconv \"go.opentelemetry.io/otel/semconv/v1.43.0\"\n"
+	const current = "package p\n\nimport semconv \"go.opentelemetry.io/otel/semconv/v1.45.0\"\n"
 
 	tests := []struct {
 		name     string
@@ -69,15 +69,15 @@ func TestSemconvVersionsUnderJudgesPlantedTrees(t *testing.T) {
 				"current.go":                  current,
 				"planted_integration_test.go": "//go:build integration\n\npackage p\n\nimport semconv \"go.opentelemetry.io/otel/semconv/v1.32.0\"\n",
 			},
-			versions: []string{"v1.32.0", "v1.43.0"},
+			versions: []string{"v1.32.0", "v1.45.0"},
 		},
 		{
 			name: "subpackage_of_the_current_version_is_the_same_version",
 			files: map[string]string{
 				"current.go": current,
-				"client.go":  "package p\n\nimport \"go.opentelemetry.io/otel/semconv/v1.43.0/httpconv\"\n",
+				"client.go":  "package p\n\nimport \"go.opentelemetry.io/otel/semconv/v1.45.0/httpconv\"\n",
 			},
-			versions: []string{"v1.43.0"},
+			versions: []string{"v1.45.0"},
 		},
 		{
 			name: "future_major_version_splits_the_version",
@@ -85,7 +85,7 @@ func TestSemconvVersionsUnderJudgesPlantedTrees(t *testing.T) {
 				"current.go": current,
 				"next.go":    "package p\n\nimport \"go.opentelemetry.io/otel/semconv/v2.0.0\"\n",
 			},
-			versions: []string{"v1.43.0", "v2.0.0"},
+			versions: []string{"v1.45.0", "v2.0.0"},
 		},
 		{
 			name: "raw_string_import_path_splits_the_version",
@@ -93,7 +93,7 @@ func TestSemconvVersionsUnderJudgesPlantedTrees(t *testing.T) {
 				"current.go": current,
 				"raw.go":     "package p\n\nimport semconv `go.opentelemetry.io/otel/semconv/v1.32.0`\n",
 			},
-			versions: []string{"v1.32.0", "v1.43.0"},
+			versions: []string{"v1.32.0", "v1.45.0"},
 		},
 		{
 			name: "non_semconv_import_is_ignored",

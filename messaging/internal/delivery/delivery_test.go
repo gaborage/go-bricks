@@ -20,7 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/leasescope"
@@ -515,7 +515,7 @@ func TestRunStartsOneConsumerSpanPerMessage(t *testing.T) {
 	span := spans[0]
 	assert.Equal(t, testQueue+" receive", span.Name)
 	assert.Equal(t, trace.SpanKindConsumer, span.SpanKind)
-	assertAttribute(t, span.Attributes, string(semconv.MessagingSystemKey), "rabbitmq")
+	assertAttribute(t, span.Attributes, "messaging.system", "rabbitmq")
 	assertAttribute(t, span.Attributes, string(semconv.MessagingOperationNameKey), "receive")
 	assertAttribute(t, span.Attributes, string(semconv.MessagingDestinationNameKey), testQueue)
 	assertAttribute(t, span.Attributes, string(semconv.MessagingMessageBodySizeKey), int64(12))
