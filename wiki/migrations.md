@@ -17707,9 +17707,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `observability.metrics.max.batch.size` (env `OBSERVABILITY_METRICS_MAX_BATCH_SIZE`) and delete
   it.
 - verify: boot the service and confirm the backend receives each cycle's metrics; for a capped
-  deployment, size `observability.shutdown.timeout` for a final export of
-  `(1 + ceil(points/size)) × metrics.export.timeout`, and `server.timeout.shutdown` for that and
-  the earlier shutdown phases ([observability.md](observability.md#export-timeouts)).
+  deployment, size `observability.shutdown.timeout` for the final collection and its
+  `ceil(points/size)` batches at your collector's export latency (at shutdown they share that
+  bound, and `metrics.export.timeout` caps each one only on OTLP/gRPC), and
+  `server.timeout.shutdown` for that and the earlier shutdown phases
+  ([observability.md](observability.md#export-timeouts)).
 - ref: open-telemetry/opentelemetry-go#9316 · [ADR-180](adr_180_opentelemetry_go_v148.md) ·
   `observability/metrics.go` (`WithMaxExportBatchSize`)
 
