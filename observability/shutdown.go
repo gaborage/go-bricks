@@ -7,11 +7,10 @@ import (
 )
 
 // Shutdown is a convenience function for gracefully shutting down an observability provider.
-// A positive timeout is the deadline of the context passed to provider.Shutdown; a zero or
-// negative timeout passes a context with no deadline. The framework's own provider bounds itself
-// by observability.shutdown.timeout either way (a positive timeout can only shorten that key).
-// A custom Provider gets no other bound: when the call returns, and with what error, is up to
-// its Shutdown. Returns the provider's error, wrapped.
+// A positive timeout is the deadline of the context passed to provider.Shutdown; zero or less
+// passes no deadline. The framework's own provider bounds itself by observability.shutdown.timeout
+// either way (a positive timeout can only shorten it). A custom Provider gets no other bound: when
+// the call returns, and with what error, is up to its Shutdown. Returns the provider's error, wrapped.
 func Shutdown(provider Provider, timeout time.Duration) error {
 	if provider == nil {
 		return nil
