@@ -17951,8 +17951,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   it. Key an unkeyed `observability.Config` literal. Where a helper call hands the
   framework's provider `DefaultShutdownTimeout`, replace it with `0`: the key then bounds the
   provider, and a positive timeout can only shorten that. Where a helper call hands a custom
-  `Provider` the removed constant, zero or a negative value, pass a positive timeout: it gets
-  no other bound. Match a timed-out shutdown with `errors.Is(err, context.DeadlineExceeded)`
+  `Provider` the removed constant, zero or a negative value, pass a positive timeout: it reaches
+  the provider as a context deadline, the only bound it gets, so its `Shutdown` must return when
+  that context ends. Match a timed-out shutdown with `errors.Is(err, context.DeadlineExceeded)`
   instead of `ErrShutdownTimeout`.
   Repoint a log query or alert on the two removed lines to `Observability shutdown failed`.
 - verify: stop the service under load with the collector reachable: the last telemetry before
