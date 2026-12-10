@@ -3165,7 +3165,7 @@ construction; a construction failure afterwards is an environment problem and ke
 the no-op provider. Two new sentinels reject a negative batch timeout or metric interval. A
 disabled signal's keys, trace included, are never judged (except `trace.protocol`, which a
 metrics or logs signal with no protocol of its own inherits), and `export.attempt.timeout` only on an
-OTLP/HTTP signal; an attempt key above `export.timeout` there starts with one WARN
+OTLP/HTTP signal; an attempt key above `export.timeout` on an enabled one starts with one WARN
 ([observability.md](observability.md#export-timeouts)). Amends ADR-180, ADR-181 and ADR-137. See
 [migrations.md](migrations.md) `[C75.12]`.
 

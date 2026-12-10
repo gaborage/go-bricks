@@ -17988,7 +17988,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   endpoint and compression rejections now are too. A disabled signal's keys are never judged,
   trace included (except `trace.protocol`, which a metrics or logs signal with no protocol of
   its own inherits, so it can fail that signal), and `export.attempt.timeout` only on an
-  OTLP/HTTP signal. An attempt key above `export.timeout` on an OTLP/HTTP signal starts with one
+  OTLP/HTTP signal. An attempt key above `export.timeout` on an enabled OTLP/HTTP signal starts with one
   WARN naming the signal and both values
   ([observability.md](observability.md#export-timeouts)).
 - apply: fix the value the error names; for the three timing keys set zero (the default) or a
