@@ -18013,9 +18013,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   failed start. Replace a `==`, `!=` or text comparison of the protocol, endpoint or compression
   error with `errors.Is`. Code calling `NewProvider` or `NewProviderWithContext` itself gets the
   rejection as the returned error and must handle it (`MustNewProvider` panics).
-- verify: the service starts, which it does only when `Validate` accepts the config, and the tests
-  covering each comparison the detect grep found pass against a `Validate` error (a config with
-  an unknown protocol returns one wrapping `ErrInvalidProtocol`).
+- verify: the service starts, which it does only when `Validate` accepts the config. Run the tests
+  covering each hand-built `Config` the detect grep found, whose `Validate` or provider constructor
+  call must accept it, and those covering each comparison, which must pass against a `Validate`
+  error (a config with an unknown protocol returns one wrapping `ErrInvalidProtocol`).
 - ref: [ADR-182](adr_182_observability_invalid_config_fails_startup.md) · `app/bootstrap.go`
   (`initializeObservability`) · `observability/config.go` (`Validate`)
 
