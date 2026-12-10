@@ -17975,19 +17975,24 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C75.12] An observability config that `Validate` rejects fails startup · breaking · when: match
 
-- detect: on v0.74.0, boot the service and search its startup log for the WARN `Failed to
-  initialize observability, using no-op provider` whose error begins `invalid observability
-  config:`; then, with `observability.enabled` true, grep every configuration source for a
-  negative `observability.trace.batch.timeout`, `observability.logs.batch.timeout` or
+- detect: on v0.74.0, boot the service on each environment's configuration with `log.level` at
+  `warn` or more verbose (env `LOG_LEVEL`; `error` hides the line) and search its startup log for
+  the WARN `Failed to initialize observability, using no-op provider` whose error begins `invalid
+  observability config:`, or, where you cannot boot it, check every `observability.*` value
+  against the rules in `observability/config.go` (`Validate`); then, with
+  `observability.enabled` true, grep every configuration source for a negative
+  `observability.trace.batch.timeout`, `observability.logs.batch.timeout` or
   `observability.metrics.interval` (env `OBSERVABILITY_TRACE_BATCH_TIMEOUT`,
   `OBSERVABILITY_LOGS_BATCH_TIMEOUT`, `OBSERVABILITY_METRICS_INTERVAL`), which v0.74.0 accepted,
   and check the same three fields (`Trace.Batch.Timeout`, `Logs.Batch.Timeout`,
   `Metrics.Interval`) wherever code builds an `observability.Config` for `Validate` or for a
-  provider constructor, which validates it (`git grep -nE 'observability\.Config\{' -- '*.go'`);
-  plus `git grep -nE '[=!]= *observability\.ErrInvalid(Protocol|EndpointFormat|Compression)' -- '*.go'`
-  and any assertion on those three errors' text.
-- gate: match = the WARN, a negative value on an enabled signal (from a key or a hand-built
-  `Config`), or a comparison the grep or the text search finds. no-match = none of the three.
+  provider constructor, which validates it (`git grep -nE 'observability\.Config\{' -- '*.go'`,
+  with the alias where the package is imported under another name);
+  plus `git grep -nE 'ErrInvalid(Protocol|EndpointFormat|Compression)' -- '*.go'`, where every use
+  but `errors.Is` or testify's `ErrorIs` is a comparison to fix, and any assertion on those three errors' text.
+- gate: match = the WARN or a value `Validate` rejects, a negative value on an enabled signal (from
+  a key or a hand-built `Config`), or a comparison the grep or the text
+  search finds. no-match = none of the three.
 - scope: the App bootstrap's observability step and `observability.Config.Validate`; new
   sentinels `observability.ErrInvalidBatchTimeout` (trace and logs) and
   `ErrInvalidMetricsInterval`; `Validate`'s protocol, endpoint and compression errors now carry

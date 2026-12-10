@@ -254,7 +254,7 @@ ERROR: rpc error: code = Unavailable desc = connection error: desc = "error read
 1. Using port 4318 with `protocol: grpc` → WRONG (4318 is HTTP port). Change endpoint to `otlp.nr-data.net:4317` (gRPC port).
 2. Missing TLS configuration → Check `insecure: false` (New Relic requires TLS).
 
-A URL scheme on a gRPC endpoint no longer reaches this error: startup fails first (see "Startup fails" above).
+An `http://`, `https://` or `grpc://` prefix on a gRPC endpoint no longer reaches this error: startup fails first (see "Startup fails" above).
 
 **Correct New Relic gRPC config:**
 

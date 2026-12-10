@@ -35,12 +35,12 @@ would also remove the exporter's deadline.
    `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants, so those variables reach no OTLP
    exporter.
 2. **A negative `export.timeout` fails `Validate`** with the new
-   `observability.ErrInvalidExportTimeout`, prefixed `trace:`, `metrics:` or `logs:`, on every
-   enabled signal whatever its protocol: tracing is judged unless `trace.enabled` is explicitly false,
+   `observability.ErrInvalidExportTimeout`, prefixed `trace:`, `metrics:` or `logs:`, under the
+   same gating as the attempt key: tracing is judged unless `trace.enabled` is explicitly false,
    metrics and logs when enabled, which inside an App includes an unset `enabled`, because
    `ApplyDefaults` turns every unset signal on before `Validate` runs. One helper, `validateExportTimeouts`, judges both keys of
-   a signal. Inside an App the rejection fails startup
-   ([ADR-182](adr_182_observability_invalid_config_fails_startup.md)).
+   a signal. Inside an App `Validate` runs during provider construction, so the rejection is a
+   WARN and a no-op provider for every signal, not a failed start.
 3. The OTLP/HTTP exporters are unchanged: they keep the framework-built client and its
    per-attempt key from ADR-180. The gRPC exporters get no per-attempt bound.
 
@@ -69,13 +69,14 @@ would also remove the exporter's deadline.
   into `export.timeout`, with its zero-variable and metric `Shutdown` exceptions, and the
   millisecond-to-duration conversion.
 - **Breaking:** a negative `export.timeout` on an enabled signal fails `Validate`, which inside an
-  App fails startup (ADR-182).
+  App is a WARN and a no-op provider for every signal.
 - With the `development` default (10s) the gRPC hold is unchanged unless a `*_TIMEOUT` variable
   was set.
 
 **Amendment (2026-12-09, [ADR-182](adr_182_observability_invalid_config_fails_startup.md)).** A
 rejection inside an App fails startup instead of booting a no-op provider, and
-`validateExportTimeouts` judges the attempt key only on an OTLP/HTTP signal. See
+`validateExportTimeouts` judges the attempt key only on an OTLP/HTTP signal; a negative
+`export.timeout` is still judged on every enabled signal, whatever its protocol. See
 [migrations.md](migrations.md) `[C75.12]`.
 
 ## References

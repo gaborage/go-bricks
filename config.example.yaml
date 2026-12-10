@@ -444,7 +444,8 @@ observability:
       rate: 1.0
 
     # batch.timeout specifies how long to wait before sending a batch of spans.
-    # Lower values reduce latency but increase network overhead. Negative values fail validation.
+    # Lower values reduce latency but increase network overhead. Negative values fail validation
+    # when tracing is enabled.
     # Can be overridden by environment variable: OBSERVABILITY_TRACE_BATCH_TIMEOUT
     # Default: 5s
     batch:
@@ -452,7 +453,7 @@ observability:
 
     # export.timeout bounds the batch processor's export of one span batch, and is the
     # gRPC exporter's export deadline (semantics: wiki/observability.md#export-timeouts).
-    # Negative values fail validation.
+    # Negative values fail validation when tracing is enabled.
     # Can be overridden by environment variable: OBSERVABILITY_TRACE_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:
@@ -511,14 +512,15 @@ observability:
     headers: {}
 
     # interval specifies how often to export metrics.
-    # Shorter intervals provide more real-time data but increase overhead. Negative values fail validation.
+    # Shorter intervals provide more real-time data but increase overhead. Negative values fail validation
+    # when metrics are enabled.
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_INTERVAL
     # Default: 10s
     interval: 10s
 
     # export.timeout bounds one metric export by the periodic reader, and is the gRPC
     # exporter's export deadline (semantics: wiki/observability.md#export-timeouts).
-    # Negative values fail validation.
+    # Negative values fail validation when metrics are enabled.
     # Can be overridden by environment variable: OBSERVABILITY_METRICS_EXPORT_TIMEOUT
     # Default: 10s (development or stdout) / 60s otherwise
     export:

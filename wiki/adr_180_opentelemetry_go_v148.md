@@ -69,9 +69,9 @@ GoBricks deployment can observe:
      replaces them.
    - A negative attempt key fails `Validate` with `observability.ErrInvalidExportAttemptTimeout`,
      prefixed `trace:`, `metrics:` or `logs:`, judged only when that signal is enabled (tracing
-     counts as enabled unless `trace.enabled` is explicitly false) and exports over OTLP/HTTP.
-     Inside an App the rejection fails startup
-     ([ADR-182](adr_182_observability_invalid_config_fails_startup.md)).
+     counts as enabled unless `trace.enabled` is explicitly false). Inside an App `Validate` runs
+     during provider construction, so the rejection is a WARN and a no-op provider for every
+     signal, not a failed start.
    - The gRPC exporters are unchanged by this ADR: they have no per-attempt bound, ignore the
      attempt key, and still end an export at their own 10s default (or `*_TIMEOUT`); lifting
      that cap is planned follow-up work.
@@ -141,8 +141,8 @@ GoBricks deployment can observe:
   negative variable meant no attempt timeout, which the key cannot express, and a negative key
   fails `Validate` ([C75.4](migrations.md)). They still reach the gRPC
   exporters.
-- **Breaking:** a negative `export.attempt.timeout` on an enabled OTLP/HTTP signal fails
-  `Validate`, which inside an App fails startup (ADR-182).
+- **Breaking:** a negative `export.attempt.timeout` on an enabled signal fails `Validate`, which
+  inside an App is a WARN and a no-op provider for every signal.
 - **Upstream, passed through:** with `metrics.max.batch.size` at 0, a set
   `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` now caps and splits every metric export ([C75.5](migrations.md)).
 - **Upstream, passed through:** a configured header name the exporter's protocol refuses (an
