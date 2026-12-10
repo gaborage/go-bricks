@@ -289,12 +289,7 @@ func (c *Config) applyLogsDefaults() {
 	}
 
 	// Protocol default - inherit from trace configuration
-	if c.Logs.Protocol == "" {
-		c.Logs.Protocol = c.Trace.Protocol
-	}
-	if c.Logs.Protocol == "" {
-		c.Logs.Protocol = ProtocolHTTP
-	}
+	c.Logs.Protocol = resolvedProtocol(c.Logs.Protocol, c.Trace.Protocol)
 
 	// Insecure default — secure (TLS) by default. The previous code inherited
 	// from c.Trace.Insecure, which coupled an unrelated endpoint's transport
@@ -461,7 +456,8 @@ type ExportConfig struct {
 type AttemptConfig struct {
 	// Timeout bounds each OTLP/HTTP attempt (the gRPC exporters ignore it);
 	// OTEL_EXPORTER_OTLP_TIMEOUT and the per-signal variants reach no exporter. Default 10s;
-	// negative values are rejected. See wiki/observability.md#export-timeouts.
+	// negative values are rejected on an enabled OTLP/HTTP signal. See
+	// wiki/observability.md#export-timeouts.
 	Timeout time.Duration `mapstructure:"timeout"`
 }
 
@@ -639,6 +635,9 @@ type LogsConfig struct {
 
 // Validate checks the configuration for common errors.
 // Returns an error if the configuration is invalid.
+// Call ApplyDefaults first, as NewProvider, NewProviderWithContext and the App do: Validate
+// treats a nil metrics.enabled or logs.enabled as off, so without it the keys of an unset
+// metrics or logs signal are not judged.
 func (c *Config) Validate() error {
 	if c == nil {
 		return ErrNilConfig
@@ -664,7 +663,118 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	return c.validateLogsConfig()
+	if err := c.validateLogsConfig(); err != nil {
+		return err
+	}
+
+	return c.validateExportTimeouts()
+}
+
+// exportSignal is one signal's export settings with its enablement and exporter resolved.
+type exportSignal struct {
+	name     string
+	enabled  bool
+	otlpHTTP bool
+	export   ExportConfig
+}
+
+// exportSignals resolves each signal the way the provider builds its exporter: a nil
+// trace.enabled counts as enabled, a nil metrics or logs enabled does not, and the
+// protocol falls back to the trace protocol, then http.
+func (c *Config) exportSignals() [3]exportSignal {
+	return [3]exportSignal{
+		{
+			name:     "trace",
+			enabled:  c.traceEnabled(),
+			otlpHTTP: exportsOverOTLPHTTP(c.Trace.Endpoint, resolvedProtocol(c.Trace.Protocol, "")),
+			export:   c.Trace.Export,
+		},
+		{
+			name:     "metrics",
+			enabled:  isProviderEnabled(c.Metrics.Enabled),
+			otlpHTTP: exportsOverOTLPHTTP(c.Metrics.Endpoint, resolvedProtocol(c.Metrics.Protocol, c.Trace.Protocol)),
+			export:   ExportConfig(c.Metrics.Export),
+		},
+		{
+			name:     "logs",
+			enabled:  isProviderEnabled(c.Logs.Enabled),
+			otlpHTTP: exportsOverOTLPHTTP(c.Logs.Endpoint, resolvedProtocol(c.Logs.Protocol, c.Trace.Protocol)),
+			export:   c.Logs.Export,
+		},
+	}
+}
+
+// resolvedProtocol returns a signal's own protocol, else the trace protocol, else http.
+func resolvedProtocol(own, trace string) string {
+	if own != "" {
+		return own
+	}
+	if trace != "" {
+		return trace
+	}
+	return ProtocolHTTP
+}
+
+// exportsOverOTLPHTTP reports whether a signal uses the OTLP/HTTP exporter, the only one
+// that reads export.attempt.timeout.
+func exportsOverOTLPHTTP(endpoint, protocol string) bool {
+	return endpoint != EndpointStdout && endpoint != "" && protocol == ProtocolHTTP
+}
+
+// validateExportTimeouts rejects a negative export.timeout on every enabled signal and a
+// negative export.attempt.timeout on every enabled OTLP/HTTP signal.
+func (c *Config) validateExportTimeouts() error {
+	for _, s := range c.exportSignals() {
+		if !s.enabled {
+			continue
+		}
+		if s.export.Timeout < 0 {
+			return fmt.Errorf("%s: %w", s.name, ErrInvalidExportTimeout)
+		}
+		if s.otlpHTTP && s.export.Attempt.Timeout < 0 {
+			return fmt.Errorf("%s: %w", s.name, ErrInvalidExportAttemptTimeout)
+		}
+	}
+	return nil
+}
+
+// AttemptTimeoutOverrun names an enabled OTLP/HTTP signal whose export.attempt.timeout
+// exceeds its export.timeout.
+type AttemptTimeoutOverrun struct {
+	Signal  string
+	Attempt time.Duration
+	Export  time.Duration
+}
+
+// AttemptTimeoutOverruns lists the enabled OTLP/HTTP signals whose export.attempt.timeout
+// exceeds export.timeout (see wiki/observability.md#export-timeouts). Call it after
+// ApplyDefaults. It returns nil when observability is disabled; equal values are not an overrun.
+func (c *Config) AttemptTimeoutOverruns() []AttemptTimeoutOverrun {
+	if c == nil || !c.Enabled {
+		return nil
+	}
+	var out []AttemptTimeoutOverrun
+	for _, s := range c.exportSignals() {
+		if s.enabled && s.otlpHTTP && s.export.Attempt.Timeout > s.export.Timeout {
+			out = append(out, AttemptTimeoutOverrun{Signal: s.name, Attempt: s.export.Attempt.Timeout, Export: s.export.Timeout})
+		}
+	}
+	return out
+}
+
+// validateTransport rejects a signal's protocol, or an endpoint that does not match it, naming
+// the signal. A stdout or empty endpoint needs neither.
+func validateTransport(signal, endpoint, protocol string) error {
+	if endpoint == EndpointStdout || endpoint == "" {
+		return nil
+	}
+	if protocol != ProtocolHTTP && protocol != ProtocolGRPC {
+		return fmt.Errorf("%s: %w", signal, ErrInvalidProtocol)
+	}
+	if err := validateEndpointFormat(endpoint, protocol); err != nil {
+		return fmt.Errorf("%s: %w", signal, err)
+	}
+	return nil
 }
 
 // validateEndpointFormat checks that the endpoint format matches the protocol.
@@ -743,7 +853,17 @@ func validateHistogramAggregation(aggregation string) error {
 	return nil
 }
 
+// traceEnabled reports whether tracing is on; a nil trace.enabled counts as enabled, unlike
+// metrics and logs.
+func (c *Config) traceEnabled() bool {
+	return c.Trace.Enabled == nil || *c.Trace.Enabled
+}
+
 func (c *Config) validateTraceConfig() error {
+	if !c.traceEnabled() {
+		return nil
+	}
+
 	// Validate sample rate if explicitly set
 	if c.Trace.Sample.Rate != nil {
 		rate := *c.Trace.Sample.Rate
@@ -752,33 +872,16 @@ func (c *Config) validateTraceConfig() error {
 		}
 	}
 
-	if c.Trace.Enabled == nil || *c.Trace.Enabled {
-		if err := validateExportTimeouts("trace", c.Trace.Export); err != nil {
-			return err
-		}
+	if c.Trace.Batch.Timeout < 0 {
+		return fmt.Errorf("trace: %w", ErrInvalidBatchTimeout)
 	}
 
 	// Validate compression
 	if err := validateCompression(c.Trace.Compression); err != nil {
-		return err
+		return fmt.Errorf("trace: %w", err)
 	}
 
-	if c.Trace.Endpoint == EndpointStdout || c.Trace.Endpoint == "" {
-		return nil
-	}
-
-	protocol := c.Trace.Protocol
-	if protocol == "" {
-		protocol = ProtocolHTTP
-	}
-
-	switch protocol {
-	case ProtocolHTTP, ProtocolGRPC:
-		// Validate endpoint format matches protocol
-		return validateEndpointFormat(c.Trace.Endpoint, protocol)
-	default:
-		return ErrInvalidProtocol
-	}
+	return validateTransport("trace", c.Trace.Endpoint, resolvedProtocol(c.Trace.Protocol, ""))
 }
 
 func (c *Config) validateMetricsConfig() error {
@@ -789,7 +892,7 @@ func (c *Config) validateMetricsConfig() error {
 
 	// Validate compression
 	if err := validateCompression(c.Metrics.Compression); err != nil {
-		return err
+		return fmt.Errorf("metrics: %w", err)
 	}
 
 	// Validate temporality
@@ -806,24 +909,7 @@ func (c *Config) validateMetricsConfig() error {
 		return err
 	}
 
-	if c.Metrics.Endpoint == EndpointStdout || c.Metrics.Endpoint == "" {
-		return nil
-	}
-
-	protocol := c.Metrics.Protocol
-	if protocol == "" {
-		protocol = c.Trace.Protocol
-	}
-	if protocol == "" {
-		protocol = ProtocolHTTP
-	}
-
-	if protocol != ProtocolHTTP && protocol != ProtocolGRPC {
-		return ErrInvalidProtocol
-	}
-
-	// Validate endpoint format matches protocol
-	return validateEndpointFormat(c.Metrics.Endpoint, protocol)
+	return validateTransport("metrics", c.Metrics.Endpoint, resolvedProtocol(c.Metrics.Protocol, c.Trace.Protocol))
 }
 
 func (c *Config) validateMetricsBounds() error {
@@ -831,24 +917,14 @@ func (c *Config) validateMetricsBounds() error {
 		return ErrInvalidMetricsMaxBatchSize
 	}
 
-	if err := validateExportTimeouts("metrics", ExportConfig(c.Metrics.Export)); err != nil {
-		return err
+	if c.Metrics.Interval < 0 {
+		return fmt.Errorf("metrics: %w", ErrInvalidMetricsInterval)
 	}
 
 	if c.Metrics.CardinalityLimit != nil && *c.Metrics.CardinalityLimit <= 0 {
 		return ErrInvalidMetricsCardinalityLimit
 	}
 
-	return nil
-}
-
-func validateExportTimeouts(signal string, e ExportConfig) error {
-	if e.Timeout < 0 {
-		return fmt.Errorf("%s: %w", signal, ErrInvalidExportTimeout)
-	}
-	if e.Attempt.Timeout < 0 {
-		return fmt.Errorf("%s: %w", signal, ErrInvalidExportAttemptTimeout)
-	}
 	return nil
 }
 
@@ -866,33 +942,14 @@ func (c *Config) validateLogsConfig() error {
 		}
 	}
 
-	if err := validateExportTimeouts("logs", c.Logs.Export); err != nil {
-		return err
+	if c.Logs.Batch.Timeout < 0 {
+		return fmt.Errorf("logs: %w", ErrInvalidBatchTimeout)
 	}
 
 	// Validate compression
 	if err := validateCompression(c.Logs.Compression); err != nil {
-		return err
+		return fmt.Errorf("logs: %w", err)
 	}
 
-	// Stdout endpoint doesn't require protocol validation
-	if c.Logs.Endpoint == EndpointStdout || c.Logs.Endpoint == "" {
-		return nil
-	}
-
-	// Validate protocol
-	protocol := c.Logs.Protocol
-	if protocol == "" {
-		protocol = c.Trace.Protocol
-	}
-	if protocol == "" {
-		protocol = ProtocolHTTP
-	}
-
-	if protocol != ProtocolHTTP && protocol != ProtocolGRPC {
-		return ErrInvalidProtocol
-	}
-
-	// Validate endpoint format matches protocol
-	return validateEndpointFormat(c.Logs.Endpoint, protocol)
+	return validateTransport("logs", c.Logs.Endpoint, resolvedProtocol(c.Logs.Protocol, c.Trace.Protocol))
 }

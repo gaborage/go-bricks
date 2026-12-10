@@ -73,6 +73,12 @@ would also remove the exporter's deadline.
 - With the `development` default (10s) the gRPC hold is unchanged unless a `*_TIMEOUT` variable
   was set.
 
+**Amendment (2026-12-09, [ADR-182](adr_182_observability_invalid_config_fails_startup.md)).** A
+rejection inside an App fails startup instead of booting a no-op provider, and
+`validateExportTimeouts` judges the attempt key only on an OTLP/HTTP signal; a negative
+`export.timeout` is still judged on every enabled signal, whatever its protocol. See
+[migrations.md](migrations.md) `[C75.12]`.
+
 ## References
 
 - `observability/provider.go` (`createOTLPGRPCExporter`), `observability/metrics.go` (`createOTLPGRPCMetricExporter`), `observability/logs.go` (`createOTLPGRPCLogExporter`), `observability/config.go` (`validateExportTimeouts`), `observability/errors.go` (`ErrInvalidExportTimeout`)

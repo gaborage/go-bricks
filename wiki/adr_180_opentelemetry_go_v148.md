@@ -170,6 +170,11 @@ reach no OTLP exporter. A negative `export.timeout` on an enabled signal also fa
 `validateAttemptTimeout` became `validateExportTimeouts`, which judges both keys. See
 [migrations.md](migrations.md) `[C75.9]`, `[C75.10]`.
 
+**Amendment (2026-12-09, [ADR-182](adr_182_observability_invalid_config_fails_startup.md)).** A
+negative attempt key is judged only on an enabled OTLP/HTTP signal, since gRPC and stdout signals
+never read it, and a rejection inside an App fails startup instead of booting a no-op provider.
+See [migrations.md](migrations.md) `[C75.12]`.
+
 ## References
 
 - `observability/otlp_http_client.go` (`newOTLPHTTPTransport`, `newOTLPHTTPClient`, `otlpEnvTLSConfig`, `otlpLogsEnvTLSConfig`), `observability/provider.go` (`createOTLPHTTPExporter`), `observability/metrics.go` (`createOTLPHTTPMetricExporter`, `newRuntimeReadFloorOption`), `observability/logs.go` (`createOTLPHTTPLogExporter`), `observability/config.go` (`AttemptConfig`, `validateExportTimeouts`), `observability/errors.go` (`ErrInvalidExportAttemptTimeout`)

@@ -122,6 +122,11 @@ exporter.
 now take `observability.<signal>.export.timeout` through `WithTimeout`, which wins over
 `OTEL_EXPORTER_OTLP_TIMEOUT` and the per-signal variants, so `*_TIMEOUT` reaches no OTLP exporter.
 
+**Amendment (2026-12-09, [ADR-182](adr_182_observability_invalid_config_fails_startup.md)).** A
+rejection in an App is no longer a WARN and a no-op provider: the bootstrap runs `Validate`
+before construction and fails startup, so a malformed endpoint stops the deploy. See
+[migrations.md](migrations.md) `[C75.12]`.
+
 ## References
 
 - [migrations.md](migrations.md) `[C72.2]`, `[C72.3]`, `[C72.4]`

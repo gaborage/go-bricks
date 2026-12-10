@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -653,6 +654,163 @@ server:
 	})
 }
 
+// observabilityYAML returns a minimal App config whose observability section is
+// enabled with a service name plus the given indented keys.
+func observabilityYAML(enabled bool, keys string) string {
+	return `
+app:
+  name: "test"
+  version: "1.0.0"
+server:
+  port: 8080
+observability:
+  enabled: ` + strconv.FormatBool(enabled) + `
+  service:
+    name: validate-test
+` + keys
+}
+
+// TestInitializeObservabilityFailsOnRejectedConfig pins ADR-182: a value Validate rejects
+// aborts startup instead of degrading to the no-op provider, and never reaches construction.
+func TestInitializeObservabilityFailsOnRejectedConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		keys    string
+		wantErr error
+	}{
+		{name: "negative_shutdown_timeout", keys: "  shutdown:\n    timeout: -1s\n", wantErr: observability.ErrInvalidShutdownTimeout},
+		{name: "negative_trace_export_timeout", keys: "  trace:\n    export:\n      timeout: -1s\n", wantErr: observability.ErrInvalidExportTimeout},
+		{name: "negative_trace_batch_timeout", keys: "  trace:\n    batch:\n      timeout: -1s\n", wantErr: observability.ErrInvalidBatchTimeout},
+		{name: "negative_metrics_interval", keys: "  metrics:\n    interval: -1s\n", wantErr: observability.ErrInvalidMetricsInterval},
+		{name: "negative_logs_batch_timeout", keys: "  logs:\n    batch:\n      timeout: -1s\n", wantErr: observability.ErrInvalidBatchTimeout},
+		{
+			name:    "negative_attempt_timeout_on_otlp_http",
+			keys:    "  trace:\n    endpoint: http://localhost:4318\n    export:\n      attempt:\n        timeout: -1s\n",
+			wantErr: observability.ErrInvalidExportAttemptTimeout,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadConfigFromYAML(t, observabilityYAML(true, tt.keys))
+			bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+			constructed := false
+			bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
+				constructed = true
+				return &testObservabilityProvider{}, nil
+			}
+
+			provider, err := bootstrap.initializeObservability(context.Background())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorContains(t, err, "observability configuration is invalid")
+			assert.Nil(t, provider)
+			assert.False(t, constructed, "a rejected config must not reach construction")
+
+			app, _, err := NewWithConfig(cfg, &Options{})
+			require.ErrorIs(t, err, tt.wantErr, "the App must fail to start")
+			assert.Nil(t, app)
+		})
+	}
+}
+
+// TestInitializeObservabilityIgnoresRejectedValueOutsideAnEnabledSignal pins that a value
+// Validate would reject fails nothing on a disabled signal, with observability disabled, or
+// (for export.attempt.timeout) on a signal that does not export over OTLP/HTTP.
+func TestInitializeObservabilityIgnoresRejectedValueOutsideAnEnabledSignal(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{name: "trace_disabled", yaml: observabilityYAML(true, "  trace:\n    enabled: false\n    batch:\n      timeout: -1s\n")},
+		{name: "metrics_disabled", yaml: observabilityYAML(true, "  metrics:\n    enabled: false\n    interval: -1s\n")},
+		{name: "logs_disabled", yaml: observabilityYAML(true, "  logs:\n    enabled: false\n    batch:\n      timeout: -1s\n")},
+		{
+			name: "attempt_timeout_on_grpc",
+			yaml: observabilityYAML(true, "  trace:\n    endpoint: localhost:4317\n    protocol: grpc\n    export:\n      attempt:\n        timeout: -1s\n"),
+		},
+		{
+			name: "observability_disabled",
+			yaml: observabilityYAML(false, "  shutdown:\n    timeout: -1s\n  trace:\n    export:\n      timeout: -1s\n"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadConfigFromYAML(t, tt.yaml)
+			bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+			want := &testObservabilityProvider{}
+			bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
+				return want, nil
+			}
+
+			got, err := bootstrap.initializeObservability(context.Background())
+
+			require.NoError(t, err)
+			assert.Same(t, want, got)
+		})
+	}
+}
+
+// TestInitializeObservabilityWarnsOnAttemptTimeoutOverrun pins the decision-4 WARN of ADR-182:
+// an OTLP/HTTP signal whose attempt timeout exceeds its export timeout boots with one WARN
+// naming the signal and both values; equal values and gRPC signals stay silent.
+func TestInitializeObservabilityWarnsOnAttemptTimeoutOverrun(t *testing.T) {
+	const overrunMsg = "export attempt timeout exceeds the export timeout"
+	tests := []struct {
+		name     string
+		keys     string
+		disabled bool
+		want     []recEvent
+	}{
+		{
+			name: "attempt_above_export_on_otlp_http",
+			keys: "  trace:\n    endpoint: http://localhost:4318\n    export:\n      timeout: 5s\n      attempt:\n        timeout: 10s\n" +
+				"  metrics:\n    enabled: false\n  logs:\n    enabled: false\n",
+			want: []recEvent{{
+				level: "warn",
+				str:   map[string]string{"signal": "trace"},
+				dur:   map[string]time.Duration{"export_attempt_timeout": 10 * time.Second, "export_timeout": 5 * time.Second},
+			}},
+		},
+		{
+			name: "equal_values",
+			keys: "  trace:\n    endpoint: http://localhost:4318\n    export:\n      timeout: 10s\n      attempt:\n        timeout: 10s\n",
+		},
+		{
+			name: "attempt_above_export_on_grpc",
+			keys: "  trace:\n    endpoint: localhost:4317\n    protocol: grpc\n    export:\n      timeout: 5s\n      attempt:\n        timeout: 10s\n",
+		},
+		{
+			name:     "observability_disabled",
+			keys:     "  trace:\n    endpoint: http://localhost:4318\n    export:\n      timeout: 5s\n      attempt:\n        timeout: 10s\n",
+			disabled: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadConfigFromYAML(t, observabilityYAML(!tt.disabled, tt.keys))
+			rec := &recLogger{}
+			bootstrap := newAppBootstrap(cfg, rec, &Options{})
+			bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
+				return &testObservabilityProvider{}, nil
+			}
+
+			_, err := bootstrap.initializeObservability(context.Background())
+			require.NoError(t, err)
+
+			got := rec.linesWith(overrunMsg)
+			require.Len(t, got, len(tt.want))
+			for i, w := range tt.want {
+				assert.Equal(t, w.level, got[i].level)
+				assert.Equal(t, w.str["signal"], got[i].str["signal"])
+				assert.Equal(t, w.dur, got[i].dur)
+			}
+		})
+	}
+}
+
 // TestInitializeObservabilityThreadsBudgetContext verifies that when
 // app.startup.observability is positive, the construction seam receives a
 // non-nil context whose deadline is set roughly the budget into the future.
@@ -764,9 +922,10 @@ observability:
 }
 
 // TestInitializeObservabilityConstructorErrorFallsBackToNoop verifies that when
-// the construction seam returns an error, initializeObservability installs the
-// no-op fallback provider (functional tracer/meter providers, nil logger
-// provider) and logs a WARN rather than crashing.
+// the construction seam returns an error for a config Validate accepts (an
+// environment failure), initializeObservability installs the no-op fallback
+// provider (functional tracer/meter providers, nil logger provider) and logs a
+// WARN rather than failing startup.
 func TestInitializeObservabilityConstructorErrorFallsBackToNoop(t *testing.T) {
 	cfg := loadConfigFromYAML(t, `
 app:

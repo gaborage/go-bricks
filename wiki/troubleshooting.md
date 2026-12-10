@@ -227,6 +227,16 @@ This is the opposite direction from the database pool rule in [Connection Pool I
 
 # Noisy [OBSERVABILITY] debug logs
 # → Unset GOBRICKS_DEBUG environment variable
+
+# Startup fails: "observability configuration is invalid: <cause>"
+# → Fix the key the cause names (e.g. "trace: ... must not be negative");
+#   see wiki/observability.md#export-timeouts and ADR-182
+# → "<signal>: observability: invalid endpoint format for protocol": a gRPC
+#   endpoint with an http://, https:// or grpc:// scheme (use host:port), or
+#   an HTTP endpoint without http:// or https://
+
+# WARN "Observability export attempt timeout exceeds the export timeout"
+# → The service runs; see wiki/observability.md#export-timeouts
 ```
 
 ### gRPC error: "frame header looked like an HTTP/1.1 header" (New Relic)
@@ -242,8 +252,9 @@ ERROR: rpc error: code = Unavailable desc = connection error: desc = "error read
 **Solutions:**
 
 1. Using port 4318 with `protocol: grpc` → WRONG (4318 is HTTP port). Change endpoint to `otlp.nr-data.net:4317` (gRPC port).
-2. Using `https://` scheme with gRPC protocol → WRONG (gRPC doesn't accept scheme). Use `otlp.nr-data.net:4317` (no `https://`).
-3. Missing TLS configuration → Check `insecure: false` (New Relic requires TLS).
+2. Missing TLS configuration → Check `insecure: false` (New Relic requires TLS).
+
+An `http://`, `https://` or `grpc://` prefix on a gRPC endpoint no longer reaches this error: startup fails first (see "Startup fails" above).
 
 **Correct New Relic gRPC config:**
 

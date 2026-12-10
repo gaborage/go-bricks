@@ -303,13 +303,7 @@ func CreateUpDownCounter(meter metric.Meter, name, description string, opts ...m
 // Metrics-specific fields take precedence, otherwise values fall back to trace configuration,
 // and finally to library defaults.
 func (p *provider) metricsTransportSettings() (protocol string, useInsecure bool, headers map[string]string) {
-	if p.config.Metrics.Protocol != "" {
-		protocol = p.config.Metrics.Protocol
-	} else if p.config.Trace.Protocol != "" {
-		protocol = p.config.Trace.Protocol
-	} else {
-		protocol = ProtocolHTTP
-	}
+	protocol = resolvedProtocol(p.config.Metrics.Protocol, p.config.Trace.Protocol)
 
 	useInsecure = p.config.Trace.Insecure
 	if p.config.Metrics.Insecure != nil {

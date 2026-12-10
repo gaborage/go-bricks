@@ -162,6 +162,15 @@ func TestNewProviderInvalidConfig(t *testing.T) {
 			},
 			wantErr: ErrInvalidExportTimeout,
 		},
+		{
+			name: "negative_trace_batch_timeout",
+			cfg: Config{
+				Enabled: true,
+				Service: ServiceConfig{Name: testServiceName},
+				Trace:   TraceConfig{Endpoint: EndpointStdout, Batch: BatchConfig{Timeout: -time.Second}},
+			},
+			wantErr: ErrInvalidBatchTimeout,
+		},
 	}
 
 	for _, tt := range tests {

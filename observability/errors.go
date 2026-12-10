@@ -43,11 +43,17 @@ var ErrInvalidMetricsMaxBatchSize = errors.New("observability: metrics max batch
 // ErrInvalidMetricsCardinalityLimit is returned when metrics.cardinalitylimit is set to zero or less.
 var ErrInvalidMetricsCardinalityLimit = errors.New("observability: metrics cardinality limit must be positive")
 
-// ErrInvalidExportAttemptTimeout is returned when an enabled signal's export.attempt.timeout is negative.
+// ErrInvalidExportAttemptTimeout is returned when an enabled OTLP/HTTP signal's export.attempt.timeout is negative.
 var ErrInvalidExportAttemptTimeout = errors.New("observability: export attempt timeout must not be negative")
 
 // ErrInvalidExportTimeout is returned when an enabled signal's export.timeout is negative.
 var ErrInvalidExportTimeout = errors.New("observability: export timeout must not be negative")
+
+// ErrInvalidBatchTimeout is returned when an enabled trace or logs signal's batch.timeout is negative.
+var ErrInvalidBatchTimeout = errors.New("observability: batch timeout must not be negative")
+
+// ErrInvalidMetricsInterval is returned when an enabled metrics signal's metrics.interval is negative.
+var ErrInvalidMetricsInterval = errors.New("observability: interval must not be negative")
 
 // ErrInvalidShutdownTimeout is returned when shutdown.timeout is negative.
 var ErrInvalidShutdownTimeout = errors.New("observability: shutdown timeout must not be negative")

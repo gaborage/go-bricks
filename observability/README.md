@@ -214,9 +214,9 @@ observability:
 | `trace.insecure` | bool | `false` | Use insecure connection (no TLS). Decides TLS alone: the endpoint scheme and `OTEL_EXPORTER_OTLP_*` endpoint/insecure variables never change it |
 | `trace.headers` | map[string]string | - | Custom headers for authentication |
 | `trace.sample.rate` | float64 | `1.0` | Sampling rate for root spans and sampled remote parents (0.0 = none, 1.0 = all); a not-sampled remote parent always drops the span (ADR-138) |
-| `trace.batch.timeout` | duration | `500ms (development/stdout) / 5s (production)` | Time to wait before sending batch |
+| `trace.batch.timeout` | duration | `500ms (development/stdout) / 5s (production)` | Time to wait before sending batch; negative values fail validation when the signal is enabled |
 | `trace.export.timeout` | duration | `10s (development/stdout) / 60s (otherwise)` | Bounds one span export by the batch processor, and is the gRPC exporter's export deadline; negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
-| `trace.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`; zero takes the default, negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `trace.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`; zero takes the default, negative values fail validation on an enabled OTLP/HTTP signal. See [Export timeouts](../wiki/observability.md#export-timeouts) |
 | `trace.max.queue.size` | int | `2048` | Maximum buffered spans |
 | `trace.max.batch.size` | int | `512` | Maximum spans per batch |
 
@@ -229,9 +229,9 @@ observability:
 | `metrics.protocol` | string | Fallback to `trace.protocol` or `"http"` | OTLP protocol for metrics transport |
 | `metrics.insecure` | bool | Fallback to `trace.insecure` | Use insecure connection (no TLS); decides TLS alone, like `trace.insecure` |
 | `metrics.headers` | map[string]string | Fallback to `trace.headers` | Custom headers for metrics authentication |
-| `metrics.interval` | duration | `10s` | Metric export interval |
+| `metrics.interval` | duration | `10s` | Metric export interval; negative values fail validation when the signal is enabled |
 | `metrics.export.timeout` | duration | `10s (development/stdout) / 60s (otherwise)` | Bounds one metric export by the periodic reader, and is the gRPC exporter's export deadline; negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
-| `metrics.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_METRICS_TIMEOUT`; zero takes the default, negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `metrics.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_METRICS_TIMEOUT`; zero takes the default, negative values fail validation on an enabled OTLP/HTTP signal. See [Export timeouts](../wiki/observability.md#export-timeouts) |
 | `metrics.max.batch.size` | int | `0` (no cap) | Maximum metric data points per Export call. `0` passes no cap, unlike `trace.max.batch.size` and `logs.max.batch.size`, where `0` becomes 512, so `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` applies when set; a positive key wins. Negative values fail validation. Timeouts per batch: [Export timeouts](../wiki/observability.md#export-timeouts) |
 | `metrics.cardinalitylimit` | int | unset (the SDK default 2000) | Attribute sets each instrument keeps per reader: a limit of L keeps L-1 sets plus one `otel.metric.overflow=true` series, a lifetime cap for synchronous instruments under cumulative temporality and a per-cycle cap for counters and histograms under delta (UpDownCounters and gauges stay cumulative). Unset passes no option, the one metrics key without an explicit default; no environment variable changes it. Zero or negative fails validation: there is no unlimited mode |
 
@@ -240,7 +240,7 @@ observability:
 | Field | Type | Default | Description |
 | ------- | ------ | --------- | ------------- |
 | `logs.export.timeout` | duration | `10s (development/stdout) / 60s (otherwise)` | Bounds one log export by the batch processor, and is the gRPC exporter's export deadline; negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
-| `logs.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_LOGS_TIMEOUT`; zero takes the default, negative values fail validation when the signal is enabled. See [Export timeouts](../wiki/observability.md#export-timeouts) |
+| `logs.export.attempt.timeout` | duration | `10s` | OTLP/HTTP only: bounds each attempt, replacing `OTEL_EXPORTER_OTLP_TIMEOUT`/`OTEL_EXPORTER_OTLP_LOGS_TIMEOUT`; zero takes the default, negative values fail validation on an enabled OTLP/HTTP signal. See [Export timeouts](../wiki/observability.md#export-timeouts) |
 
 **Logs:** `logs.insecure` does not inherit `trace.insecure`: it defaults to `false` on its own.
 
@@ -384,11 +384,12 @@ observability:
 ### No Traces Appearing
 
 1. **Check observability is enabled**: `observability.enabled: true`
-2. **Verify service name**: `observability.service.name` is set
-3. **Check sampling rate**: `trace.sample.rate > 0.0`
-4. **Check upstream sampling**: a request whose `traceparent` ends in `-00` (not sampled) drops this service's spans at any rate
-5. **Verify endpoint**: OTLP collector is reachable
-6. **Check logs**: Look for initialization or export errors
+2. **Check sampling rate**: `trace.sample.rate > 0.0`
+3. **Check upstream sampling**: a request whose `traceparent` ends in `-00` (not sampled) drops this service's spans at any rate
+4. **Verify endpoint**: OTLP collector is reachable
+5. **Check logs**: Look for initialization or export errors
+
+A missing `observability.service.name` is not on this list: `Validate` rejects it, so `NewProvider` returns an error and an App fails to start.
 
 ### Connection Errors
 
@@ -398,10 +399,11 @@ Error: failed to initialize Trace provider: failed to create trace exporter
 
 **Solutions:**
 
-- Verify endpoint format: gRPC takes `host:port` with no scheme; HTTP takes `http(s)://host:port` plus an optional path used exactly (`/v1/traces`, or a gateway's full path such as `/otlp/v1/traces`)
 - Check protocol matches endpoint (HTTP=4318, gRPC=4317)
 - Ensure firewall allows outbound connections
 - For TLS, verify certificates or set `insecure: true` for testing
+
+A malformed endpoint never gets this far: `Validate` rejects it (`invalid endpoint format for protocol`, prefixed with the signal), which fails App startup. gRPC takes `host:port` with no scheme; HTTP takes `http(s)://host:port` plus an optional path used exactly (`/v1/traces`, or a gateway's full path such as `/otlp/v1/traces`).
 
 ### Memory Issues
 

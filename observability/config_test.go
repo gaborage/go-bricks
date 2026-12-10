@@ -1703,24 +1703,105 @@ type timeoutKey struct {
 }
 
 func TestConfigValidateExportTimeout(t *testing.T) {
-	assertTimeoutKeyValidation(t, ErrInvalidExportTimeout, []timeoutKey{
+	assertTimeoutKeyValidation(t, ErrInvalidExportTimeout, EndpointStdout, []timeoutKey{
 		{signal: "trace", set: func(c *Config, d time.Duration) { c.Trace.Export.Timeout = d }},
 		{signal: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Export.Timeout = d }},
 		{signal: "logs", set: func(c *Config, d time.Duration) { c.Logs.Export.Timeout = d }},
 	})
 }
 
+// attemptTimeoutKeys sets each signal's export.attempt.timeout.
+var attemptTimeoutKeys = []timeoutKey{
+	{signal: "trace", set: func(c *Config, d time.Duration) { c.Trace.Export.Attempt.Timeout = d }},
+	{signal: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Export.Attempt.Timeout = d }},
+	{signal: "logs", set: func(c *Config, d time.Duration) { c.Logs.Export.Attempt.Timeout = d }},
+}
+
 func TestConfigValidateExportAttemptTimeout(t *testing.T) {
-	assertTimeoutKeyValidation(t, ErrInvalidExportAttemptTimeout, []timeoutKey{
-		{signal: "trace", set: func(c *Config, d time.Duration) { c.Trace.Export.Attempt.Timeout = d }},
-		{signal: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Export.Attempt.Timeout = d }},
-		{signal: "logs", set: func(c *Config, d time.Duration) { c.Logs.Export.Attempt.Timeout = d }},
+	assertTimeoutKeyValidation(t, ErrInvalidExportAttemptTimeout, testOTLPHTTPEndpoint, attemptTimeoutKeys)
+}
+
+// TestConfigValidateExportAttemptTimeoutIgnoredOffOTLPHTTP pins that only the OTLP/HTTP
+// exporter's attempt timeout is judged: gRPC and stdout signals never read the key.
+func TestConfigValidateExportAttemptTimeoutIgnoredOffOTLPHTTP(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+		protocol string
+	}{
+		{name: "grpc_signal", endpoint: testOTLPGRPCEndpoint, protocol: ProtocolGRPC},
+		{name: "stdout_signal", endpoint: EndpointStdout},
+	}
+
+	for _, tt := range tests {
+		for _, key := range attemptTimeoutKeys {
+			t.Run(tt.name+"_"+key.signal, func(t *testing.T) {
+				cfg := Config{
+					Enabled: true,
+					Service: ServiceConfig{Name: testServiceName},
+					Trace:   TraceConfig{Endpoint: tt.endpoint, Protocol: tt.protocol},
+					Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: tt.endpoint},
+					Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: tt.endpoint},
+				}
+				key.set(&cfg, -time.Second)
+				assert.NoError(t, cfg.Validate())
+			})
+		}
+	}
+}
+
+func TestConfigValidateBatchTimeoutsAndMetricsInterval(t *testing.T) {
+	assertTimeoutKeyValidation(t, ErrInvalidBatchTimeout, EndpointStdout, []timeoutKey{
+		{signal: "trace", set: func(c *Config, d time.Duration) { c.Trace.Batch.Timeout = d }},
+		{signal: "logs", set: func(c *Config, d time.Duration) { c.Logs.Batch.Timeout = d }},
+	})
+	assertTimeoutKeyValidation(t, ErrInvalidMetricsInterval, EndpointStdout, []timeoutKey{
+		{signal: "metrics", set: func(c *Config, d time.Duration) { c.Metrics.Interval = d }},
 	})
 }
 
+func TestConfigValidateTimingErrorsNameTheSignalOnce(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*Config)
+		want string
+	}{
+		{
+			name: "trace_batch_timeout",
+			set:  func(c *Config) { c.Trace.Batch.Timeout = -time.Second },
+			want: "trace: observability: batch timeout must not be negative",
+		},
+		{
+			name: "logs_batch_timeout",
+			set:  func(c *Config) { c.Logs.Batch.Timeout = -time.Second },
+			want: "logs: observability: batch timeout must not be negative",
+		},
+		{
+			name: "metrics_interval",
+			set:  func(c *Config) { c.Metrics.Interval = -time.Second },
+			want: "metrics: observability: interval must not be negative",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{
+				Enabled: true,
+				Service: ServiceConfig{Name: testServiceName},
+				Trace:   TraceConfig{Endpoint: EndpointStdout},
+				Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
+				Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
+			}
+			tt.set(&cfg)
+			assert.EqualError(t, cfg.Validate(), tt.want)
+		})
+	}
+}
+
 // assertTimeoutKeyValidation pins that Validate rejects a negative value of each key with wantErr
-// and accepts zero, a positive value, and a negative value on a disabled signal.
-func assertTimeoutKeyValidation(t *testing.T, wantErr error, keys []timeoutKey) {
+// and accepts zero, a positive value, and a negative value on a disabled signal. Every signal
+// exports to endpoint over the default protocol.
+func assertTimeoutKeyValidation(t *testing.T, wantErr error, endpoint string, keys []timeoutKey) {
 	t.Helper()
 	disableSignal := map[string]func(*Config){
 		"trace":   func(c *Config) { c.Trace.Enabled = BoolPtr(false) },
@@ -1745,8 +1826,9 @@ func assertTimeoutKeyValidation(t *testing.T, wantErr error, keys []timeoutKey) 
 				cfg := Config{
 					Enabled: true,
 					Service: ServiceConfig{Name: testServiceName},
-					Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
-					Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
+					Trace:   TraceConfig{Endpoint: endpoint},
+					Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: endpoint},
+					Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: endpoint},
 				}
 				key.set(&cfg, tt.timeout)
 				if tt.disabled {
@@ -1980,5 +2062,160 @@ func configTagChildKey(prefix, name string) string {
 		return name
 	default:
 		return prefix + "." + name
+	}
+}
+
+// TestConfigValidateSkipsDisabledTrace pins that a disabled trace signal's keys never fail
+// Validate, the same gate metrics and logs already have.
+func TestConfigValidateSkipsDisabledTrace(t *testing.T) {
+	cfg := Config{
+		Enabled: true,
+		Service: ServiceConfig{Name: testServiceName},
+		Trace: TraceConfig{
+			Enabled:     BoolPtr(false),
+			Endpoint:    testOTLPHTTPEndpoint,
+			Protocol:    ProtocolGRPC,
+			Compression: "brotli",
+			Sample:      SampleConfig{Rate: Float64Ptr(2)},
+			Batch:       BatchConfig{Timeout: -time.Second},
+		},
+	}
+
+	assert.NoError(t, cfg.Validate())
+}
+
+// TestConfigValidateDisabledTraceProtocolStillReachesMetrics pins the one way a disabled
+// trace's keys are judged: a metrics or logs signal with no protocol of its own inherits
+// trace.protocol, and its exporter is built with it.
+func TestConfigValidateDisabledTraceProtocolStillReachesMetrics(t *testing.T) {
+	cfg := Config{
+		Enabled: true,
+		Service: ServiceConfig{Name: testServiceName},
+		Trace:   TraceConfig{Enabled: BoolPtr(false), Protocol: ProtocolGRPC},
+		Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: testOTLPHTTPEndpoint},
+	}
+
+	err := cfg.Validate()
+
+	require.ErrorIs(t, err, ErrInvalidEndpointFormat)
+	assert.ErrorContains(t, err, "metrics:")
+}
+
+func TestConfigAttemptTimeoutOverruns(t *testing.T) {
+	tests := []struct {
+		name     string
+		enabled  bool
+		endpoint string
+		protocol string
+		attempt  time.Duration
+		export   time.Duration
+		want     []AttemptTimeoutOverrun
+	}{
+		{
+			name: "attempt_above_export_on_otlp_http", enabled: true, endpoint: testOTLPHTTPEndpoint,
+			attempt: 10 * time.Second, export: 5 * time.Second,
+			want: []AttemptTimeoutOverrun{
+				{Signal: "trace", Attempt: 10 * time.Second, Export: 5 * time.Second},
+				{Signal: "metrics", Attempt: 10 * time.Second, Export: 5 * time.Second},
+				{Signal: "logs", Attempt: 10 * time.Second, Export: 5 * time.Second},
+			},
+		},
+		{name: "equal_values", enabled: true, endpoint: testOTLPHTTPEndpoint, attempt: 5 * time.Second, export: 5 * time.Second},
+		{name: "attempt_below_export", enabled: true, endpoint: testOTLPHTTPEndpoint, attempt: time.Second, export: 5 * time.Second},
+		{
+			name: "grpc_signal", enabled: true, endpoint: testOTLPGRPCEndpoint, protocol: ProtocolGRPC,
+			attempt: 10 * time.Second, export: 5 * time.Second,
+		},
+		{name: "stdout_signal", enabled: true, endpoint: EndpointStdout, attempt: 10 * time.Second, export: 5 * time.Second},
+		{name: "observability_disabled", endpoint: testOTLPHTTPEndpoint, attempt: 10 * time.Second, export: 5 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			export := ExportConfig{Timeout: tt.export, Attempt: AttemptConfig{Timeout: tt.attempt}}
+			cfg := Config{
+				Enabled: tt.enabled,
+				Trace:   TraceConfig{Endpoint: tt.endpoint, Protocol: tt.protocol, Export: export},
+				Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: tt.endpoint, Export: MetricsExportConfig(export)},
+				Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: tt.endpoint, Export: export},
+			}
+
+			assert.Equal(t, tt.want, cfg.AttemptTimeoutOverruns())
+		})
+	}
+}
+
+// TestConfigAttemptTimeoutOverrunsSkipsDisabledSignal pins that only an enabled signal is listed.
+func TestConfigAttemptTimeoutOverrunsSkipsDisabledSignal(t *testing.T) {
+	export := ExportConfig{Timeout: time.Second, Attempt: AttemptConfig{Timeout: 2 * time.Second}}
+	cfg := Config{
+		Enabled: true,
+		Trace:   TraceConfig{Enabled: BoolPtr(false), Endpoint: testOTLPHTTPEndpoint, Export: export},
+		Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: testOTLPHTTPEndpoint, Export: export},
+	}
+
+	assert.Equal(t, []AttemptTimeoutOverrun{{Signal: "logs", Attempt: 2 * time.Second, Export: time.Second}},
+		cfg.AttemptTimeoutOverruns())
+}
+
+func TestConfigValidateTransportAndCompressionErrorsNameTheSignal(t *testing.T) {
+	tests := []struct {
+		name    string
+		set     func(*Config)
+		wantErr error
+		want    string
+	}{
+		{
+			name:    "trace_grpc_with_url_scheme",
+			set:     func(c *Config) { c.Trace.Endpoint, c.Trace.Protocol = "https://collector:4317", ProtocolGRPC },
+			wantErr: ErrInvalidEndpointFormat,
+			want:    "trace: observability: invalid endpoint format for protocol",
+		},
+		{
+			name:    "metrics_http_without_scheme",
+			set:     func(c *Config) { c.Metrics.Endpoint = "collector:4318" },
+			wantErr: ErrInvalidEndpointFormat,
+			want:    "metrics: observability: invalid endpoint format for protocol",
+		},
+		{
+			name:    "trace_unknown_compression",
+			set:     func(c *Config) { c.Trace.Compression = "brotli" },
+			wantErr: ErrInvalidCompression,
+			want:    "trace: observability: compression must be either 'gzip' or 'none'",
+		},
+		{
+			name:    "metrics_unknown_compression",
+			set:     func(c *Config) { c.Metrics.Compression = "brotli" },
+			wantErr: ErrInvalidCompression,
+			want:    "metrics: observability: compression must be either 'gzip' or 'none'",
+		},
+		{
+			name:    "logs_unknown_compression",
+			set:     func(c *Config) { c.Logs.Compression = "brotli" },
+			wantErr: ErrInvalidCompression,
+			want:    "logs: observability: compression must be either 'gzip' or 'none'",
+		},
+		{
+			name:    "logs_unknown_protocol",
+			set:     func(c *Config) { c.Logs.Endpoint, c.Logs.Protocol = testOTLPHTTPEndpoint, "udp" },
+			wantErr: ErrInvalidProtocol,
+			want:    "logs: observability: protocol must be either 'http' or 'grpc'",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{
+				Enabled: true,
+				Service: ServiceConfig{Name: testServiceName},
+				Trace:   TraceConfig{Endpoint: EndpointStdout},
+				Metrics: MetricsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
+				Logs:    LogsConfig{Enabled: BoolPtr(true), Endpoint: EndpointStdout},
+			}
+			tt.set(&cfg)
+			err := cfg.Validate()
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.EqualError(t, err, tt.want)
+		})
 	}
 }
