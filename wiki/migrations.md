@@ -17968,11 +17968,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   config:`; then, with `observability.enabled` true, grep every configuration source for a
   negative `observability.trace.batch.timeout`, `observability.logs.batch.timeout` or
   `observability.metrics.interval` (env `OBSERVABILITY_TRACE_BATCH_TIMEOUT`,
-  `OBSERVABILITY_LOGS_BATCH_TIMEOUT`, `OBSERVABILITY_METRICS_INTERVAL`), which v0.74.0 accepted;
+  `OBSERVABILITY_LOGS_BATCH_TIMEOUT`, `OBSERVABILITY_METRICS_INTERVAL`), which v0.74.0 accepted,
+  and check the same three fields (`Trace.Batch.Timeout`, `Logs.Batch.Timeout`,
+  `Metrics.Interval`) wherever code builds an `observability.Config` and calls `Validate`
+  (`git grep -nE 'observability\.Config\{' -- '*.go'`);
   plus `git grep -nE '[=!]= *observability\.ErrInvalid(Protocol|EndpointFormat|Compression)' -- '*.go'`
   and any assertion on those three errors' text.
-- gate: match = the WARN or a negative key on an enabled signal, or a comparison the grep or the
-  text search finds. no-match = none of the three.
+- gate: match = the WARN, a negative value on an enabled signal (from a key or a hand-built
+  `Config`), or a comparison the grep or the text search finds. no-match = none of the three.
 - scope: the App bootstrap's observability step and `observability.Config.Validate`; new
   sentinels `observability.ErrInvalidBatchTimeout` (trace and logs) and
   `ErrInvalidMetricsInterval`; `Validate`'s protocol, endpoint and compression errors now carry
