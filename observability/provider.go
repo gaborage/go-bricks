@@ -558,8 +558,8 @@ func (p *provider) ShouldDisableStdout() bool {
 // ctx can shorten the bound, never lengthen it.
 //
 // Only the first call shuts the signals down. A later call waits for it, within
-// its own bound, and returns the first call's result, or its own context's error
-// if that ends first.
+// its own bound, and returns the first call's result once that call has finished,
+// even on an ended context; otherwise an error wrapping its own context's error.
 func (p *provider) Shutdown(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, p.shutdownTimeout())
 	defer cancel()
@@ -574,18 +574,17 @@ func (p *provider) Shutdown(ctx context.Context) error {
 	p.mu.Unlock()
 
 	if !first {
-		// A finished shutdown wins over an ended ctx, which a two-way select would pick at random.
 		select {
 		case <-done:
-			return p.shutdownErr
-		default:
-		}
-		select {
-		case <-done:
-			return p.shutdownErr
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for the shutdown in progress: %w", ctx.Err())
+			// A finished shutdown wins over an ended ctx: with both ready, select picks at random.
+			select {
+			case <-done:
+			default:
+				return fmt.Errorf("waiting for the shutdown in progress: %w", ctx.Err())
+			}
 		}
+		return p.shutdownErr
 	}
 
 	defer close(done)

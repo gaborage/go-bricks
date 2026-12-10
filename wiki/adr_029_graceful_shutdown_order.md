@@ -14,8 +14,9 @@
 > floor for the teardown, since a floor would eat the hard-stop headroom; a final export that
 > needs longer than the bound is cut (raise the key, which `server.timeout.shutdown` still caps).
 > Only the first `Shutdown` call reaches the SDK: a concurrent or later caller waits for it
-> within its own bound and returns the first call's result, or its own context's error if that
-> ends first, where the pinned SDK's meter provider held a second caller until the first call
+> within its own bound and returns the first call's result once that call has finished, even
+> on an ended context, and otherwise an error wrapping its own context's error, where the
+> pinned SDK's meter provider held a second caller until the first call
 > returned. See `[C75.11]` in [migrations.md](migrations.md) and
 > [observability.md](observability.md#export-timeouts).
 >
