@@ -17957,7 +17957,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   Repoint a log query or alert on the two removed lines to `Observability shutdown failed`.
 - verify: stop the service under load with the collector reachable: the last telemetry before
   the stop lands, and, unless `logs.disablestdout` is true, no `Observability shutdown failed`
-  WARN.
+  WARN. Where you repointed a log query or alert, stop it once more with the collector
+  unreachable: the WARN is logged once the bound passes and the query or alert matches it. Where
+  a helper call hands a custom `Provider` a positive timeout, test that the call returns at that
+  timeout when the provider's `Shutdown` blocks.
 - ref: [ADR-029](adr_029_graceful_shutdown_order.md) (amended 2026-12-09) ·
   `observability/provider.go` (`Shutdown`) · `app/lifecycle.go` (`shutdownObservability`)
 
