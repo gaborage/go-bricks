@@ -17860,8 +17860,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   bound, not necessarily the `Shutdown` one: with no exporter deadline and a `Shutdown` context
   that has a deadline, as the App's does, the final export at `Shutdown` ran until that context
   ended, and the key now bounds it (a 60s key with 120s
-  left on the shutdown context: up to 120s before, 60s now, and since C75.11 never past
-  `observability.shutdown.timeout`). With a positive variable above the key, on a metrics signal one key cannot keep both the
+  left on the shutdown context: up to 120s before, 60s now; since C75.11 that context holds
+  `observability.shutdown.timeout` at most). With a positive variable above the key, on a metrics signal one key cannot keep both the
   periodic and `ForceFlush` bound (the smaller) and the `Shutdown` bound (the variable): the
   smaller keeps the first and shortens the second, the variable keeps the second and lengthens
   the first. A variable at or below the key was both bounds, and as the key it keeps both. Move the variable's value to the attempt key of every OTLP/HTTP signal that read it (C75.4), before
@@ -17957,9 +17957,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - verify: stop the service under load with the collector reachable: the last telemetry before
   the stop lands, and, unless `logs.disablestdout` is true, no `Observability shutdown failed`
   WARN. Where you repointed a log query or alert, stop it once more with the collector
-  unreachable: the WARN is logged once the bound passes and the query or alert matches it. Where
+  unreachable and a log sink that carries the WARN (not `logs.disablestdout: true`): the WARN is
+  logged once the bound passes and the query or alert matches it. Where
   a helper call hands a custom `Provider` a positive timeout, test that the call returns at that
-  timeout when the provider's `Shutdown` blocks.
+  timeout when the provider's `Shutdown` blocks and honors context cancellation. The helper does
+  not bound a `Shutdown` that ignores its context.
 - ref: [ADR-029](adr_029_graceful_shutdown_order.md) (amended 2026-12-09) ·
   `observability/provider.go` (`Shutdown`) · `app/lifecycle.go` (`shutdownObservability`)
 
