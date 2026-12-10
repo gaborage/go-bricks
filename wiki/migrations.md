@@ -17944,7 +17944,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `observability.shutdown.timeout` (5s by default; zero takes the default, a negative value
   fails `Validate`, and so startup, C75.12); the caller's context can shorten the bound, never lengthen it. A final
   export that needs longer is cut, with the WARN `Observability shutdown failed; telemetry may
-  have been lost`, which reaches no sink under `logs.disablestdout: true`. A concurrent or later `Shutdown` waits for the first call within its own
+  have been lost`, which reaches no sink under `logs.disablestdout: true`. A final trace batch
+  the collector rejects, which the removed flush reported with `Failed to flush observability
+  data`, is now reported only by the SDK, through the OpenTelemetry error handler (stderr by
+  default), like any other failed trace or log export. A concurrent or later `Shutdown` waits for the first call within its own
   bound ([observability.md](observability.md#export-timeouts)).
 - apply: where a final export needs more than 5s, set `observability.shutdown.timeout` to cover
   it, and keep `server.timeout.shutdown` above it plus the earlier phases, since that still caps
@@ -17956,7 +17959,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   that context ends. Match a timed-out shutdown of the framework's provider with
   `errors.Is(err, context.DeadlineExceeded)` instead of `ErrShutdownTimeout`; a custom
   `Provider` returns whatever its own `Shutdown` does.
-  Repoint a log query or alert on the two removed lines to `Observability shutdown failed`.
+  Repoint a log query or alert on the two removed lines to `Observability shutdown failed`, and
+  for a rejected final export to the OpenTelemetry error handler's output as well.
 - verify: stop the service under load with the collector reachable: the last telemetry before
   the stop lands, and, unless `logs.disablestdout` is true, no `Observability shutdown failed`
   WARN. Check each repointed log query or alert against the literal message `Observability
