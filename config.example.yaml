@@ -398,6 +398,13 @@ observability:
   # Default: "development"
   environment: "production"
 
+  # shutdown.timeout bounds the provider's shutdown (semantics:
+  # wiki/observability.md#export-timeouts).
+  # Can be overridden by environment variable: OBSERVABILITY_SHUTDOWN_TIMEOUT
+  # Default: 5s
+  # shutdown:
+  #   timeout: 5s
+
   # trace section configures distributed tracing
   trace:
     # enabled controls whether tracing is active.

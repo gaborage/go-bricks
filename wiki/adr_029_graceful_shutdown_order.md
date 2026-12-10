@@ -3,15 +3,36 @@
 **Status:** Accepted
 **Date:** 2026-06-10
 
+> **Amended (2026-12-09, the observability phase is bounded — breaking):** phase 4 makes one
+> `Provider.Shutdown` call; the separate `ForceFlush` is gone, because `Shutdown` exports what is
+> pending. `Provider.Shutdown` bounds itself by `observability.shutdown.timeout` (5s by default):
+> the caller's context can shorten the bound, never lengthen it, as the consumer stop's 5s cap
+> does (2026-09-30 amendment), so a collector that is gone no longer holds the phase to the end
+> of `server.timeout.shutdown`. The closers take no context, so the bound protects the total
+> shutdown time and the headroom before the hard stop; it is not a closer budget. Accepted
+> limit: the earlier phases still spend from the same shutdown context, and nothing reserves a
+> floor for the teardown, since a floor would eat the hard-stop headroom; a final export that
+> needs longer than the bound is cut (raise the key, which `server.timeout.shutdown` still caps).
+> Also accepted: a final trace batch the collector rejects is no longer a framework WARN, since
+> the SDK's span processor hands that error to the OpenTelemetry error handler at `Shutdown`,
+> where `ForceFlush` returned it.
+> Only the first `Shutdown` call reaches the SDK: a concurrent or later caller waits for it
+> within its own bound and returns the first call's result once that call has finished, even
+> on an ended context, and otherwise an error wrapping its own context's error, where the
+> pinned SDK's meter provider held a second caller until the first call
+> returned. See `[C75.11]` in [migrations.md](migrations.md) and
+> [observability.md](observability.md#export-timeouts).
+>
 > **Amended (2026-12-08, the signals flush concurrently):** inside phase 4, `Provider.ForceFlush`
 > and `Provider.Shutdown` run the trace, meter and logger providers concurrently, each with the
 > caller's whole context, and join their errors in that fixed order, so a signal whose collector
 > is down no longer costs the others their flush; before, they ran one after another, and the
-> signals after a blocked one got an expired context. The App still calls `ForceFlush` and then
-> `Shutdown` on one shutdown context, so after a signal has held the flush to the deadline,
-> `Shutdown` runs on an expired context and telemetry emitted after the flush is not guaranteed
-> to be exported: the trace and logger providers return before shutting down their batch
-> processors, and the periodic reader's final collection and export run on the expired context.
+> signals after a blocked one got an expired context. Until the 2026-12-09 amendment above, the
+> App called `ForceFlush` and then `Shutdown` on one shutdown context, so after a signal had held
+> the flush to the deadline, `Shutdown` ran on an expired context and telemetry emitted after the
+> flush was not guaranteed to be exported: the trace and logger providers returned before
+> shutting down their batch processors, and the periodic reader's final collection and export
+> ran on the expired context.
 > The signals also no longer flush in trace, meter, logger order, so metrics that another
 > signal's final export records (the SDK's experimental self-observability instruments under
 > `OTEL_GO_X_OBSERVABILITY`) may miss the meter's final collection, and the logger no longer
@@ -78,7 +99,7 @@ Reorder `App.Shutdown` to stop **inbound work first**, then tear down what it de
 1. **HTTP server** — stop accepting new requests; drain in-flight handlers.
 2. **AMQP consumers** — stop delivering new messages (new `App.shutdownConsumers()` → `Manager.StopConsumers()`), *without* closing connections. Since the 2026-09-30 amendment the phase passes its context and joins in-flight handlers within it, capped at 5s.
 3. **modules** — no new HTTP requests or AMQP deliveries are admitted, and since the 2026-09-30 amendment no AMQP handler is still running unless the consumer join ran out of its window; no fresh work is handed to modules being torn down.
-4. **observability** — flush and shut down, best-effort: failures are warned, never folded into the shutdown error (2026-08-29 amendment above).
+4. **observability** — one `Provider.Shutdown` call, bounded by `observability.shutdown.timeout` (2026-12-09 amendment above), best-effort: failures are warned, never folded into the shutdown error (2026-08-29 amendment above).
 5. **closers** (DB pools, messaging connections). Manager cleanup loops were a separate phase
    here until [ADR-067](adr_067_lifecycle_slots.md); each manager now stops its own sweep in
    `Close()`, which the closers still run last.

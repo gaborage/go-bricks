@@ -114,7 +114,12 @@ type provider struct {
 	tracerProvider *sdktrace.TracerProvider
 	meterProvider  *sdkmetric.MeterProvider
 	loggerProvider *sdklog.LoggerProvider
-	mu             sync.Mutex
+
+	// mu guards shutdownDone, which the first Shutdown creates and closes once its
+	// signals have returned, after storing their joined result in shutdownErr.
+	mu           sync.Mutex
+	shutdownDone chan struct{}
+	shutdownErr  error
 }
 
 // NewProvider creates a new observability provider based on the configuration.
@@ -548,21 +553,63 @@ func (p *provider) ShouldDisableStdout() bool {
 }
 
 // Shutdown flushes and shuts down the trace, meter and logger providers
-// concurrently, each with ctx, so a signal whose exporter holds ctx until it
-// ends cannot cost the others their final export.
+// concurrently, so a signal whose exporter holds its context until it ends cannot
+// cost the others their final export. Each gets ctx bounded by shutdown.timeout:
+// ctx can shorten the bound, never lengthen it.
+//
+// Only the first call shuts the signals down. A later call waits for it, within
+// its own bound, and returns the first call's result once that call has finished,
+// even on an ended context; otherwise an error wrapping its own context's error.
 func (p *provider) Shutdown(ctx context.Context) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, p.shutdownTimeout())
+	defer cancel()
 
-	return runConcurrently(ctx, "shutdown", p.signals(), signalProvider.Shutdown)
+	p.mu.Lock()
+	done := p.shutdownDone
+	first := done == nil
+	if first {
+		done = make(chan struct{})
+		p.shutdownDone = done
+	}
+	p.mu.Unlock()
+
+	if !first {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			// A finished shutdown wins over an ended ctx: with both ready, select picks at random.
+			select {
+			case <-done:
+			default:
+				return fmt.Errorf("waiting for the shutdown in progress: %w", ctx.Err())
+			}
+		}
+		return p.shutdownErr
+	}
+
+	defer close(done)
+	// A panic below leaves this in place for the callers waiting on done.
+	p.shutdownErr = errShutdownIncomplete
+	p.shutdownErr = runConcurrently(ctx, "shutdown", p.signals(), signalProvider.Shutdown)
+	return p.shutdownErr
+}
+
+// errShutdownIncomplete is what later Shutdown callers get when the first call panicked.
+var errShutdownIncomplete = errors.New("observability: shutdown did not complete")
+
+// shutdownTimeout is the configured shutdown bound, or its default when unset.
+func (p *provider) shutdownTimeout() time.Duration {
+	if p.config.Shutdown.Timeout > 0 {
+		return p.config.Shutdown.Timeout
+	}
+	return defaultProviderShutdownTimeout
 }
 
 // ForceFlush exports pending telemetry from the trace, meter and logger
-// providers concurrently, each with ctx.
+// providers concurrently, each with ctx. It takes no lock: the signal providers
+// are fixed at construction, and the SDK's ForceFlush calls are safe to run
+// concurrently with each other and with Shutdown.
 func (p *provider) ForceFlush(ctx context.Context) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	return runConcurrently(ctx, "flush", p.signals(), signalProvider.ForceFlush)
 }
 

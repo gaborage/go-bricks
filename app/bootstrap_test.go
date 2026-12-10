@@ -35,6 +35,9 @@ type testObservabilityProvider struct {
 	loggerProvider *sdklog.LoggerProvider
 	disableStdout  bool
 	shutdownErr    error
+	shutdownCalls  int
+	shutdownCtx    context.Context
+	flushCalls     int
 }
 
 func (m *testObservabilityProvider) TracerProvider() trace.TracerProvider {
@@ -53,11 +56,14 @@ func (m *testObservabilityProvider) ShouldDisableStdout() bool {
 	return m.disableStdout
 }
 
-func (m *testObservabilityProvider) Shutdown(context.Context) error {
+func (m *testObservabilityProvider) Shutdown(ctx context.Context) error {
+	m.shutdownCalls++
+	m.shutdownCtx = ctx
 	return m.shutdownErr
 }
 
 func (m *testObservabilityProvider) ForceFlush(context.Context) error {
+	m.flushCalls++
 	return nil
 }
 

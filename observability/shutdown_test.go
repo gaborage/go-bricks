@@ -19,6 +19,7 @@ import (
 type mockProvider struct {
 	shutdownErr    error
 	shutdownCalled bool
+	shutdownCtx    context.Context
 	flushCalled    bool
 }
 
@@ -38,8 +39,9 @@ func (m *mockProvider) ShouldDisableStdout() bool {
 	return false
 }
 
-func (m *mockProvider) Shutdown(_ context.Context) error {
+func (m *mockProvider) Shutdown(ctx context.Context) error {
 	m.shutdownCalled = true
+	m.shutdownCtx = ctx
 	return m.shutdownErr
 }
 
@@ -53,7 +55,9 @@ func TestShutdownSuccess(t *testing.T) {
 
 	err := Shutdown(mock, 1*time.Second)
 	assert.True(t, mock.shutdownCalled)
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	_, ok := mock.shutdownCtx.Deadline()
+	assert.True(t, ok, "a positive timeout bounds the provider's Shutdown")
 }
 
 func TestShutdownNilProvider(t *testing.T) {
@@ -70,20 +74,24 @@ func TestShutdownError(t *testing.T) {
 	assert.Contains(t, err.Error(), "observability shutdown failed")
 }
 
-func TestShutdownDefaultTimeout(t *testing.T) {
+func TestShutdownZeroTimeoutLeavesTheProviderBound(t *testing.T) {
 	mock := &mockProvider{}
 
-	err := Shutdown(mock, 0) // Should use DefaultShutdownTimeout
+	err := Shutdown(mock, 0)
 	assert.True(t, mock.shutdownCalled)
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	_, ok := mock.shutdownCtx.Deadline()
+	assert.False(t, ok, "observability.shutdown.timeout alone bounds the provider's Shutdown")
 }
 
 func TestShutdownNegativeTimeout(t *testing.T) {
 	mock := &mockProvider{}
 
-	err := Shutdown(mock, -1*time.Second) // Should use DefaultShutdownTimeout
+	err := Shutdown(mock, -1*time.Second)
 	assert.True(t, mock.shutdownCalled)
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	_, ok := mock.shutdownCtx.Deadline()
+	assert.False(t, ok, "observability.shutdown.timeout alone bounds the provider's Shutdown")
 }
 
 func TestMustShutdownSuccess(t *testing.T) {

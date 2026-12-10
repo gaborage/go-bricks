@@ -62,8 +62,8 @@ would also remove the exporter's deadline.
   signal's `export.timeout` ends it, up to 60s outside `development`, where it ended at 10s by
   default. While it retries the batch span and log processors export nothing else and the
   periodic metric reader starts no new collection, so each failed export holds its signal for up
-  to the whole key, and a flush against a dead collector can use the caller's whole context
-  ([ADR-029](adr_029_graceful_shutdown_order.md) amendment). To fail faster, lower the key.
+  to the whole key; at shutdown, `observability.shutdown.timeout` bounds the wait for it
+  ([ADR-029](adr_029_graceful_shutdown_order.md), 2026-12-09 amendment). To fail faster, lower the key.
 - **Breaking (silent):** `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_TIMEOUT`
   no longer reach the gRPC exporters. [C75.9](migrations.md) gives the rule for carrying a value
   into `export.timeout`, with its zero-variable and metric `Shutdown` exceptions, and the

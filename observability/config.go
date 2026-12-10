@@ -49,6 +49,9 @@ const (
 // defaultExportAttemptTimeout is the default per-attempt timeout of an OTLP/HTTP export.
 const defaultExportAttemptTimeout = 10 * time.Second
 
+// defaultProviderShutdownTimeout is the default bound on Provider.Shutdown.
+const defaultProviderShutdownTimeout = 5 * time.Second
+
 // BoolPtr returns a pointer to the provided bool value.
 // Helpful when optional boolean configuration fields are used.
 func BoolPtr(v bool) *bool {
@@ -93,6 +96,17 @@ type Config struct {
 
 	// Logs contains logging-specific configuration.
 	Logs LogsConfig `mapstructure:"logs"`
+
+	// Shutdown contains the provider's shutdown configuration.
+	Shutdown ShutdownConfig `mapstructure:"shutdown"`
+}
+
+// ShutdownConfig defines the provider's shutdown bound.
+type ShutdownConfig struct {
+	// Timeout bounds Provider.Shutdown; the caller's context can shorten it, never lengthen it.
+	// Default 5s; zero takes the default, negative values are rejected. See
+	// wiki/observability.md#export-timeouts.
+	Timeout time.Duration `mapstructure:"timeout"`
 }
 
 // ServiceConfig contains service identification metadata.
@@ -117,6 +131,10 @@ func (c *Config) ApplyDefaults() {
 	// Environment default
 	if c.Environment == "" {
 		c.Environment = EnvironmentDevelopment
+	}
+
+	if c.Shutdown.Timeout == 0 {
+		c.Shutdown.Timeout = defaultProviderShutdownTimeout
 	}
 
 	c.applyTraceDefaults()
@@ -632,6 +650,10 @@ func (c *Config) Validate() error {
 
 	if c.Service.Name == "" {
 		return ErrMissingServiceName
+	}
+
+	if c.Shutdown.Timeout < 0 {
+		return ErrInvalidShutdownTimeout
 	}
 
 	if err := c.validateTraceConfig(); err != nil {
