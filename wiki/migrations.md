@@ -17970,8 +17970,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `observability.metrics.interval` (env `OBSERVABILITY_TRACE_BATCH_TIMEOUT`,
   `OBSERVABILITY_LOGS_BATCH_TIMEOUT`, `OBSERVABILITY_METRICS_INTERVAL`), which v0.74.0 accepted,
   and check the same three fields (`Trace.Batch.Timeout`, `Logs.Batch.Timeout`,
-  `Metrics.Interval`) wherever code builds an `observability.Config` and calls `Validate`
-  (`git grep -nE 'observability\.Config\{' -- '*.go'`);
+  `Metrics.Interval`) wherever code builds an `observability.Config` for `Validate` or for a
+  provider constructor, which validates it (`git grep -nE 'observability\.Config\{' -- '*.go'`);
   plus `git grep -nE '[=!]= *observability\.ErrInvalid(Protocol|EndpointFormat|Compression)' -- '*.go'`
   and any assertion on those three errors' text.
 - gate: match = the WARN, a negative value on an enabled signal (from a key or a hand-built
@@ -17997,7 +17997,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - apply: fix the value the error names; for the three timing keys set zero (the default) or a
   positive duration. Repoint an alert that watched the no-op WARN for config mistakes to the
   failed start. Replace a `==`, `!=` or text comparison of the protocol, endpoint or compression
-  error with `errors.Is`.
+  error with `errors.Is`. Code calling `NewProvider` or `NewProviderWithContext` itself gets the
+  rejection as the returned error and must handle it (`MustNewProvider` panics).
 - verify: the service starts with no `Failed to initialize observability` WARN.
 - ref: [ADR-182](adr_182_observability_invalid_config_fails_startup.md) · `app/bootstrap.go`
   (`initializeObservability`) · `observability/config.go` (`Validate`)
