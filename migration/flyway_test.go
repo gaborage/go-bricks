@@ -1827,7 +1827,7 @@ func assertEveryVerbRefusesType(t *testing.T, dbType, schema string, shared bool
 	for verb, run := range verbs {
 		err := run()
 		require.ErrorIs(t, err, ErrUnsupportedDatabaseType, verb)
-		assert.Contains(t, err.Error(), fmt.Sprintf("database.type=%q", dbType), verb)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%q", dbType), verb)
 		for _, leaked := range []string{"secret-host", "secret_db", "tenant_user", tenantDB.Password} {
 			assert.NotContains(t, err.Error(), leaked, verb)
 		}
@@ -1863,9 +1863,9 @@ func TestRunForKeepsTheEmptyTypeRules(t *testing.T) {
 }
 
 func TestRefuseUnsupportedType(t *testing.T) {
-	assert.NoError(t, refuseUnsupportedType(nil))
-	assert.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{}))
-	assert.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{Type: config.PostgreSQL}))
-	assert.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{Type: config.Oracle}))
-	assert.ErrorIs(t, refuseUnsupportedType(&config.DatabaseConfig{Type: "postgres"}), ErrUnsupportedDatabaseType)
+	require.NoError(t, refuseUnsupportedType(nil))
+	require.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{}))
+	require.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{Type: config.PostgreSQL}))
+	require.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{Type: config.Oracle}))
+	require.ErrorIs(t, refuseUnsupportedType(&config.DatabaseConfig{Type: "postgres"}), ErrUnsupportedDatabaseType)
 }

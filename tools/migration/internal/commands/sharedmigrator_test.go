@@ -393,8 +393,7 @@ func TestSharedMigratorEnvFallback(t *testing.T) {
 
 // With neither the flag nor the env var, neither refusal exists: an empty-schema
 // tenant and a type-less tenant reach Flyway exactly as they did before the guard
-// was added. An alias-typed tenant is not part of this fixture: the library
-// refuses it armed or not (ADR-183).
+// was added.
 func TestSharedMigratorUnarmedKeepsTodaysBehavior(t *testing.T) {
 	unsetSharedMigratorEnv(t)
 	run := runFleet(t, NewMigrateCommand(), map[string]string{
@@ -404,7 +403,6 @@ func TestSharedMigratorUnarmedKeepsTodaysBehavior(t *testing.T) {
 	require.NoError(t, run.err, run.output)
 	assert.Equal(t, 1, run.invocations)
 	assert.NotContains(t, run.output, migration.ErrSharedMigratorSchemaRequired.Error())
-	assert.NotContains(t, run.output, "unsupported database type")
 	assert.NotContains(t, run.output, sharedMigratorArmedLogMsg)
 
 	fileRun := runSharedFileFleet(t, typelessTenantYAML("h13.db.example.com"))

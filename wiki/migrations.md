@@ -18057,8 +18057,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   the conf named, with the parent process's credentials when the conf interpolates
   `${env.DB_*}`; `WithSharedMigrator`'s empty-schema refusal was skipped, an explicit
   `postgresql.schema` was dropped, and the run could report success.
-- after: the verb returns `migration: unsupported database.type: database.type="postgres"
-  (supported: ["postgresql" "oracle"]; …)` and no Flyway process starts.
+- after: the verb returns `migration: database.type must be exactly a supported type:
+  unsupported database type: "postgres" (supported: [postgresql oracle])` and no Flyway process
+  starts.
 - apply: set each matched `type` to exactly `postgresql` or `oracle`, or delete it so the
   tenant inherits the runner's; set a runner's `database.type` the same way. Then review what
   the affected tenants' earlier runs migrated: they targeted the conf's database, not the
