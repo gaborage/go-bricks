@@ -18051,11 +18051,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `SEAL_PAYLOAD_UNDECODABLE` (the sealed Subject JWE). A jose-tagged route answers the peer 400
   with that code; `jose.Open`, `jose.AttachDetachedJWS` and an `httpclient` JOSE `Inbound`
   policy return a `*jose.Error` carrying it; `jose/sealed.Open`, `OpenDocument` and `Verify`
-  return an `*OpenError` carrying it; the sealed consumer nacks the delivery into the DLQ
-  without requeue, and `PublishSealed` returns a non-recoverable `messaging.SealOpenRefusedError`
-  and publishes nothing. The code is the one any other malformed compact at that door gets.
+  return an `*OpenError` carrying it; the sealed consumer nacks the delivery without requeue;
+  `PublishSealed` returns `messaging.ErrSealedBytesRejected`, whose chain carries a
+  `*messaging.SealOpenRefusedError`, and publishes nothing. The code is the one any other malformed compact at that door gets.
 - apply: the fix is on the peer's side: have it encode canonically, zeroing the spare bits
-  (every mainstream encoder does). Nothing in a go-bricks consumer's code changes.
+  (an encoder working from bytes always does). Nothing in a go-bricks consumer's code changes.
 - verify: open one captured compact from each matched peer through its door after the upgrade
   and confirm it is accepted.
 - ref: gaborage/go-bricks#2164 · [ADR-186](adr_186_jose_canonical_base64url.md) ·

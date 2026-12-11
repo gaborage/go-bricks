@@ -3186,9 +3186,9 @@ now refuses non-zero spare bits before any decode, as `ErrNotCompact` wrapping t
 whitespace stays trimmed, and the `auth` bearer verifier is unchanged. See
 [migrations.md](migrations.md) `[C75.16]`.
 
-**Key Benefits:** a compact a jose door opens has one spelling, so its trimmed outer string is a
-stable token identity; the `auth` bearer verifier is not a jose door, so a bearer denylist keys on
-`jti`.
+**Key Benefits:** a compact a jose door opens has one spelling per segment, so a re-spelled copy
+of it no longer opens; replay identity stays in the signed `jti`, and the `auth` bearer verifier is
+not a jose door, so a bearer denylist keys on `jti`.
 
 ---
 

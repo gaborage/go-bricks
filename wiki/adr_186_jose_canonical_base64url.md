@@ -43,13 +43,13 @@ spelling, the realistic case being bare-JWE mode.
 
 - **Keep the gap and document it.** Rejected: nothing said it was deliberate, and every door
   would keep accepting several outer strings for one token.
-- **A `Strict()` re-decode.** Rejected: it would decode up to 10 MiB of ciphertext twice to judge
-  one character per segment.
+- **A `Strict()` re-decode.** Rejected: it would decode every segment, ciphertext included, a
+  second time to judge one character per segment.
 - **Refuse surrounding whitespace too.** Rejected: go-jose strips it, a token read from a file
-  carries a trailing newline, and refusing it would break callers this change does not target.
+  can carry a trailing newline, and refusing it would break callers this change does not target.
 - **A production-traffic sweep before shipping.** Replaced by a sweep of every compact the
   repository holds: the framework retains no inbound compact, RFC 4648 §3.5 has encoders zero
-  these bits and every mainstream encoder does, and go-bricks' own `Seal` output is canonical.
+  these bits and an encoder working from bytes always does, and go-bricks' own `Seal` output is canonical.
 
 ## Consequences
 
@@ -57,9 +57,12 @@ spelling, the realistic case being bare-JWE mode.
   now refused with its door's existing code. The fix is on the peer: encode canonically.
 - A compact a jose door opens (`jose.Open`, `AttachDetachedJWS`, an `httpclient` JOSE `Inbound`
   policy, a jose-tagged route, `jose/sealed` and `messaging/sealed`) has exactly one spelling per
-  segment, so a digest of its trimmed outer string is a stable token identity. The `auth` bearer
-  verifier is not a jose door and still accepts a re-spelled bearer token, so a bearer denylist
-  keys on `jti` (Decision 3), never on the token string.
+  segment, so a re-spelled copy of a given compact no longer opens. A digest of the trimmed outer
+  string identifies that one compact, not the message inside it: a JWE takes a fresh random IV, so
+  the same content sealed twice gives two outer strings. Replay identity stays in the signed
+  content, the `jti` (`messaging.Metadata.DedupKey()` with `inbox.ProcessOnce` for sealed events). The `auth`
+  bearer verifier is not a jose door and still accepts a re-spelled bearer token, so a bearer
+  denylist keys on `jti` (Decision 3), never on the token string.
 - `TestOpenTamperNeverAltersPayloadProperty` now asserts that a one-character tamper never opens.
 
 ## References
