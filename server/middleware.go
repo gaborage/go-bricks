@@ -359,12 +359,17 @@ func buildTenantResolver(cfg *config.Config) (multitenant.TenantResolver, error)
 	if err != nil {
 		return nil, fmt.Errorf("tenant resolver cannot be built: %w", err)
 	}
-	tenantRegex := multitenant.DefaultTenantIDPattern()
 	// Silent: the server's trustedProxyOptions already logged each rejected entry once.
-	trustedProxies := vetTrustedProxies(cfg.Server.TrustedProxies, nil)
+	return buildAdmittedResolver(&resolverCfg, vetTrustedProxies(cfg.Server.TrustedProxies, nil))
+}
 
+// buildAdmittedResolver builds the resolver a config config.ValidateResolver admitted
+// describes, wrapped in the tenant-ID grammar. A type or order entry config admits that no
+// case of newSubResolver builds is an error, never a silent fallback.
+func buildAdmittedResolver(resolverCfg *config.ResolverConfig, trustedProxies []*net.IPNet) (multitenant.TenantResolver, error) {
+	tenantRegex := multitenant.DefaultTenantIDPattern()
 	if resolverCfg.Type != config.ResolverTypeComposite {
-		res, err := newSubResolver(&resolverCfg, resolverCfg.Type, trustedProxies)
+		res, err := newSubResolver(resolverCfg, resolverCfg.Type, trustedProxies)
 		if err != nil {
 			return nil, err
 		}
@@ -372,7 +377,7 @@ func buildTenantResolver(cfg *config.Config) (multitenant.TenantResolver, error)
 	}
 	subs := make([]multitenant.TenantResolver, 0, len(resolverCfg.Order))
 	for _, name := range resolverCfg.Order {
-		sub, err := newSubResolver(&resolverCfg, name, trustedProxies)
+		sub, err := newSubResolver(resolverCfg, name, trustedProxies)
 		if err != nil {
 			return nil, err
 		}
@@ -382,8 +387,7 @@ func buildTenantResolver(cfg *config.Config) (multitenant.TenantResolver, error)
 }
 
 // newSubResolver builds the resolver name selects from a config config.ValidateResolver
-// admitted, so the fields it reads are set. A name config accepts but no case here builds is
-// an error, never a silent fallback to another resolver.
+// admitted, so the fields it reads are set. A name no case here builds is an error.
 func newSubResolver(cfg *config.ResolverConfig, name string, trustedProxies []*net.IPNet) (multitenant.TenantResolver, error) {
 	switch name {
 	case config.ResolverTypeHeader:

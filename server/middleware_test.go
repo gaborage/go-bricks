@@ -373,9 +373,19 @@ func TestBuildCompositeResolverWiresEveryOrderEntry(t *testing.T) {
 	require.IsType(t, &multitenant.CompositeResolver{}, resolver)
 	cr := resolver.(*multitenant.CompositeResolver)
 	assert.Len(t, cr.Resolvers, len(order))
+}
 
-	_, err = newSubResolver(&cfg.Multitenant.Resolver, "bogus", nil)
-	require.Error(t, err, "a name no case builds is refused, never built as another resolver")
+// TestBuildAdmittedResolverRefusesAnUnbuiltName pins that a type or order entry no case
+// builds, as one config might admit later, is an error, never a resolver of another kind.
+func TestBuildAdmittedResolverRefusesAnUnbuiltName(t *testing.T) {
+	for _, resolverCfg := range []config.ResolverConfig{
+		{Type: "future"},
+		{Type: config.ResolverTypeComposite, Order: []string{config.ResolverTypeHeader, "future"}},
+	} {
+		resolver, err := buildAdmittedResolver(&resolverCfg, nil)
+		require.ErrorContains(t, err, `no resolver for "future"`)
+		assert.Nil(t, resolver)
+	}
 }
 
 func TestMiddlewareOrder(t *testing.T) {
