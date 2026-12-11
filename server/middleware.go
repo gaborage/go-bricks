@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,8 +26,17 @@ import (
 // calls it (ADR-166). observabilityEnabled gates the OTel HTTP instrumentation
 // middleware; healthPath and readyPath let the probe skipper bypass the probe endpoints.
 // inputs is what only the tenant seat reads (seatInputs). It reports the tenant seat it
-// installed (tenantSeat).
-func setupMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, observabilityEnabled bool, healthPath, readyPath string, inputs seatInputs) (seat tenantSeat) {
+// installed (tenantSeat). Under multitenant.enabled a resolver config that cannot be built
+// mounts nothing and is returned: a server without its tenant seat would serve every request
+// with no tenant (ADR-185).
+func setupMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, observabilityEnabled bool, healthPath, readyPath string, inputs seatInputs) (seat tenantSeat, err error) {
+	var resolver multitenant.TenantResolver
+	if cfg.Multitenant.Enabled {
+		if resolver, err = buildTenantResolver(cfg); err != nil {
+			return tenantSeat{}, err
+		}
+	}
+
 	// MUST stay first — outermostRecoverEcho covers every middleware registered
 	// below it (ADR-081 amendment 2026-08-28). Echo's Recover, further down,
 	// only covers what is downstream of ITSELF, and the eight middlewares
@@ -82,7 +90,7 @@ func setupMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, obser
 		e.Use(ipPreGuardEcho(cfg.App.Rate.IPPreGuard.Threshold, log))
 	}
 
-	seat = setupIdentityMiddlewares(e, log, cfg, skipProbe, inputs)
+	seat = setupIdentityMiddlewares(e, log, cfg, skipProbe, resolver, inputs)
 
 	// Logger middleware with zerolog
 	e.Use(requestLoggerEcho(log, healthPath, readyPath))
@@ -125,7 +133,7 @@ func setupMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, obser
 	if cfg.Server.ResponseTime.Enabled {
 		e.Use(timingEcho())
 	}
-	return seat
+	return seat, nil
 }
 
 // otelServerNameError reports why name cannot be the instrumentation's ServerName.
@@ -287,22 +295,16 @@ func secureHeadersEcho() echo.MiddlewareFunc {
 // setupIdentityMiddlewares registers the identity-establishing middlewares
 // (tenant resolution, ALB forwarded-client-cert). Both run before the access
 // logger so their rejection paths can leave their own WARN trail, and both
-// honor the shared probe skipper. Only the tenant seat reads inputs. It reports the tenant seat
-// it installed.
-func setupIdentityMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, skipProbe probeSkipper, inputs seatInputs) (seat tenantSeat) {
-	// Multi-tenant tenant resolver middleware (if enabled)
-	if cfg.Multitenant.Enabled {
-		resolver := buildTenantResolver(cfg)
-		if resolver != nil {
-			// The seat skips the probes and, under a resolver that may read the path, the
-			// framework route roots (ADR-169); the forwarded-client-cert seat skips probes only.
-			seat.frameworkRoots, seat.rootsErr = frameworkRoots(cfg, resolver)
-			seat.checksPath = multitenant.MayReadPath(resolver)
-			e.Use(tenantMiddlewareEcho(resolver, skipFrameworkRoots(skipProbe, seat.frameworkRoots), inputs, log))
-			seat.seated = true
-		} else {
-			log.Warn().Msg("Tenant resolver could not be constructed; skipping tenant middleware")
-		}
+// honor the shared probe skipper. resolver is the tenant seat's, nil when multitenant is
+// off; only the tenant seat reads inputs. It reports the tenant seat it installed.
+func setupIdentityMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, skipProbe probeSkipper, resolver multitenant.TenantResolver, inputs seatInputs) (seat tenantSeat) {
+	if resolver != nil {
+		// The seat skips the probes and, under a resolver that may read the path, the
+		// framework route roots (ADR-169); the forwarded-client-cert seat skips probes only.
+		seat.frameworkRoots, seat.rootsErr = frameworkRoots(cfg, resolver)
+		seat.checksPath = multitenant.MayReadPath(resolver)
+		e.Use(tenantMiddlewareEcho(resolver, skipFrameworkRoots(skipProbe, seat.frameworkRoots), inputs, log))
+		seat.seated = true
 	}
 
 	// ALB forwarded-client-cert identity middleware (if enabled) — registered
@@ -313,9 +315,9 @@ func setupIdentityMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Confi
 	//
 	// Require implies registration: honoring Enabled alone would turn
 	// require=true into a silent no-op on config paths that skip
-	// config.Validate (a Builder assembled without WithConfig, or any Config
-	// built by hand), serving every request unauthenticated while the config
-	// asserts the opposite.
+	// config.Validate (server.New or NewWithOptions called directly, or a
+	// pre-built server passed through app.Options), serving every request
+	// unauthenticated while the config asserts the opposite.
 	fcc := cfg.Server.ForwardedClientCert
 	if fcc.Enabled || fcc.Require {
 		if fcc.Require && !fcc.Enabled {
@@ -349,113 +351,52 @@ type tenantSeat struct {
 	checksPath     bool
 }
 
-func newHeaderResolver(cfg *config.ResolverConfig) multitenant.TenantResolver {
-	name := cfg.Header
-	if name == "" {
-		name = HeaderXTenantID
+// buildTenantResolver builds the tenant seat's resolver from the normalized copy
+// config.ValidateResolver returns, so a config that never passed config.Validate is held to
+// the same rules, and one those rules refuse is an error rather than no resolver.
+func buildTenantResolver(cfg *config.Config) (multitenant.TenantResolver, error) {
+	resolverCfg, err := config.ValidateResolver(&cfg.Multitenant.Resolver)
+	if err != nil {
+		return nil, fmt.Errorf("tenant resolver cannot be built: %w", err)
 	}
-	return &multitenant.HeaderResolver{HeaderName: name}
-}
-
-func newSubdomainResolver(cfg *config.ResolverConfig, trustedProxies []*net.IPNet) multitenant.TenantResolver {
-	// Normalize Domain: strip leading dot to accept both ".example.com" and "example.com"
-	rootDomain := strings.TrimPrefix(cfg.Domain, ".")
-	if rootDomain == "" {
-		return nil
-	}
-	return &multitenant.SubdomainResolver{RootDomain: rootDomain, TrustProxies: cfg.Proxies, TrustedProxies: trustedProxies}
-}
-
-func newPathResolver(cfg *config.ResolverConfig) multitenant.TenantResolver {
-	if cfg.Path.Segment <= 0 {
-		return nil
-	}
-	return &multitenant.PathResolver{Segment: cfg.Path.Segment, Prefix: cfg.Path.Prefix}
-}
-
-// newSubResolver builds the sub-resolver named by a composite order entry, or
-// nil when the name is unknown or that sub-resolver isn't configured.
-func newSubResolver(cfg *config.ResolverConfig, name string, trustedProxies []*net.IPNet) multitenant.TenantResolver {
-	switch name {
-	case config.ResolverTypeSubdomain:
-		return newSubdomainResolver(cfg, trustedProxies)
-	case config.ResolverTypePath:
-		return newPathResolver(cfg)
-	case config.ResolverTypeHeader:
-		return newHeaderResolver(cfg)
-	default:
-		return nil
-	}
-}
-
-// compositeSubResolvers builds the sub-resolvers named by cfg.Order, skipping
-// names that are unknown or whose sub-resolver isn't configured. config.Validate
-// now requires an explicit, non-empty Order for type: composite, so this
-// fallback path only matters for a ResolverConfig that bypassed Validate
-// entirely (e.g. built directly in tests, or by an embedding app). For such a
-// config, an empty/unusable Order falls back to config.DefaultResolverOrder():
-// it must not end up with zero sub-resolvers, because buildTenantResolver then
-// returns nil and setupMiddlewares skips tenant resolution entirely.
-func compositeSubResolvers(cfg *config.ResolverConfig, trustedProxies []*net.IPNet) []multitenant.TenantResolver {
-	build := func(order []string) []multitenant.TenantResolver {
-		subs := make([]multitenant.TenantResolver, 0, len(order))
-		for _, name := range order {
-			if sub := newSubResolver(cfg, name, trustedProxies); sub != nil {
-				subs = append(subs, sub)
-			}
-		}
-		return subs
-	}
-
-	subs := build(cfg.Order)
-	if len(subs) == 0 {
-		subs = build(config.DefaultResolverOrder())
-	}
-	return subs
-}
-
-func buildTenantResolver(cfg *config.Config) multitenant.TenantResolver {
-	resolverCfg := &cfg.Multitenant.Resolver
 	tenantRegex := multitenant.DefaultTenantIDPattern()
 	// Silent: the server's trustedProxyOptions already logged each rejected entry once.
 	trustedProxies := vetTrustedProxies(cfg.Server.TrustedProxies, nil)
 
-	wrap := func(res multitenant.TenantResolver) multitenant.TenantResolver {
-		if res == nil {
-			return nil
+	if resolverCfg.Type != config.ResolverTypeComposite {
+		res, err := newSubResolver(&resolverCfg, resolverCfg.Type, trustedProxies)
+		if err != nil {
+			return nil, err
 		}
-		return &multitenant.ValidatingResolver{Resolver: res, TenantRegex: tenantRegex}
+		return &multitenant.ValidatingResolver{Resolver: res, TenantRegex: tenantRegex}, nil
 	}
-
-	switch resolverCfg.Type {
-	case config.ResolverTypeHeader:
-		return wrap(newHeaderResolver(resolverCfg))
-	case config.ResolverTypeSubdomain:
-		return wrap(newSubdomainResolver(resolverCfg, trustedProxies))
-	case config.ResolverTypePath:
-		return wrap(newPathResolver(resolverCfg))
-	case config.ResolverTypeComposite:
-		return buildCompositeTenantResolver(tenantRegex, compositeSubResolvers(resolverCfg, trustedProxies)...)
-	default:
-		return nil
+	subs := make([]multitenant.TenantResolver, 0, len(resolverCfg.Order))
+	for _, name := range resolverCfg.Order {
+		sub, err := newSubResolver(&resolverCfg, name, trustedProxies)
+		if err != nil {
+			return nil, err
+		}
+		subs = append(subs, sub)
 	}
+	return &multitenant.CompositeResolver{Resolvers: subs, TenantRegex: tenantRegex}, nil
 }
 
-// buildCompositeTenantResolver collects the non-nil sub-resolvers (header,
-// subdomain, path) into a single CompositeResolver wrapped with the tenant-ID
-// validation regex. Returns nil when no sub-resolver is configured so the
-// caller can fall through to the default no-resolution path.
-func buildCompositeTenantResolver(tenantRegex *regexp.Regexp, subs ...multitenant.TenantResolver) multitenant.TenantResolver {
-	resolvers := make([]multitenant.TenantResolver, 0, len(subs))
-	for _, r := range subs {
-		if r != nil {
-			resolvers = append(resolvers, r)
-		}
+// newSubResolver builds the resolver name selects from a config config.ValidateResolver
+// admitted, so the fields it reads are set. A name config accepts but no case here builds is
+// an error, never a silent fallback to another resolver.
+func newSubResolver(cfg *config.ResolverConfig, name string, trustedProxies []*net.IPNet) (multitenant.TenantResolver, error) {
+	switch name {
+	case config.ResolverTypeHeader:
+		return &multitenant.HeaderResolver{HeaderName: cfg.Header}, nil
+	case config.ResolverTypeSubdomain:
+		// The normalized domain carries a leading dot; the resolver matches the bare root.
+		rootDomain := strings.TrimPrefix(cfg.Domain, ".")
+		return &multitenant.SubdomainResolver{RootDomain: rootDomain, TrustProxies: cfg.Proxies, TrustedProxies: trustedProxies}, nil
+	case config.ResolverTypePath:
+		return &multitenant.PathResolver{Segment: cfg.Path.Segment, Prefix: cfg.Path.Prefix}, nil
+	default:
+		return nil, fmt.Errorf("tenant resolver cannot be built: no resolver for %q", name)
 	}
-	if len(resolvers) == 0 {
-		return nil
-	}
-	return &multitenant.CompositeResolver{Resolvers: resolvers, TenantRegex: tenantRegex}
 }
 
 // isAbortSentinel reports that a recovered value IS net/http's abort sentinel,

@@ -495,8 +495,8 @@ func (a *App) preInitLease(ctx context.Context, plan kindPlan, kind string, time
 
 // startupContext derives one kind's pre-init context from parent. A non-positive budget means
 // "no explicit budget", NOT "already expired": WithConfig's config.Validate call resolves the
-// three-level fallback (config.applyStartupDefaults) for every config reaching NewWithConfig, but a
-// Builder assembled without WithConfig can still carry a zero-valued Startup, and
+// three-level fallback (config.applyStartupDefaults) for every config reaching NewWithConfig, but an
+// App constructed directly, outside the Builder, can still carry a zero-valued Startup, and
 // context.WithTimeout(parent, 0) would hand every kind a context that is dead on arrival.
 func startupContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout <= 0 {
