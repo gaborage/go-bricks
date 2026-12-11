@@ -3224,6 +3224,24 @@ of a multitenant server that serves every request with no tenant.
 
 ---
 
+### [ADR-186: Every Compact a jose Door Opens Must Be Canonical Base64url](adr_186_jose_canonical_base64url.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** an inbound peer whose encoder emits non-zero spare trailing bits in a compact segment is refused with its door's existing code, where it opened
+
+go-jose decodes compact segments leniently, ignoring the spare bits past a segment's last whole
+byte, so a segment had up to 16 spellings of the same bytes and a token re-spelled there still
+verified or decrypted, defeating a ledger keyed on the outer string. The shared compact pre-check
+now refuses non-zero spare bits before any decode, as `ErrNotCompact` wrapping the internal
+`ErrNonCanonicalEncoding`, so every door keeps its wire code; empty segments pass, surrounding
+whitespace stays trimmed, and the `auth` bearer verifier is unchanged. See
+[migrations.md](migrations.md) `[C75.16]`.
+
+**Key Benefits:** a compact a jose door opens has one spelling per segment, so a re-spelled copy
+of it no longer opens; replay identity stays in the signed `jti`, and the `auth` bearer verifier is
+not a jose door, so a bearer denylist keys on `jti`.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4037,7 +4055,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-185) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-186) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

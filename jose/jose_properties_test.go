@@ -32,9 +32,9 @@ func TestSealOpenRoundTripProperty(t *testing.T) {
 	})
 }
 
-// The security invariant is NOT "any tamper errors" — a base64 trailing-bit
-// swap can decode identically. It is: Open never succeeds with plaintext
-// different from the original.
+// Any one-character tamper is refused: a change that alters decoded bytes breaks the
+// cryptography, and one confined to a segment's spare trailing bits is refused as
+// non-canonical base64url before any parse.
 func TestOpenTamperNeverAltersPayloadProperty(t *testing.T) {
 	fx := jositest.NewBidirectionalFixture(t)
 	payload := []byte(`{"amount":"100.00","currency":"USD"}`)
@@ -49,9 +49,8 @@ func TestOpenTamperNeverAltersPayloadProperty(t *testing.T) {
 		}
 		tampered := []byte(sealed)
 		tampered[pos] = repl
-		plain, _, _, err := jose.Open(string(tampered), fx.PeerInbound, fx.Resolver)
-		if err == nil && !bytes.Equal(plain, payload) {
-			rt.Fatalf("tampered token at pos %d opened with ALTERED plaintext", pos)
+		if _, _, _, err := jose.Open(string(tampered), fx.PeerInbound, fx.Resolver); err == nil {
+			rt.Fatalf("tampered token at pos %d opened", pos)
 		}
 	})
 }

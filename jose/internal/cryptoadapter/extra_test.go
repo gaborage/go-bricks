@@ -247,12 +247,12 @@ func TestPeekProtectedHeaderRejectsNonCompact(t *testing.T) {
 		"json_body":            `{"json":true}`,
 		"two_segments":         b64(`{"alg":"PS256"}`) + ".payload",
 		"four_segments":        strings.Repeat(b64(`{}`)+".", 3) + b64(`{}`),
-		"segment0_not_b64url":  "!!!.payload.sig",
-		"segment0_std_b64":     "e+/9.payload.sig",
-		"segment0_not_json":    b64(`not json`) + ".payload.sig",
-		"segment0_json_array":  b64(`["alg"]`) + ".payload.sig",
-		"segment0_json_null":   b64(`null`) + ".payload.sig",
-		"segment0_json_string": b64(`"alg"`) + ".payload.sig",
+		"segment0_not_b64url":  "!!!.cGF5.c2ln",
+		"segment0_std_b64":     "e+/9.cGF5.c2ln",
+		"segment0_not_json":    b64(`not json`) + ".cGF5.c2ln",
+		"segment0_json_array":  b64(`["alg"]`) + ".cGF5.c2ln",
+		"segment0_json_null":   b64(`null`) + ".cGF5.c2ln",
+		"segment0_json_string": b64(`"alg"`) + ".cGF5.c2ln",
 		"empty":                "",
 	}
 	for name, in := range cases {
@@ -272,11 +272,11 @@ func TestPeekProtectedHeaderRejectsOversizedSegment0(t *testing.T) {
 	pad := strings.Repeat("a", rawLen-len(`{"x":""}`))
 	inLimit := base64.RawURLEncoding.EncodeToString([]byte(`{"x":"` + pad + `"}`))
 	require.Len(t, inLimit, maxPeekHeaderBytes)
-	_, err := PeekProtectedHeader(inLimit + ".pp.ss")
+	_, err := PeekProtectedHeader(inLimit + ".pA.sA")
 	require.NoError(t, err)
 
 	over := strings.Repeat("A", maxPeekHeaderBytes+1)
-	_, err = PeekProtectedHeader(over + ".pp.ss")
+	_, err = PeekProtectedHeader(over + ".pA.sA")
 	assert.ErrorIs(t, err, ErrPeekMalformed) //nolint:testifylint // separate segment-count branch follows
 	// Many dots never allocate more than six segments before rejection.
 	_, err = PeekProtectedHeader(strings.Repeat(".", 1<<16))
@@ -286,7 +286,7 @@ func TestPeekProtectedHeaderRejectsOversizedSegment0(t *testing.T) {
 func TestPeekProtectedHeaderSurfacesReservedParamsInExtra(t *testing.T) {
 	// Reserved names cannot be WRITTEN through Extra, but an opener must still see them.
 	seg := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"PS256","kid":"k","crit":["b64"],"b64":false}`))
-	hdr, err := PeekProtectedHeader(seg + ".pp.ss")
+	hdr, err := PeekProtectedHeader(seg + ".pA.sA")
 	require.NoError(t, err)
 	crit, err := hdr.ExtraStringSlice("crit")
 	require.NoError(t, err)
@@ -308,7 +308,7 @@ func TestPeekProtectedHeaderIgnoresNonStringOwnedParams(t *testing.T) {
 	// A forged header with the wrong JSON type for an owned param yields the zero string,
 	// not a panic; the value is still not copied into Extra.
 	seg := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":1,"kid":["k"],"typ":null,"x":2}`))
-	hdr, err := PeekProtectedHeader(seg + ".pp.ss")
+	hdr, err := PeekProtectedHeader(seg + ".pA.sA")
 	require.NoError(t, err)
 	assert.Equal(t, Header{Extra: map[string]any{"x": float64(2)}}, hdr)
 }
@@ -347,30 +347,92 @@ func TestBoundedSegmentsBoundaryAtTheCap(t *testing.T) {
 	atLimit := base64.RawURLEncoding.EncodeToString([]byte(`{"x":"` + pad + `"}`))
 	require.Len(t, atLimit, maxPeekHeaderBytes)
 
-	body := atLimit + ".payload.sig"
+	body := atLimit + ".cGF5.c2ln"
 	trimmed, segments, err := boundedSegments(" " + body + "\n")
 	require.NoError(t, err, "a segment 0 exactly at the cap must pass")
 	assert.Equal(t, body, trimmed, "the doors must parse the body this measured, not the caller's")
 	assert.Len(t, segments, 3)
 
-	_, _, err = boundedSegments(atLimit + "A.payload.sig")
+	_, _, err = boundedSegments(atLimit + "A.cGF5.c2ln")
 	assert.ErrorIs(t, err, ErrHeaderTooLarge, "one byte over must be refused")
 }
 
 // The charset gate must accept every base64url character and refuse padding: dropping - and _
 // from the allowlist would refuse real tokens, and admitting = would reopen the JSON bypass.
 func TestBoundedSegmentsCharset(t *testing.T) {
-	_, _, err := boundedSegments("ab-_09azAZ.payload.sig")
+	_, _, err := boundedSegments("ab-_09azZA.cGF5.c2ln")
 	require.NoError(t, err, "- and _ are base64url characters")
 
-	_, _, err = boundedSegments("YWJj=.payload.sig")
+	_, _, err = boundedSegments("YWJj=.cGF5.c2ln")
 	require.ErrorIs(t, err, ErrNotCompact, "base64 padding is not part of a compact serialization")
 
 	// len%4 == 1 leaves 6 bits, which no unpadded encoding produces. Without this rule the
 	// segment reaches go-jose, whose own decode failure arrives as the door's generic error
 	// with the ErrNotCompact class lost.
-	_, _, err = boundedSegments("YWJjZ.payload.sig")
+	_, _, err = boundedSegments("YWJjZ.cGF5.c2ln")
 	assert.ErrorIs(t, err, ErrNotCompact, "len%4==1 is not a producible unpadded base64url length")
+}
+
+// Every printable last character, at both spare-bit widths and at none, must be judged exactly
+// as the strict decoder judges it: a wrong mask at either width disagrees on some character.
+// The input is all printable ASCII, not the production alphabet, so a typo there cannot shrink
+// it; \r and \n stay out because the decoder skips them.
+func TestSegmentChecksMatchStrictDecode(t *testing.T) {
+	for _, prefix := range []string{"Q", "QU", "QUJ"} {
+		for c := byte('!'); c <= '~'; c++ {
+			s := prefix + string(c)
+			_, strictErr := base64.RawURLEncoding.Strict().DecodeString(s)
+			assert.Equal(t, strictErr == nil, isBase64URL(s) && hasZeroSpareBits(s), "segment %q", s)
+		}
+	}
+	assert.True(t, isBase64URL("") && hasZeroSpareBits(""), "an empty segment carries no spare bits")
+}
+
+func TestSegmentChecksDoNotAllocate(t *testing.T) {
+	segment := strings.Repeat("QUJD", 256) + "QUE"
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = isBase64URL(segment) && hasZeroSpareBits(segment)
+	})
+	assert.Zero(t, allocs)
+}
+
+// A segment re-spelled in its spare bits decodes to the same bytes, so it is refused at the
+// shared gate, at either width and in any position, under ErrNotCompact and its own sentinel.
+func TestCompactPreCheckRefusesNonCanonicalSpareBits(t *testing.T) {
+	// "QQ" and "QUE" are canonical; R and F set the lowest spare bit.
+	tests := []struct {
+		name    string
+		compact string
+	}{
+		{"header_low_four_bits", "QR.cGF5.c2ln"},
+		{"header_low_two_bits", "QUF.cGF5.c2ln"},
+		{"middle_low_four_bits", "aGRy.QR.c2ln"},
+		{"last_low_two_bits", "aGRy.a2V5.aXY.Y3Q.QUF"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := boundedSegments(tt.compact)
+			require.ErrorIs(t, err, ErrNotCompact)
+			require.ErrorIs(t, err, ErrNonCanonicalEncoding)
+
+			segments, err := CompactSegments(tt.compact)
+			assert.Nil(t, segments)
+			require.ErrorIs(t, err, ErrNonCanonicalEncoding)
+
+			_, err = PeekProtectedHeader(tt.compact)
+			require.ErrorIs(t, err, ErrPeekMalformed)
+			require.ErrorIs(t, err, ErrNonCanonicalEncoding)
+		})
+	}
+
+	for _, canonical := range []string{"aGRy.QQ.c2ln", "aGRy.QUE.c2ln", "aGRy..c2ln"} {
+		_, _, err := boundedSegments(canonical)
+		require.NoError(t, err, "canonical segments pass: %q", canonical)
+	}
+
+	_, _, err := boundedSegments("aGRy.cGF+.c2ln")
+	require.ErrorIs(t, err, ErrNotCompact)
+	assert.NotErrorIs(t, err, ErrNonCanonicalEncoding, "an alphabet refusal must not carry the spare-bit class")
 }
 
 func TestNewHeaderReportsCtyPresence(t *testing.T) {

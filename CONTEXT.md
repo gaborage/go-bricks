@@ -474,6 +474,12 @@ Appendix F). Before open, the caller reattaches the payload. Sender
 authentication is the detached signature.
 _Avoid_: detached mode, detached JWS mode (an envelope, not a seal mode)
 
+**Canonical encoding**:
+The one base64url spelling an encoder emits for a segment: URL alphabet, no
+padding, zero spare trailing bits. Every compact the framework opens must use
+it. Whitespace around the compact is trimmed, not refused.
+_Avoid_: strict base64, normalized token, wire spelling
+
 **Subject**:
 The one field of an event declared sensitive: its value travels encrypted
 while its sibling routing fields stay clear, and its wire name is what the

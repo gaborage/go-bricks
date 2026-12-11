@@ -2,6 +2,7 @@ package jose
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -101,6 +102,24 @@ func TestAttachDetachedJWSRefusals(t *testing.T) {
 				return
 			}
 			assert.ErrorIs(t, jerr.Cause, tt.cause)
+		})
+	}
+}
+
+// A detached JWS re-spelled in its header's or its signature's spare trailing bits is refused
+// like any other non-compact value; a padded header walks the header through both widths.
+func TestAttachDetachedJWSRefusesNonCanonicalSpareBits(t *testing.T) {
+	jwe := detachedJWE(t)
+	signPriv, _ := signingKeys()
+	variants := respellAtEachWidth(t, func(pad []byte) string {
+		return mintDetachedOuter(t, signPriv, jose.RS512, jwe, (&jose.SignerOptions{}).WithHeader("pad", string(pad)))
+	})
+	for _, width := range []int{2, 3} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			got, err := AttachDetachedJWS(variants[width], jwe)
+			assert.Empty(t, got)
+			require.ErrorIs(t, err, ErrMalformed)
+			requireNonCanonicalRefusal(t, err, codeMalformed)
 		})
 	}
 }

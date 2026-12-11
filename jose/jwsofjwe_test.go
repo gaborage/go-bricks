@@ -3,6 +3,7 @@ package jose
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -281,6 +282,44 @@ func TestOpenJWSofJWERefusals(t *testing.T) {
 			assert.Nil(t, plaintext)
 			requireJOSEErrorCode(t, err, tt.wantCode)
 		})
+	}
+}
+
+// The outer JWS and the inner JWE it signs are each refused when re-spelled in a segment's
+// spare trailing bits; the inner one is re-signed, as a peer emitting it would sign it.
+func TestOpenJWSofJWERefusesNonCanonicalSpareBits(t *testing.T) {
+	f := newJWSofJWEFixture(t)
+	seal := func(payload []byte) string {
+		out, err := Seal(payload, f.outbound, f.resolver)
+		require.NoError(t, err)
+		return out
+	}
+	tests := []struct {
+		name     string
+		seal     func([]byte) string
+		wrap     func(string) string
+		wantCode string
+	}{
+		{"outer_jws", seal, nil, codeOuterNotJWS},
+		{"inner_jwe", func(payload []byte) string { return innerJWE(t, seal(payload), f.signPriv) }, func(inner string) string {
+			out, err := cryptoadapter.Sign([]byte(inner), f.signPriv, validOuter())
+			require.NoError(t, err)
+			return out
+		}, codeMalformed},
+	}
+	for _, tt := range tests {
+		variants := respellAtEachWidth(t, tt.seal)
+		for _, width := range []int{2, 3} {
+			respelled := variants[width]
+			if tt.wrap != nil {
+				respelled = tt.wrap(respelled)
+			}
+			t.Run(fmt.Sprintf("%s_width_%d", tt.name, width), func(t *testing.T) {
+				plaintext, _, _, err := Open(respelled, f.inbound, f.resolver)
+				assert.Nil(t, plaintext)
+				requireNonCanonicalRefusal(t, err, tt.wantCode)
+			})
+		}
 	}
 }
 

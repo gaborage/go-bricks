@@ -354,6 +354,9 @@ func peekOuter(compact string, spec *Spec, keys bricksjose.KeyResolver, where st
 		return "", "", nil, openError(1, ErrNotSealed, CodeNotSealed, "body is not a compact JWS", nil)
 	}
 	peek, peekErr := cryptoadapter.PeekProtectedHeader(compact)
+	if errors.Is(peekErr, cryptoadapter.ErrNotCompact) {
+		return "", "", nil, openError(1, ErrNotSealed, CodeNotSealed, "body is not a compact JWS", nil)
+	}
 	if peekErr != nil {
 		return "", "", nil, openError(1, ErrNotSealed, CodeNotSealed, "protected header is not a JSON object", nil)
 	}
