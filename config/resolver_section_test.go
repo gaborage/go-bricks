@@ -1,18 +1,12 @@
 package config
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// normalizeAndCheckResolver runs both halves of the resolver split in phase
-// order, for tables whose cases need a fill before the rejection they pin.
-func normalizeAndCheckResolver(cfg *ResolverConfig) error {
-	normalizeMultitenantResolver(cfg)
-	return checkMultitenantResolver(cfg)
-}
 
 func TestValidateMultitenantResolver(t *testing.T) {
 	tests := []struct {
@@ -98,7 +92,7 @@ func TestValidateMultitenantResolver(t *testing.T) {
 			name: "subdomain_domain_dot_only_rejected",
 			config: ResolverConfig{
 				Type:   "subdomain",
-				Domain: ".", // Strips to "" after trimming the leading dot — newSubdomainResolver would build nil
+				Domain: ".", // Strips to "" after trimming the leading dot — no root domain is left to match
 			},
 			expectError:   true,
 			errorContains: "multitenant.resolver.domain",
@@ -138,17 +132,17 @@ func TestValidateMultitenantResolver(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := normalizeAndCheckResolver(&tt.config)
+			got, err := ValidateResolver(&tt.config)
 			if tt.expectError {
 				require.ErrorContains(t, err, tt.errorContains)
 			} else {
 				assert.NoError(t, err)
 				// Check if default header was set
 				if tt.expectedHeader != "" {
-					assert.Equal(t, tt.expectedHeader, tt.config.Header)
+					assert.Equal(t, tt.expectedHeader, got.Header)
 				}
 				if tt.expectedDomain != "" {
-					assert.Equal(t, tt.expectedDomain, tt.config.Domain)
+					assert.Equal(t, tt.expectedDomain, got.Domain)
 				}
 			}
 		})
@@ -221,7 +215,7 @@ func TestResolverOrderValidationRejectsUnknown(t *testing.T) {
 			config: ResolverConfig{
 				Type:   "composite",
 				Order:  []string{ResolverTypeSubdomain, ResolverTypeHeader},
-				Domain: ".", // Strips to "" after trimming the leading dot — newSubdomainResolver would build nil
+				Domain: ".", // Strips to "" after trimming the leading dot — no root domain is left to match
 			},
 			expectError:   true,
 			errorContains: "multitenant.resolver.domain",
@@ -250,13 +244,13 @@ func TestResolverOrderValidationRejectsUnknown(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := normalizeAndCheckResolver(&tt.config)
+			got, err := ValidateResolver(&tt.config)
 			if tt.expectError {
 				require.ErrorContains(t, err, tt.errorContains)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectedOrder, tt.config.Order)
+			assert.Equal(t, tt.expectedOrder, got.Order)
 		})
 	}
 }
@@ -281,4 +275,25 @@ func TestResolverConfigReadsPath(t *testing.T) {
 			assert.Equal(t, tt.want, tt.cfg.ReadsPath())
 		})
 	}
+}
+
+func TestValidateResolverReturnsNormalizedCopy(t *testing.T) {
+	in := &ResolverConfig{
+		Type:   ResolverTypeComposite,
+		Domain: "  example.com ",
+		Path:   PathResolverConfig{Segment: 1},
+		Order:  []string{ResolverTypeSubdomain, ResolverTypePath, ResolverTypeHeader},
+	}
+	before := *in
+	before.Order = slices.Clone(in.Order)
+
+	got, err := ValidateResolver(in)
+
+	require.NoError(t, err)
+	assert.Equal(t, ".example.com", got.Domain)
+	assert.Equal(t, testTenantHeader, got.Header)
+	assert.Equal(t, before.Order, got.Order)
+	assert.Equal(t, before, *in, "the caller's config must not be normalized in place")
+	got.Order[0] = ResolverTypeHeader
+	assert.Equal(t, ResolverTypeSubdomain, in.Order[0], "the copy must not share the caller's order")
 }

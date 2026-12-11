@@ -175,9 +175,9 @@ func trustedProxyOptions(trustedProxies []string, log logger.Logger) []echo.Trus
 //
 // Every entry is re-vetted through config.ParseTrustedProxyCIDR — the same rule set
 // startup validation applies — rather than parsed here, because the re-vet stays
-// load-bearing for callers outside the app construction path — server.New used
-// directly, or a Builder assembled without WithConfig — which never pass
-// config.Validate (ADR-064 closed the NewWithConfig bypass). Without the re-vet, one
+// load-bearing for callers outside the app construction path — server.New or
+// NewWithOptions called directly, or a pre-built server passed through app.Options —
+// which never pass config.Validate (ADR-064 closed the NewWithConfig bypass). Without the re-vet, one
 // `0.0.0.0/0` or host-bits entry would trust every hop and hand the extractor back
 // the caller-authored left-most X-Forwarded-For value — the exact spoofing ADR-057
 // closes. Skipping is the safe response because trust is purely additive, so
@@ -294,12 +294,12 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 	if observabilityEnabled {
 		s.setupErr = otelServerNameError(cfg.App.Name)
 	}
-	seat := setupMiddlewares(e, log, cfg, observabilityEnabled && s.setupErr == nil, healthPath, readyPath,
+	seat, seatErr := setupMiddlewares(e, log, cfg, observabilityEnabled && s.setupErr == nil, healthPath, readyPath,
 		seatInputs{owned: s.admission.owns, checker: s.opts.TenantChecker})
 	// Admission reserves the framework route roots the seat computed for its resolver (ADR-168),
 	// and Start refuses a debug prefix that would cover the module routes.
 	s.admission.seated, s.admission.frameworkRoots, s.admission.checker = seat.seated, seat.frameworkRoots, s.opts.TenantChecker
-	s.setupErr = goerrors.Join(s.setupErr, seat.rootsErr)
+	s.setupErr = goerrors.Join(s.setupErr, seatErr, seat.rootsErr)
 	// Under a resolver that may read the path the seat refuses every path tenant without a
 	// check, so Start refuses instead of booting a server that answers 400 to all of them; one
 	// served anyway (Echo() behind another listener) stays fail-closed (seatInputs.holds).

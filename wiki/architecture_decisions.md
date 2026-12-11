@@ -604,7 +604,8 @@ zero-sub-resolver composite). Validation rejects unknown/duplicate entries, `ord
 non-composite type, and an order naming an unconfigured sub-resolver (`path` needs `path.segment`;
 `subdomain` needs a real `domain`). Amended by ADR-164: the root tenant seat, and so the composite
 chain, does not run on a tenant-owned route family's routes; the obligations hold for every route
-the seat still serves.
+the seat still serves. Amended by ADR-185: the fallback is removed, and a multitenant server whose
+resolver cannot be built refuses to start.
 
 **Key Benefits:** Precedence becomes an explicit operator decision instead of an unverifiable
 framework bet on the deployment's edge topology; the zero-config header sub-resolver no longer
@@ -3191,6 +3192,23 @@ off and migrating with inherited credentials.
 
 ---
 
+### [ADR-185: A Multitenant Server Whose Tenant Resolver Cannot Be Built Refuses to Start](adr_185_unbuildable_tenant_resolver_refuses_startup.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** `server.New`/`NewWithOptions` with `multitenant.enabled` and a resolver config `config.Validate` refuses fails `Start` before binding, where it started without a tenant seat or, for a composite, on the default order's buildable members
+
+The new `config.ValidateResolver` normalizes a copy of a `ResolverConfig` and checks it with
+`config.Validate`'s own rules; the server builds its resolver from that copy, so a refused config
+is an error naming the field, never a nil resolver. Middleware setup builds the resolver before
+mounting anything, and the error joins the construction-time setup error beside the `app.name`
+one, so `Start` refuses with both. The composite fallback to `config.DefaultResolverOrder()` and
+the WARN-and-skip branch are removed. Amends ADR-039. See [migrations.md](migrations.md)
+`[C75.15]`.
+
+**Key Benefits:** a direct `server.New` caller gets the same fail-fast answer as the App instead
+of a multitenant server that serves every request with no tenant.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4004,7 +4022,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-183) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-185) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 
