@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,8 +18,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/logger"
@@ -1345,4 +1349,179 @@ func remainingTokens(t *testing.T, rec *httptest.ResponseRecorder) int {
 	n, err := strconv.Atoi(rec.Header().Get(middleware.HeaderXRateLimitRemaining))
 	require.NoError(t, err)
 	return n
+}
+
+const spanStatusSecret = "SECRET-span-2218"
+
+// spanStatusCase is one handler outcome whose server span #2218 pins: desc is the status
+// description, errType the error.type attribute (echo-otel's own value for the original error).
+type spanStatusCase struct {
+	name    string
+	path    string
+	err     error
+	desc    string
+	errType string
+}
+
+func spanStatusCases() []spanStatusCase {
+	return []spanStatusCase{
+		{name: "plain_error", path: "/span/plain", err: errors.New(spanStatusSecret),
+			desc: "*errors.errorString", errType: "*errors.errorString"},
+		{name: "wrapped_error", path: "/span/wrapped", err: fmt.Errorf("load %s: %w", spanStatusSecret, errors.New(spanStatusSecret)),
+			desc: "*fmt.wrapError", errType: "*errors.errorString"},
+		{name: "raw_iapierror_500", path: "/span/iapierror", err: NewInternalServerError(spanStatusSecret),
+			desc: "*server.InternalServerError", errType: "*server.InternalServerError"},
+		// An IAPIError carries no StatusCode(), so echo-otel resolves a raw one to 500 whatever
+		// its own status: the span is an error, and must not carry the message either.
+		{name: "raw_iapierror_404", path: "/span/notfound", err: NewNotFoundError(spanStatusSecret),
+			desc: "*server.NotFoundError", errType: "*server.NotFoundError"},
+		{name: "http_error_5xx", path: "/span/httperror", err: echo.NewHTTPError(http.StatusBadGateway, spanStatusSecret),
+			desc: "*echo.HTTPError", errType: "502"},
+		{name: "handler_panic", path: "/span/panic",
+			desc: "panic: panic (type: string)", errType: "panic"},
+	}
+}
+
+// newSpanStatusServer builds a server through New with observability on, every spanStatusCases
+// route registered as a raw module route, and an in-memory span exporter installed first: the
+// instrumentation captures the global tracer provider when New registers it.
+func newSpanStatusServer(t *testing.T, debug, observability bool, log logger.Logger) (*Server, *tracetest.InMemoryExporter) {
+	t.Helper()
+	exporter := installTestTracerProvider(t)
+	cfg, err := config.LoadFromMap(map[string]any{
+		"observability.enabled": observability,
+		"app.name":              testServiceName,
+		"app.debug":             debug,
+	})
+	require.NoError(t, err)
+	srv := New(cfg, log)
+	require.NoError(t, srv.setupErr)
+	for _, tc := range spanStatusCases() {
+		r := srv.ModuleGroup()
+		if tc.err == nil {
+			r.Add(http.MethodGet, tc.path, func(HandlerContext) error { panic(spanStatusSecret) })
+			continue
+		}
+		r.Add(http.MethodGet, tc.path, func(HandlerContext) error { return tc.err })
+	}
+	return srv, exporter
+}
+
+// TestServerSpanStatusNeverCarriesHandlerErrorText pins #2218: echo-otel writes err.Error()
+// into the server span's status description on a 5xx, so a handler error's text left the
+// platform with the trace exporter. The description is now the error's Go type (ADR-083), the
+// status stays codes.Error, error.type keeps naming the original error, and a panic keeps its
+// shape. Debug posture does not change the span.
+func TestServerSpanStatusNeverCarriesHandlerErrorText(t *testing.T) {
+	for _, debug := range []bool{false, true} {
+		t.Run("debug_"+strconv.FormatBool(debug), func(t *testing.T) {
+			for _, tc := range spanStatusCases() {
+				t.Run(tc.name, func(t *testing.T) {
+					srv, exporter := newSpanStatusServer(t, debug, true, &testLogger{})
+					rec := httptest.NewRecorder()
+					req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, tc.path, http.NoBody)
+					srv.echo.ServeHTTP(rec, req)
+
+					spans := exporter.GetSpans()
+					require.Len(t, spans, 1)
+					span := spans[0]
+					assert.Equal(t, codes.Error, span.Status.Code)
+					assert.Equal(t, tc.desc, span.Status.Description)
+					assert.Equal(t, tc.errType, spanAttr(&span, semconv.ErrorTypeKey))
+					assertSpanFreeOf(t, &span, spanStatusSecret)
+				})
+			}
+		})
+	}
+}
+
+// spanAttr returns the string value of the span attribute key, or "" when absent.
+func spanAttr(span *tracetest.SpanStub, key attribute.Key) string {
+	for _, kv := range span.Attributes {
+		if kv.Key == key {
+			return kv.Value.Emit()
+		}
+	}
+	return ""
+}
+
+// assertSpanFreeOf asserts text appears nowhere on the span: name, status, attributes, events.
+func assertSpanFreeOf(t *testing.T, span *tracetest.SpanStub, text string) {
+	t.Helper()
+	assert.NotContains(t, span.Name, text)
+	assert.NotContains(t, span.Status.Description, text)
+	for _, kv := range span.Attributes {
+		assert.NotContains(t, kv.Value.Emit(), text, "attribute %s", kv.Key)
+	}
+	for _, ev := range span.Events {
+		assert.NotContains(t, ev.Name, text)
+		for _, kv := range ev.Attributes {
+			assert.NotContains(t, kv.Value.Emit(), text, "event %s attribute %s", ev.Name, kv.Key)
+		}
+	}
+}
+
+// TestServerSpanSanitizingLeavesTheErrorSinksUnchanged pins the other half of #2218: what the
+// instrumentation records changes, what the error handler, the logs and the client see does
+// not. Each outcome is served with observability off (no instrumentation, the reference) and
+// on, and the wire status, the response's error object and every log line's error fields
+// must agree.
+func TestServerSpanSanitizingLeavesTheErrorSinksUnchanged(t *testing.T) {
+	for _, debug := range []bool{false, true} {
+		t.Run("debug_"+strconv.FormatBool(debug), func(t *testing.T) {
+			for _, tc := range spanStatusCases() {
+				t.Run(tc.name, func(t *testing.T) {
+					off := serveErrorSinks(t, debug, false, tc.path)
+					on := serveErrorSinks(t, debug, true, tc.path)
+					assert.Equal(t, off, on)
+				})
+			}
+		})
+	}
+}
+
+// errorSinks is what a request's error reaches outside the span: the wire status, the
+// response's error object, and each log line's message, level and error fields.
+type errorSinks struct {
+	status int
+	body   any
+	lines  []string
+}
+
+func serveErrorSinks(t *testing.T, debug, observability bool, path string) errorSinks {
+	t.Helper()
+	log := &testLogger{}
+	srv, _ := newSpanStatusServer(t, debug, observability, log)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, http.NoBody)
+	srv.echo.ServeHTTP(rec, req)
+
+	var body struct {
+		Error map[string]any `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	if details, ok := body.Error["details"].(map[string]any); ok {
+		delete(details, "stackTrace") // the debug body's call stack names the test's own line
+		if text, ok := details["error"].(string); ok {
+			details["error"] = withoutPanicStack(text)
+		}
+	}
+	sinks := errorSinks{status: rec.Code, body: body.Error}
+	for _, entry := range log.logEntries() {
+		msg := entry.msg
+		if _, access := entry.values[otelHTTPStatusCode]; access {
+			msg = "access" // the access line's message carries the latency
+		}
+		sinks.lines = append(sinks.lines, fmt.Sprintf("%s|%s|error=%q|error_type=%q",
+			entry.level, msg, withoutPanicStack(entry.values["error"]), entry.values["error_type"]))
+	}
+	require.NotEmpty(t, sinks.lines)
+	return sinks
+}
+
+// withoutPanicStack drops a recovered panic's stack from an error text: its frames name the
+// middleware chain, which the instrumentation is part of.
+func withoutPanicStack(text string) string {
+	head, _, _ := strings.Cut(text, " goroutine ")
+	return head
 }

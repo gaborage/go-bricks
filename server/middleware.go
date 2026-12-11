@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -146,15 +147,16 @@ func otelServerNameError(name string) error {
 	return nil
 }
 
-// useOTelMiddleware registers the HTTP server instrumentation and, immediately inside it, a
-// panic-value sanitizer. echo-otel/v5 recovers a panic from the chain below it, records
-// "panic: <value>" as the span status description, and re-panics. Recover and its own
-// sanitizer sit further in, so a panic in a middleware between the two (request enrich,
-// CORS, IP pre-guard, tenant resolution, forwarded client cert, access log) would reach
-// the span by value. The sanitizer here re-panics such a panic as its type alone first
-// (ADR-081, ADR-132); a handler panic is already turned into an error by Recover.
+// useOTelMiddleware registers the HTTP server instrumentation, wrapped so it records a returned
+// error by type (recordErrorsByType), and, immediately inside it, a panic-value sanitizer.
+// echo-otel/v5 recovers a panic from the chain below it, records "panic: <value>" as the span
+// status description, and re-panics. Recover and its own sanitizer sit further in, so a panic
+// in a middleware between the two (request enrich, CORS, IP pre-guard, tenant resolution,
+// forwarded client cert, access log) would reach the span by value. The sanitizer here
+// re-panics such a panic as its type alone first (ADR-081, ADR-132); a handler panic is
+// already turned into an error by Recover.
 func useOTelMiddleware(e *echo.Echo, cfg *config.Config, skipProbe probeSkipper) {
-	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+	e.Use(recordErrorsByType(echootel.NewMiddlewareWithConfig(echootel.Config{
 		ServerName:     cfg.App.Name,
 		TracerProvider: otel.GetTracerProvider(),
 		Skipper:        middleware.Skipper(skipProbe),
@@ -189,9 +191,47 @@ func useOTelMiddleware(e *echo.Echo, cfg *config.Config, skipProbe probeSkipper)
 			return attrs
 		},
 		SpanStartAttributes: spanStartAttributes,
-	}))
+	})))
 	e.Use(sanitizePanicValue())
 }
+
+// recordErrorsByType wraps the HTTP server instrumentation so the error it records is
+// framework-authored (ADR-083). echo-otel writes err.Error() into the span status description
+// on a 5xx, and a handler's error text is consumer-authored: the instrumentation is handed the
+// error as spanTypeError instead, and the chain outside it gets the original back, so the error
+// handler, the logs and the response see what they saw before.
+func recordErrorsByType(instrumentation echo.MiddlewareFunc) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		instrumented := instrumentation(func(c *echo.Context) error {
+			if err := next(c); err != nil {
+				return &spanTypeError{err: err}
+			}
+			return nil
+		})
+		return func(c *echo.Context) error {
+			err := instrumented(c)
+			if typed, ok := errors.AsType[*spanTypeError](err); ok {
+				return typed.err
+			}
+			return err
+		}
+	}
+}
+
+// spanTypeError is a handler error as the instrumentation sees it. Its text is the error's Go
+// type, the outer %T as observability.RecordErrorByType spells it. Unwrap keeps the original
+// classifiable, so echo-otel still resolves the response status from it and still finds a
+// Recover PanicStackError (a panic keeps its span shape). ErrorType keeps error.type what
+// echo-otel reports for the original rather than naming this wrapper.
+type spanTypeError struct{ err error }
+
+func (e *spanTypeError) Error() string { return fmt.Sprintf("%T", e.err) }
+
+func (e *spanTypeError) Unwrap() error { return e.err }
+
+// ErrorType is echo-otel's own error.type for the original error: with no status in play,
+// echootel.ErrorType reports the error's type exactly as it would for the unwrapped error.
+func (e *spanTypeError) ErrorType() string { return echootel.ErrorType(0, e.err) }
 
 // spanStartAttributes adjusts the incoming-request span's start attributes: url.path through
 // overrideSpanURLPath, and http.request.method_original dropped when echo-otel rendered
