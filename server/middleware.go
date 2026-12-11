@@ -399,7 +399,7 @@ func newSubResolver(cfg *config.ResolverConfig, name string, trustedProxies []*n
 	case config.ResolverTypePath:
 		return &multitenant.PathResolver{Segment: cfg.Path.Segment, Prefix: cfg.Path.Prefix}, nil
 	default:
-		return nil, fmt.Errorf("tenant resolver cannot be built: no resolver for %q", name)
+		return nil, fmt.Errorf("no tenant resolver for %q", name)
 	}
 }
 

@@ -2211,20 +2211,6 @@ func TestServerStartRacingRouteRegistration(t *testing.T) {
 	}
 }
 
-// startRefusal runs Start and returns its error, failing the test when Start binds instead.
-func startRefusal(t *testing.T, srv *Server) error {
-	t.Helper()
-	select {
-	case err := <-startServer(srv):
-		assert.Nil(t, srv.boundAddr.Load(), "Start must refuse before binding")
-		return err
-	case <-time.After(5 * time.Second):
-		_ = srv.Shutdown(context.Background())
-		t.Fatal("Start bound and served instead of refusing")
-		return nil
-	}
-}
-
 // TestStartRefusesAnUnbuildableTenantResolver pins that a multitenant server whose resolver
 // config cannot be built refuses Start before binding, naming the failing field, on a config
 // that never passed config.Validate.
@@ -2235,8 +2221,7 @@ func TestStartRefusesAnUnbuildableTenantResolver(t *testing.T) {
 			cfg.Multitenant.Enabled = true
 			cfg.Multitenant.Resolver = tt.resolver
 
-			err := startRefusal(t, New(cfg, &testLogger{}))
-			require.Error(t, err)
+			err := requireStartRefusedBeforeBind(t, New(cfg, &testLogger{}), "Start bound despite an unbuildable tenant resolver")
 			assert.Contains(t, err.Error(), tt.field)
 		})
 	}
@@ -2254,8 +2239,7 @@ func TestStartReportsAppNameAndTenantResolverErrors(t *testing.T) {
 	cfg.Multitenant.Enabled = true
 	cfg.Multitenant.Resolver = config.ResolverConfig{Type: config.ResolverTypePath}
 
-	err = startRefusal(t, New(cfg, &testLogger{}))
-	require.Error(t, err)
+	err = requireStartRefusedBeforeBind(t, New(cfg, &testLogger{}), "Start bound despite an unbuildable tenant resolver")
 	assert.Contains(t, err.Error(), `app.name ":8080"`)
 	assert.Contains(t, err.Error(), "multitenant.resolver.path.segment")
 }
