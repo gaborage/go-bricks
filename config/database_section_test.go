@@ -4233,3 +4233,28 @@ func TestInferDatabaseTypeFromConnectionStringKeywordKeyShape(t *testing.T) {
 	assert.Empty(t, inferDatabaseTypeFromConnectionString("9host=x user=u"))
 	assert.Equal(t, PostgreSQL, inferDatabaseTypeFromConnectionString("h9=1 host=h"))
 }
+
+// A connection string put under an enum-valued key carries a password, so no
+// "is not supported" refusal may echo it.
+func TestUnsupportedValueRefusalsWithholdAValueThatIsNotAPlainIdentifier(t *testing.T) {
+	const secret = "s3cr3t-marker"
+	dsn := "redis://user:" + secret + "@cache.internal:6379/0"
+	messaging := &MessagingConfig{Tenancy: dsn}
+	require.NoError(t, normalizeMessaging(messaging, false))
+
+	refusals := map[string]error{
+		"database_type":  validateDatabaseType(dsn),
+		"cache_type":     checkCacheType(&CacheConfig{Type: dsn}),
+		"log_level":      checkLog(&LogConfig{Level: dsn}),
+		"source_type":    validateSourceConfig(&SourceConfig{Type: dsn}),
+		"resolver_type":  checkMultitenantResolver(&ResolverConfig{Type: dsn}),
+		"resolver_order": checkMultitenantResolver(&ResolverConfig{Type: ResolverTypeComposite, Order: []string{dsn}}),
+		"tenancy":        checkMessaging(messaging, false),
+	}
+
+	for name, err := range refusals {
+		require.Error(t, err, name)
+		assert.NotContains(t, err.Error(), secret, name)
+		assert.Contains(t, err.Error(), fmt.Sprintf("'<withheld: not a plain identifier, %d bytes>' is not supported", len(dsn)), name)
+	}
+}

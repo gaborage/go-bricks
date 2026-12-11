@@ -41,7 +41,7 @@ func normalizeMultitenantResolver(cfg *ResolverConfig) {
 func checkMultitenantResolver(cfg *ResolverConfig) error {
 	validTypes := []string{ResolverTypeHeader, ResolverTypeSubdomain, ResolverTypePath, ResolverTypeComposite}
 	if !slices.Contains(validTypes, cfg.Type) {
-		return NewInvalidFieldError("multitenant.resolver.type", fmt.Sprintf(errNotSupportedFmt, cfg.Type), validTypes)
+		return NewInvalidFieldError("multitenant.resolver.type", notSupported(cfg.Type), validTypes)
 	}
 
 	if err := validateResolverOrder(cfg); err != nil {
@@ -82,7 +82,7 @@ func validateResolverOrder(cfg *ResolverConfig) error {
 	seen := make(map[string]bool, len(cfg.Order))
 	for _, entry := range cfg.Order {
 		if !slices.Contains(resolverOrderEntries, entry) {
-			return NewInvalidFieldError(fieldResolverOrder, fmt.Sprintf(errNotSupportedFmt, entry), resolverOrderEntries)
+			return NewInvalidFieldError(fieldResolverOrder, notSupported(entry), resolverOrderEntries)
 		}
 		if seen[entry] {
 			return NewValidationError(fieldResolverOrder, fmt.Sprintf("duplicate entry %q", entry))

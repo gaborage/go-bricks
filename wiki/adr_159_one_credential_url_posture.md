@@ -3,6 +3,34 @@
 **Status:** Accepted
 **Date:** 2026-10-28
 
+## Amendment (2026-12-11): a value an enum-valued key refuses is echoed only as a plain identifier
+
+The decision covers a credential URL where a URL is expected. A URL can also sit under a key
+that takes a short word: `database.type: postgresql://app:pw@db/app`. Every refusal of such a
+key quoted the value whole, so `internal/credurl` never saw it.
+
+`saferender.PlainToken` is the rule for those sites. A value is echoed when it is at most 32
+bytes and, surrounding spaces aside, made of ASCII letters, digits, `-` and `_`; any other value
+renders `<withheld: not a plain identifier, N bytes>`. It applies to `config.Validate`'s
+`'<value>' is not supported` refusals (`database.type`, `cache.type`, `log.level`, `source.type`,
+`messaging.tenancy`, `multitenant.resolver.type` and `.order`), to
+`database.ValidateDatabaseType` and `database.NewConnection`, to the database manager's `db_type`
+log field, and to the migration run's `vendor` log field, `migration.vendor` audit attribute,
+`TenantResult.Vendor` and `ErrMigratorIdentityUndeliverable` message.
+
+- An allowlist rather than `credurl.Redact`: these keys take no URL, so nothing of a URL-shaped
+  value is diagnostic, and a keyword DSN (`host=db password=pw`) has no scheme for `Redact` to
+  find. A typo of a supported value fits the alphabet and still reads back whole.
+- The `messaging.streams.uri` scheme refusal keeps quoting the parsed scheme, which holds no
+  userinfo and may legitimately carry `+` or `.`.
+- It is not a secret detector: a secret that fits the alphabet is echoed.
+- Other enum refusals still quote the value whole and are left for a later change:
+  `cache.redis.mode`, `outbox.tenancy` and `inbox.tenancy`, and the `invalid value: …` family
+  (`database.tls.mode`, `server.tls.minversion`, `server.tls.clientauth`, the auth algorithm and
+  the migration run's tenant TLS mode).
+
+See [migrations.md](migrations.md) `[C75.18]`.
+
 ## Amendment (2026-11-09, #2274, #2272, #2271, #2273): a rejected or hostless URL renders whole as `xxxxx` at every door, and three more vendor echoes are masked
 
 The decision kept a whole mask for the log doors only, on the ground that logs fan out to more

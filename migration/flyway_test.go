@@ -18,6 +18,7 @@ import (
 
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database/identifier"
+	"github.com/gaborage/go-bricks/internal/saferender"
 	"github.com/gaborage/go-bricks/logger"
 )
 
@@ -1793,6 +1794,7 @@ var unsupportedTenantTypes = []struct{ name, dbType string }{
 	{name: "mixed_case", dbType: "PostgreSQL"},
 	{name: "padded", dbType: " postgresql "},
 	{name: "other_vendor", dbType: "mysql"},
+	{name: "connection_string", dbType: dsnShapedType},
 }
 
 func TestRunForRefusesAnUnsupportedTenantType(t *testing.T) {
@@ -1827,8 +1829,8 @@ func assertEveryVerbRefusesType(t *testing.T, dbType, schema string, shared bool
 	for verb, run := range verbs {
 		err := run()
 		require.ErrorIs(t, err, ErrUnsupportedDatabaseType, verb)
-		assert.Contains(t, err.Error(), fmt.Sprintf("%q", dbType), verb)
-		for _, leaked := range []string{"secret-host", "secret_db", "tenant_user", tenantDB.Password} {
+		assert.Contains(t, err.Error(), fmt.Sprintf("%q", saferender.PlainToken(dbType)), verb)
+		for _, leaked := range []string{"secret-host", "secret_db", "tenant_user", tenantDB.Password, typeEchoSecret} {
 			assert.NotContains(t, err.Error(), leaked, verb)
 		}
 	}

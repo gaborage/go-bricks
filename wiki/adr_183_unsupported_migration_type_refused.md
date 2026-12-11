@@ -45,10 +45,11 @@ process starts. The rule holds for:
 The match is byte-exact against the set `config.Validate` and
 `database.NewConnection` accept, read from `database.ValidateDatabaseType`
 rather than copied. Aliases are neither normalized nor trimmed. The message
-names only the `%q`-quoted type and the supported set, never the host,
-username or password. Under `MigrateAll` a refused tenant was dispatched and
-failed, so `Verdict()` is `ErrFleetSplit` (ADR-115), and `TenantResult.Vendor`
-stays the raw type. Which sentinel its `TenantResult.Err` matches,
+quotes the type and the supported set, and a type that is not a plain
+identifier is withheld
+([Database type](multi_tenant_migration.md#database-type)). Under `MigrateAll`
+a refused tenant was dispatched and failed, so `Verdict()` is `ErrFleetSplit`
+(ADR-115), and `TenantResult.Vendor` carries the type under the same rule. Which sentinel its `TenantResult.Err` matches,
 `ErrUnsupportedDatabaseType` or the overlay's `ErrMigratorIdentityUndeliverable`
 (never both), is given per row in
 [Database type](multi_tenant_migration.md#database-type).

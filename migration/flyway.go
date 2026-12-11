@@ -20,6 +20,7 @@ import (
 	"github.com/gaborage/go-bricks/database"
 	"github.com/gaborage/go-bricks/database/identifier"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
+	"github.com/gaborage/go-bricks/internal/saferender"
 	"github.com/gaborage/go-bricks/logger"
 )
 
@@ -349,8 +350,9 @@ func (fm *FlywayMigrator) runFor(ctx context.Context, db *config.DatabaseConfig,
 		return Result{}, err
 	}
 
+	shownVendor := saferender.PlainToken(vendor)
 	fm.logger.Info().
-		Str("vendor", vendor).
+		Str("vendor", shownVendor).
 		Str("action", verb).
 		Msg("Starting Flyway command")
 
@@ -383,7 +385,7 @@ func (fm *FlywayMigrator) runFor(ctx context.Context, db *config.DatabaseConfig,
 	// success=false envelope as AuditOutcomeFailed instead of a silent
 	// AuditOutcomeSuccess (#673).
 	fm.emitMigrationApplied(ctx, db, cfg, &flywayRunOutcome{
-		Vendor:      vendor,
+		Vendor:      shownVendor,
 		StartedAt:   startedAt,
 		CompletedAt: time.Now(),
 		Output:      output,
@@ -607,8 +609,8 @@ var ErrSharedMigratorSchemaRequired = errors.New(
 // ErrUnsupportedDatabaseType is returned by every verb, before Flyway runs, when
 // database.type is non-empty and fails database.ValidateDatabaseType; aliases are
 // refused, never normalized (ADR-183). An empty type is not checked. The message
-// names only the quoted type and the supported set, never the host, username or
-// password.
+// quotes the type only when it is a plain identifier (saferender.PlainToken); any
+// other value is withheld, since it may be a connection string put under the wrong key.
 var ErrUnsupportedDatabaseType = errors.New("migration: database.type must be exactly a supported type")
 
 // ErrEnvFieldHasControlChar is returned when a DatabaseConfig field destined

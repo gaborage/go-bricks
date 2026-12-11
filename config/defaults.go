@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"time"
+
+	"github.com/gaborage/go-bricks/internal/saferender"
 )
 
 // Resource-manager cleanup-interval defaults. Each is the single declaration of
@@ -452,4 +454,11 @@ func applyTimeoutDefault(
 		}
 	}
 	return nil
+}
+
+// notSupported renders the refusal of a value outside its key's enum. The value is
+// echoed only when it is a plain identifier: it may be a connection string put under
+// the wrong key, password included.
+func notSupported(value string) string {
+	return fmt.Sprintf(errNotSupportedFmt, saferender.PlainToken(value))
 }

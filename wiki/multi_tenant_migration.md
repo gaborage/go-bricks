@@ -177,6 +177,19 @@ so it wins wherever both apply. The runner's own config, run by `Migrate`,
 tenant's `type` to exactly `postgresql` or `oracle` puts it in the first row
 whatever the runner is; `go-bricks-migrate`'s runner is always untyped.
 
+A refused or inherited `type` is echoed, in an error, in `TenantResult.Vendor`, and
+in the run's log line and `migration.vendor` audit attribute, only when it is a
+plain identifier: at most 32 bytes and, surrounding spaces aside, made of
+ASCII letters, digits, `-` and `_`. Any other value appears as
+`<withheld: not a plain identifier, N bytes>`, since it may be a connection string
+put under the wrong key. `database.NewConnection`, `database.ValidateDatabaseType`
+and the manager's "Created new database connection" log line apply the same rule to
+`database.type`, and `config.Validate` applies it to its `'<value>' is not
+supported` refusal of `database.type`, `cache.type`, `log.level`, `source.type`,
+`messaging.tenancy`, `multitenant.resolver.type` and `.order`
+([ADR-159](adr_159_one_credential_url_posture.md), amended). The rule is not a
+secret detector: a secret that fits the alphabet is echoed.
+
 ## Migrator identity
 
 `MigrateAllOptions.MigratorIdentity` makes Flyway connect as one shared migrator

@@ -17,6 +17,7 @@ import (
 	"github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/internal/testutil"
 	"github.com/gaborage/go-bricks/logger"
+	testconsts "github.com/gaborage/go-bricks/testing"
 )
 
 const (
@@ -1124,4 +1125,54 @@ func TestDbManagerGetNilConfigCollapsesAndRecovers(t *testing.T) {
 	require.NotNil(t, release)
 	assert.NotNil(t, conn)
 	release()
+}
+
+// strRecordingLogger records the string fields of its Info events.
+type strRecordingLogger struct {
+	logger.Logger
+	mu   sync.Mutex
+	strs map[string]string
+}
+
+func (l *strRecordingLogger) Info() logger.LogEvent {
+	return &strRecordingEvent{LogEvent: l.Logger.Info(), log: l}
+}
+
+func (l *strRecordingLogger) str(key string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.strs[key]
+}
+
+type strRecordingEvent struct {
+	logger.LogEvent
+	log *strRecordingLogger
+}
+
+func (e *strRecordingEvent) Str(key, value string) logger.LogEvent {
+	e.log.mu.Lock()
+	e.log.strs[key] = value
+	e.log.mu.Unlock()
+	e.LogEvent = e.LogEvent.Str(key, value)
+	return e
+}
+
+// A custom Connector may accept a type the default one refuses, so the connect log
+// line follows the same echo rule as the refusals.
+func TestDbManagerConnectLogWithholdsATypeThatIsNotAPlainIdentifier(t *testing.T) {
+	secret := testconsts.FakePassword("type-echo")
+	resource := &stubResourceSource{configs: map[string]*config.DatabaseConfig{
+		"tenant": {Type: "postgresql://user:" + secret + "@db.internal:5432/app", Host: "h"},
+	}}
+	connector := func(*config.DatabaseConfig, logger.Logger) (Interface, error) { return &stubDB{}, nil }
+	log := &strRecordingLogger{Logger: newErrorTestLogger(), strs: map[string]string{}}
+	manager := NewDbManager(resource, log, DbManagerOptions{}, connector)
+	defer func() { _ = manager.Close() }()
+
+	_, release, err := manager.Get(t.Context(), "tenant")
+	require.NoError(t, err)
+	release()
+
+	assert.Contains(t, log.str("db_type"), "withheld")
+	assert.NotContains(t, log.str("db_type"), secret)
 }

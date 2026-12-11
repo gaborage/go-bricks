@@ -8,6 +8,7 @@ import (
 
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/internal/resourcepool"
+	"github.com/gaborage/go-bricks/internal/saferender"
 	"github.com/gaborage/go-bricks/logger"
 )
 
@@ -178,7 +179,7 @@ func (m *DbManager) createConnection(ctx context.Context, key string) (Interface
 
 	m.logger.Info().
 		Str("key", key).
-		Str("db_type", cfgCopy.Type).
+		Str("db_type", saferender.PlainToken(cfgCopy.Type)).
 		Msg("Created new database connection")
 
 	return conn, nil

@@ -182,3 +182,32 @@ func JSONDecodeSummary(err error, fieldPathIsSchema bool) string {
 
 	return ""
 }
+
+// plainTokenMaxLen is the longest value PlainToken echoes, padding included.
+const plainTokenMaxLen = 32
+
+// PlainToken returns v when it is at most plainTokenMaxLen bytes and, apart from
+// surrounding spaces, made only of ASCII letters, digits, '-' and '_'; any other
+// value becomes a marker carrying its length alone. Use it where a rejected
+// configuration value is echoed into an error, a log line or a result field: a value
+// outside that alphabet may be a connection string put under the wrong key, password
+// included. An ordinary typo ("postgres", " postgresql ") stays readable. It is not a
+// secret detector: a secret that fits the alphabet is echoed.
+func PlainToken(v string) string {
+	if len(v) <= plainTokenMaxLen && isPlainIdentifier(strings.Trim(v, " ")) {
+		return v
+	}
+	return fmt.Sprintf("<withheld: not a plain identifier, %d bytes>", len(v))
+}
+
+func isPlainIdentifier(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}

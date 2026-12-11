@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/gaborage/go-bricks/logger"
@@ -11,7 +10,7 @@ import (
 func checkLog(cfg *LogConfig) error {
 	validLevels := []string{logger.LevelTrace, logger.LevelDebug, logger.LevelInfo, logger.LevelWarn, logger.LevelError, logger.LevelFatal, logger.LevelPanic}
 	if !slices.Contains(validLevels, cfg.Level) {
-		return NewInvalidFieldError(fieldLogLevel, fmt.Sprintf(errNotSupportedFmt, cfg.Level), validLevels)
+		return NewInvalidFieldError(fieldLogLevel, notSupported(cfg.Level), validLevels)
 	}
 
 	return nil

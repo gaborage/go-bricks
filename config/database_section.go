@@ -380,7 +380,7 @@ func isPostgresKeywordName(key string) bool {
 func validateDatabaseType(dbType string) error {
 	validTypes := []string{PostgreSQL, Oracle}
 	if !slices.Contains(validTypes, dbType) {
-		return NewInvalidFieldError("database.type", fmt.Sprintf(errNotSupportedFmt, dbType), validTypes)
+		return NewInvalidFieldError("database.type", notSupported(dbType), validTypes)
 	}
 	return nil
 }
