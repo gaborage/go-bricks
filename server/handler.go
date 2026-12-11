@@ -1765,9 +1765,10 @@ func RegisterHandler[T any, R any](
 	// Register with route registrar (works with both Echo instances and Groups)
 	var joseCfg *joseRouteConfig
 	if descriptor.InboundJOSE != nil {
+		// Cloned: a RouteOption may keep the descriptor pointer and mutate the policies later.
 		joseCfg = &joseRouteConfig{
-			Inbound:  descriptor.InboundJOSE,
-			Outbound: descriptor.OutboundJOSE,
+			Inbound:  clonePolicy(descriptor.InboundJOSE),
+			Outbound: clonePolicy(descriptor.OutboundJOSE),
 			Resolver: hr.joseResolver,
 			Obs:      hr.joseObs,
 		}

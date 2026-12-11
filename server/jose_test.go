@@ -585,6 +585,24 @@ func TestJOSERegistrationIgnoresOptionRewrittenTypes(t *testing.T) {
 	assert.NotNil(t, routes[0].OutboundJOSE)
 }
 
+func TestJOSERetainedOptionDescriptorCannotMutateLivePolicy(t *testing.T) {
+	DefaultRouteRegistry.Clear()
+	t.Cleanup(DefaultRouteRegistry.Clear)
+
+	f := newJOSEFixture(t)
+	var kept *RouteDescriptor
+	e := newTaggedTokensEngine(t, f, func(d *RouteDescriptor) { kept = d })
+	require.Equal(t, http.StatusOK, driveSealedTokens(t, e, f).Code)
+
+	require.NotNil(t, kept.InboundJOSE)
+	kept.InboundJOSE.DecryptKid = "ghost-key"
+	kept.InboundJOSE.Mode = jose.SealModeBareJWE
+	require.NotNil(t, kept.OutboundJOSE)
+	kept.OutboundJOSE.EncryptKid = "ghost-key"
+
+	require.Equal(t, http.StatusOK, driveSealedTokens(t, e, f).Code, "a descriptor an option kept must not change the serving policy")
+}
+
 func TestRoutesCloneDoesNotMutateLiveJOSEPolicy(t *testing.T) {
 	DefaultRouteRegistry.Clear()
 	t.Cleanup(DefaultRouteRegistry.Clear)

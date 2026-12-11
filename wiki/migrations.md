@@ -18053,7 +18053,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   tagged route or not, before the route reaches the registry or the router. The scan reads the
   `T` and `R` of `HandlerFunc[T, R]`, so rewriting the type fields changes nothing about JOSE: a
   tagged handler stays sealed and an untagged one stays plaintext; the registry still shows the
-  types the option wrote.
+  types the option wrote. The route serves copies of the resolved policies, so mutating them
+  through a descriptor an option kept changes nothing.
 - apply: delete the assignment and declare the policy with `jose:` tags on a sentinel field of
   both the request and the response type ([jose.md](jose.md)); a route that must not be JOSE uses
   untagged types. Drop an option's type rewrite where it was meant to switch JOSE on or off, and

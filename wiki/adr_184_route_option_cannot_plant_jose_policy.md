@@ -41,6 +41,9 @@ option.
 - **The scan is the only writer of the JOSE fields.** When `InboundJOSE` or `OutboundJOSE` is
   non-nil as the scan starts, registration panics, whether or not the handler's types carry
   `jose:` tags. The refusal is about the pre-set itself, not its content.
+- **The route serves copies.** The JOSE wrapping is built from clones of the resolved
+  policies, so an option that kept the descriptor pointer cannot change what the route enforces
+  after the checks have passed.
 - **Same class, same shape.** The refusal goes through `panicJOSERegistration`, like every other
   JOSE registration panic, and fires before the route reaches `DefaultRouteRegistry` or the
   router: `server: jose registration failed for POST /tokens: a RouteOption set InboundJOSE or
