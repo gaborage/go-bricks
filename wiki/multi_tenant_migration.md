@@ -153,6 +153,30 @@ Minimum IAM for the runner role:
 }
 ```
 
+## Database type
+
+Each run resolves its vendor from the config being run: its own `type`, or the
+runner's `database.type` when that is empty
+([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)). Every run
+follows this table, through `MigrateAll` and direct
+`MigrateFor`/`ValidateFor`/`InfoFor` calls alike, with or without
+`WithSharedMigrator`, and every refusal in it happens before any Flyway argument
+is built ([ADR-183](adr_183_unsupported_migration_type_refused.md)):
+
+| `type` being run | Runner `database.type` | Outcome |
+| --- | --- | --- |
+| `postgresql` or `oracle` | any | runs as that vendor: see [Schema targeting](#schema-targeting-postgresql) and [Duplicate targets](#duplicate-targets) |
+| set to anything else (`postgres`, `PostgreSQL`, `" postgresql "`, `mysql`), a `connectionstring` tenant included | any | refused before Flyway runs: under `MigrateAll` with a `MigratorIdentity`, `TenantResult.Err` matches `ErrMigratorIdentityUndeliverable` and not `ErrUnsupportedDatabaseType`; otherwise it matches `migration.ErrUnsupportedDatabaseType`. Never normalized or trimmed |
+| empty | `postgresql` or `oracle` | runs typed with the runner's vendor, as a tenant typed that way does |
+| empty | empty or unsupported | under `MigrateAll` with a `MigratorIdentity`, refused with `ErrMigratorIdentityUndeliverable`; otherwise not refused: runs with no `-url`, no `DB_*`/`ORACLE_*`, no schema args and no `WithSharedMigrator` guard, against the conf `Config.ConfigPath` names (by default `flyway/flyway-unknown.conf`) |
+
+The [`MigratorIdentity`](#migrator-identity) refusal is checked before the type,
+so it wins wherever both apply. The runner's own config, run by `Migrate`,
+`Validate`, `Info` or `RunMigrationsAtStartup`, follows the same table with its
+`database.type` in both columns. Setting each
+tenant's `type` to exactly `postgresql` or `oracle` puts it in the first row
+whatever the runner is; `go-bricks-migrate`'s runner is always untyped.
+
 ## Migrator identity
 
 `MigrateAllOptions.MigratorIdentity` makes Flyway connect as one shared migrator
@@ -229,11 +253,12 @@ before Flyway runs, for `migrate`, `validate` and `info` alike, rather than
 silently targeting `public` and reporting success. The flag is not limited to a
 shared role — a hand-provisioned migrator, a partially applied
 `PGRoleProvisioningSQL` script, or `search_path` drift under `SkipFloorReassert`
-leave the same gap. On `go-bricks-migrate` the guard is
-[`--shared-migrator`](#flag-reference), which also refuses a tenant whose
-database type is not a supported one (`postgres`, `PostgreSQL`, or empty and
-not inferred from a `connectionstring`), because the guard keys on the exact
-type `postgresql`. Run `validate --shared-migrator --continue-on-error` as a
+leave the same gap. The guard binds a config whose resolved vendor is exactly
+`postgresql` (see [Database type](#database-type)). On
+`go-bricks-migrate` the guard is [`--shared-migrator`](#flag-reference), which
+also refuses an unsupported type itself, ahead of the library (which reaches the
+CLI at its routine go-bricks pin bump), and an empty type not inferred from a
+`connectionstring`, since the CLI's runner is untyped and has none to lend. Run `validate --shared-migrator --continue-on-error` as a
 pre-flight: it lists every offending tenant before a `migrate` touches any.
 
 The guard is deliberately fail-closed on one legitimate shape: a `flyway.conf`
@@ -287,14 +312,16 @@ The host compares lowercased and without IPv6 brackets, a PostgreSQL port of 0
 equals 5432, and database, schema and username compare byte-exact.
 
 Blind spots: a conf-owned target (a `connectionstring`, or no host or database)
-and a tenant whose vendor resolves to neither are not keyed and run as today
-(with a `MigratorIdentity` set, the latter is refused instead: see
-[Migrator identity](#migrator-identity)), even when the same tenant ID is listed twice, since the claim is per target;
-DNS aliases (a CNAME, or an IP against a name), an Oracle port of 0 against
-1521, Oracle's case-insensitive unquoted user and service names (`app` against
-`APP`), distinct PostgreSQL roles with no role-level `search_path` (all land in
-`public`), and two separate `MigrateAll` calls, which rely on Flyway's own lock,
-are missed. A type-less tenant runs typed with the runner's vendor
+and a tenant whose vendor resolves to neither are not keyed, even when the same
+tenant ID is listed twice, since the claim is per target. Being unkeyed exempts
+a tenant from this check only: whether it runs at all is decided by its type
+([Database type](#database-type)) and the overlay
+([Migrator identity](#migrator-identity)). Also missed: DNS aliases (a CNAME, or
+an IP against a name), an Oracle port of 0 against 1521, Oracle's
+case-insensitive unquoted user and service names (`app` against `APP`), distinct
+PostgreSQL roles with no role-level `search_path` (all land in `public`), and two
+separate `MigrateAll` calls, which rely on Flyway's own lock. A type-less tenant
+under a runner typed `postgresql` or `oracle` runs typed with the runner's vendor
 ([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)) and is keyed as
 a typed tenant is. An Oracle target is conf-owned, and the key reads only
 `database.*`: tenants keyed apart still migrate one target, unrefused, when the

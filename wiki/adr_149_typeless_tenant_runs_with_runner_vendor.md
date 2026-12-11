@@ -1,7 +1,7 @@
 # ADR-149: A Type-less Tenant Runs With the Runner's Vendor, and an Undeliverable Migrator Identity Is Refused
 
 **Status:** Accepted
-**Date:** 2026-10-17
+**Date:** 2026-10-17 (amended 2026-12-10, [ADR-183](adr_183_unsupported_migration_type_refused.md))
 
 ## Context
 
@@ -66,7 +66,8 @@ the overlay on the CLI, whose runner is untyped.
 
 Unchanged: `dbVendor` and `safeVendorSegment` semantics; an untyped runner with a
 type-less tenant, and a non-empty unsupported type (`mysql`, `postgres`), export
-nothing and, with no overlay, run as today; tenants typed `postgresql` or
+nothing and, with no overlay, run as today (the unsupported-type half is reversed
+by [ADR-183](adr_183_unsupported_migration_type_refused.md), which refuses it); tenants typed `postgresql` or
 `oracle`; no signature, config key, `MigrateAllOptions` or `MigrateAllResult`
 field moves.
 
@@ -101,7 +102,9 @@ field moves.
   fixed URL or user can put tenants keyed apart on one target without
   `ErrDuplicateMigrationTarget` (ADR-143's Oracle conf-set target blind spot).
 - A non-empty, non-canonical type (`postgres`, `PostgreSQL`) with no overlay
-  keeps its current behavior; that is #2145.
+  keeps its current behavior; that is #2145, settled by
+  [ADR-183](adr_183_unsupported_migration_type_refused.md): the run path now
+  refuses it with `ErrUnsupportedDatabaseType`.
 
 ## References
 
