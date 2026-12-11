@@ -655,8 +655,8 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 	}
 	exporter := installTestTracerProvider(t)
 
-	// A row whose request returns an error through the OTel instrumentation pays one more
-	// with #2218: the instrumentation is handed the error wrapped in a spanTypeError.
+	// The rows moved by one with #2218 return an error through the OTel instrumentation, which
+	// is handed it wrapped in a spanTypeError.
 	cases := []observedRow{
 		{
 			name: "plain_matched_route", baseline: 113, wantStatus: http.StatusOK,
@@ -727,7 +727,7 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 		// Neither resolver finds a tenant: rejected before route matching. 98 -> 97 with
 		// #2213: echoErrorStatus reads with errors.AsType.
 		{
-			name: "tenant_rejected", baseline: 98, wantStatus: http.StatusBadRequest,
+			name: "tenant_rejected", baseline: 97, wantStatus: http.StatusBadRequest,
 			warn: warnTenantRejected,
 			req:  observedRequest(http.MethodGet, "/orders", "", nil),
 		},

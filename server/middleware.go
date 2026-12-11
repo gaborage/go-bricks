@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -147,14 +148,14 @@ func otelServerNameError(name string) error {
 	return nil
 }
 
-// useOTelMiddleware registers the HTTP server instrumentation, wrapped so it records a returned
-// error by type (recordErrorsByType), and, immediately inside it, a panic-value sanitizer.
-// echo-otel/v5 recovers a panic from the chain below it, records "panic: <value>" as the span
-// status description, and re-panics. Recover and its own sanitizer sit further in, so a panic
-// in a middleware between the two (request enrich, CORS, IP pre-guard, tenant resolution,
-// forwarded client cert, access log) would reach the span by value. The sanitizer here
-// re-panics such a panic as its type alone first (ADR-081, ADR-132); a handler panic is
-// already turned into an error by Recover.
+// useOTelMiddleware registers the HTTP server instrumentation and, immediately inside it, a
+// panic-value sanitizer. echo-otel/v5 recovers a panic from the chain below it, records
+// "panic: <value>" as the span status description, and re-panics. Recover and its own
+// sanitizer sit further in, so a panic in a middleware between the two (request enrich,
+// CORS, IP pre-guard, tenant resolution, forwarded client cert, access log) would reach
+// the span by value. The sanitizer here re-panics such a panic as its type alone first
+// (ADR-081, ADR-132); a handler panic is already turned into an error by Recover. A returned
+// error reaches the instrumentation by type alone (recordErrorsByType).
 func useOTelMiddleware(e *echo.Echo, cfg *config.Config, skipProbe probeSkipper) {
 	e.Use(recordErrorsByType(echootel.NewMiddlewareWithConfig(echootel.Config{
 		ServerName:     cfg.App.Name,
@@ -219,13 +220,14 @@ func recordErrorsByType(instrumentation echo.MiddlewareFunc) echo.MiddlewareFunc
 }
 
 // spanTypeError is a handler error as the instrumentation sees it. Its text is the error's Go
-// type, the outer %T as observability.RecordErrorByType spells it. Unwrap keeps the original
+// type, the outer %T as observability.RecordErrorByType spells it (reflect's cached name, no
+// allocation). Unwrap keeps the original
 // classifiable, so echo-otel still resolves the response status from it and still finds a
 // Recover PanicStackError (a panic keeps its span shape). ErrorType keeps error.type what
 // echo-otel reports for the original rather than naming this wrapper.
 type spanTypeError struct{ err error }
 
-func (e *spanTypeError) Error() string { return fmt.Sprintf("%T", e.err) }
+func (e *spanTypeError) Error() string { return reflect.TypeOf(e.err).String() }
 
 func (e *spanTypeError) Unwrap() error { return e.err }
 

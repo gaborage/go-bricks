@@ -18,8 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -27,6 +25,7 @@ import (
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/multitenant"
+	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
 const (
@@ -1351,14 +1350,13 @@ func remainingTokens(t *testing.T, rec *httptest.ResponseRecorder) int {
 	return n
 }
 
-const spanStatusSecret = "SECRET-span-2218"
-
 // spanStatusCase is one handler outcome whose server span #2218 pins: desc is the status
 // description, errType the error.type attribute (echo-otel's own value for the original error).
 type spanStatusCase struct {
 	name    string
 	path    string
 	err     error
+	panics  bool
 	desc    string
 	errType string
 }
@@ -1366,29 +1364,29 @@ type spanStatusCase struct {
 func spanStatusCases() []spanStatusCase {
 	return []spanStatusCase{
 		{
-			name: "plain_error", path: "/span/plain", err: errors.New(spanStatusSecret),
+			name: "plain_error", path: "/span/plain", err: errors.New(obtest.LeakCanary),
 			desc: "*errors.errorString", errType: "*errors.errorString",
 		},
 		{
-			name: "wrapped_error", path: "/span/wrapped", err: fmt.Errorf("load %s: %w", spanStatusSecret, errors.New(spanStatusSecret)),
+			name: "wrapped_error", path: "/span/wrapped", err: fmt.Errorf("load %s: %w", obtest.LeakCanary, errors.New(obtest.LeakCanary)),
 			desc: "*fmt.wrapError", errType: "*errors.errorString",
 		},
 		{
-			name: "raw_iapierror_500", path: "/span/iapierror", err: NewInternalServerError(spanStatusSecret),
+			name: "raw_iapierror_500", path: "/span/iapierror", err: NewInternalServerError(obtest.LeakCanary),
 			desc: "*server.InternalServerError", errType: "*server.InternalServerError",
 		},
 		// An IAPIError carries no StatusCode(), so echo-otel resolves a raw one to 500 whatever
 		// its own status: the span is an error, and must not carry the message either.
 		{
-			name: "raw_iapierror_404", path: "/span/notfound", err: NewNotFoundError(spanStatusSecret),
+			name: "raw_iapierror_404", path: "/span/notfound", err: NewNotFoundError(obtest.LeakCanary),
 			desc: "*server.NotFoundError", errType: "*server.NotFoundError",
 		},
 		{
-			name: "http_error_5xx", path: "/span/httperror", err: echo.NewHTTPError(http.StatusBadGateway, spanStatusSecret),
+			name: "http_error_5xx", path: "/span/httperror", err: echo.NewHTTPError(http.StatusBadGateway, obtest.LeakCanary),
 			desc: "*echo.HTTPError", errType: "502",
 		},
 		{
-			name: "handler_panic", path: "/span/panic",
+			name: "handler_panic", path: "/span/panic", panics: true,
 			desc: "panic: panic (type: string)", errType: "panic",
 		},
 	}
@@ -1410,8 +1408,8 @@ func newSpanStatusServer(t *testing.T, debug, observability bool, log logger.Log
 	require.NoError(t, srv.setupErr)
 	for _, tc := range spanStatusCases() {
 		r := srv.ModuleGroup()
-		if tc.err == nil {
-			r.Add(http.MethodGet, tc.path, func(HandlerContext) error { panic(spanStatusSecret) })
+		if tc.panics {
+			r.Add(http.MethodGet, tc.path, func(HandlerContext) error { panic(obtest.LeakCanary) })
 			continue
 		}
 		r.Add(http.MethodGet, tc.path, func(HandlerContext) error { return tc.err })
@@ -1437,39 +1435,12 @@ func TestServerSpanStatusNeverCarriesHandlerErrorText(t *testing.T) {
 					spans := exporter.GetSpans()
 					require.Len(t, spans, 1)
 					span := spans[0]
-					assert.Equal(t, codes.Error, span.Status.Code)
-					assert.Equal(t, tc.desc, span.Status.Description)
-					assert.Equal(t, tc.errType, spanAttr(&span, semconv.ErrorTypeKey))
-					assertSpanFreeOf(t, &span, spanStatusSecret)
+					obtest.AssertSpanError(t, &span, tc.desc)
+					obtest.AssertSpanAttribute(t, &span, string(semconv.ErrorTypeKey), tc.errType)
+					obtest.AssertNoSpanMarkers(t, &span, obtest.LeakCanary)
 				})
 			}
 		})
-	}
-}
-
-// spanAttr returns the string value of the span attribute key, or "" when absent.
-func spanAttr(span *tracetest.SpanStub, key attribute.Key) string {
-	for _, kv := range span.Attributes {
-		if kv.Key == key {
-			return kv.Value.String()
-		}
-	}
-	return ""
-}
-
-// assertSpanFreeOf asserts text appears nowhere on the span: name, status, attributes, events.
-func assertSpanFreeOf(t *testing.T, span *tracetest.SpanStub, text string) {
-	t.Helper()
-	assert.NotContains(t, span.Name, text)
-	assert.NotContains(t, span.Status.Description, text)
-	for _, kv := range span.Attributes {
-		assert.NotContains(t, kv.Value.String(), text, "attribute %s", kv.Key)
-	}
-	for _, ev := range span.Events {
-		assert.NotContains(t, ev.Name, text)
-		for _, kv := range ev.Attributes {
-			assert.NotContains(t, kv.Value.String(), text, "event %s attribute %s", ev.Name, kv.Key)
-		}
 	}
 }
 
