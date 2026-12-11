@@ -391,17 +391,18 @@ func TestSharedMigratorEnvFallback(t *testing.T) {
 	})
 }
 
-// With neither the flag nor the env var, neither refusal exists: both tenants
-// reach Flyway exactly as they did before the guard was added.
+// With neither the flag nor the env var, neither refusal exists: an empty-schema
+// tenant and a type-less tenant reach Flyway exactly as they did before the guard
+// was added. An alias-typed tenant is not part of this fixture: the library
+// refuses it armed or not (ADR-183).
 func TestSharedMigratorUnarmedKeepsTodaysBehavior(t *testing.T) {
 	unsetSharedMigratorEnv(t)
 	run := runFleet(t, NewMigrateCommand(), map[string]string{
 		"t-empty-schema": tenantSecret(t, config.PostgreSQL, "h11.db.example.com", ""),
-		"t-wrong-type":   tenantSecret(t, "postgres", "h12.db.example.com", sharedSchema),
 	}, "--continue-on-error")
 
 	require.NoError(t, run.err, run.output)
-	assert.Equal(t, 2, run.invocations)
+	assert.Equal(t, 1, run.invocations)
 	assert.NotContains(t, run.output, migration.ErrSharedMigratorSchemaRequired.Error())
 	assert.NotContains(t, run.output, "unsupported database type")
 	assert.NotContains(t, run.output, sharedMigratorArmedLogMsg)
