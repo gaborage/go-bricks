@@ -175,7 +175,9 @@ func (fm *FlywayMigrator) WithAuditRecorder(sink AuditRecorder) *FlywayMigrator 
 // and Info gate on it too, so RunMigrationsAtStartup on a runner built with
 // this flag and an empty database.postgresql.schema fails startup. Oracle is
 // unaffected: its schema is the connecting user, which a MigratorIdentity
-// overlay makes the same for every tenant in one PDB. MigrateAll refuses any
+// overlay makes the same for every tenant in one PDB. A config whose type is set
+// but unsupported (postgres, PostgreSQL) is refused with ErrUnsupportedDatabaseType
+// with or without this flag, so an alias cannot slip past it. MigrateAll refuses any
 // tenant whose target an earlier tenant of the run claimed, with or without
 // this flag (ErrDuplicateMigrationTarget).
 //
@@ -311,6 +313,9 @@ func effectiveVerb(cfg *Config, verb string) string {
 func (fm *FlywayMigrator) runFor(ctx context.Context, db *config.DatabaseConfig, cfg *Config, verb string) (Result, error) {
 	startedAt := time.Now()
 
+	if err := refuseUnsupportedType(db); err != nil {
+		return Result{}, err
+	}
 	vendor := dbVendor(db, fm.config.Database.Type)
 	db = typedWithVendor(db, vendor)
 	if cfg == nil {
@@ -542,6 +547,16 @@ func dbVendor(db *config.DatabaseConfig, fallback string) string {
 	return fallback
 }
 
+// refuseUnsupportedType wraps ErrUnsupportedDatabaseType for a non-empty type outside
+// the supported set.
+func refuseUnsupportedType(db *config.DatabaseConfig) error {
+	if db == nil || db.Type == "" || database.ValidateDatabaseType(db.Type) == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: database.type=%q (supported: %q; aliases are not normalized, an empty type inherits the runner's)",
+		ErrUnsupportedDatabaseType, db.Type, database.GetSupportedDatabaseTypes())
+}
+
 // typedWithVendor returns db unchanged when its Type already is vendor, otherwise a copy
 // typed with it: a type-less tenant runs with the runner's vendor, so its environment
 // agrees with the URL, schema args and conf it already gets (ADR-149). The caller's
@@ -587,6 +602,16 @@ func schemaArgs(db *config.DatabaseConfig, vendor string, requireExplicitSchema 
 var ErrSharedMigratorSchemaRequired = errors.New(
 	"migration: shared migrator requires an explicit database.postgresql.schema; the framework does not read " +
 		"flyway.conf, so a conf-owned flyway.defaultSchema cannot aim this run")
+
+// ErrUnsupportedDatabaseType is returned by every verb, before Flyway runs, when the
+// DatabaseConfig's database.type is non-empty and not a supported database type
+// (database.ValidateDatabaseType). The match is byte-exact: an alias such as postgres,
+// PostgreSQL or a padded postgresql is refused, never normalized, since it would
+// otherwise run with the runner's conf but without the framework-built -url, the
+// DB_* environment, the schema args or the WithSharedMigrator guard (ADR-183). An
+// empty type still inherits the runner's vendor (ADR-149). The message names only
+// the quoted type, never the host, username or password. Match with errors.Is.
+var ErrUnsupportedDatabaseType = errors.New("migration: unsupported database.type")
 
 // ErrEnvFieldHasControlChar is returned when a DatabaseConfig field destined
 // for the Flyway subprocess environment contains a forbidden control character

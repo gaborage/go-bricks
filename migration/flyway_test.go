@@ -1786,3 +1786,79 @@ func TestTypedWithVendor(t *testing.T) {
 	assert.Equal(t, config.DatabaseConfig{Type: config.PostgreSQL, Host: "h"}, *got)
 	assert.Empty(t, typeLess.Type, "the caller's config must not be mutated")
 }
+
+// unsupportedTenantTypes are refused byte-exact: aliases are not normalized or trimmed.
+var unsupportedTenantTypes = []struct{ name, dbType string }{
+	{name: "alias", dbType: "postgres"},
+	{name: "mixed_case", dbType: "PostgreSQL"},
+	{name: "padded", dbType: " postgresql "},
+	{name: "other_vendor", dbType: "mysql"},
+}
+
+func TestRunForRefusesAnUnsupportedTenantType(t *testing.T) {
+	requireShellStubs(t)
+	for _, tc := range unsupportedTenantTypes {
+		for _, schema := range []string{"", "tenant_a"} {
+			for _, shared := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s_schema_%t_shared_%t", tc.name, schema != "", shared), func(t *testing.T) {
+					dbType := tc.dbType
+					stub, capturePath := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
+					fm := newFlywayMigratorForTest(t)
+					if shared {
+						fm.WithSharedMigrator()
+					}
+					mcfg := makeBaseConfig(t, stub)
+					tenantDB := withType(pgTenant("secret-host.internal", 5432, "secret_db", schema, "tenant_user"), dbType)
+					for verb, run := range map[string]func() error{
+						flywayCmdMigrate:  func() error { _, err := fm.MigrateFor(t.Context(), tenantDB, mcfg); return err },
+						flywayCmdValidate: func() error { return fm.ValidateFor(t.Context(), tenantDB, mcfg) },
+						flywayCmdInfo:     func() error { return fm.InfoFor(t.Context(), tenantDB, mcfg) },
+					} {
+						err := run()
+						require.ErrorIs(t, err, ErrUnsupportedDatabaseType, verb)
+						assert.Contains(t, err.Error(), fmt.Sprintf("database.type=%q", dbType), verb)
+						for _, leaked := range []string{"secret-host", "secret_db", "tenant_user", tenantDB.Password} {
+							assert.NotContains(t, err.Error(), leaked, verb)
+						}
+					}
+					assert.Zero(t, flywayRuns(t, capturePath), "a refused type starts no Flyway process")
+					assert.Equal(t, dbType, tenantDB.Type, "the caller's config must not be mutated")
+				})
+			}
+		}
+	}
+}
+
+func TestRunForRefusesAnUnsupportedRunnerType(t *testing.T) {
+	requireShellStubs(t)
+	stub, capturePath := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
+	fm := newFlywayMigratorForVendor(t, "postgres")
+	mcfg := makeBaseConfig(t, stub)
+
+	_, err := fm.Migrate(t.Context(), mcfg)
+	require.ErrorIs(t, err, ErrUnsupportedDatabaseType)
+	require.ErrorIs(t, fm.Validate(t.Context(), mcfg), ErrUnsupportedDatabaseType)
+	require.ErrorIs(t, fm.Info(t.Context(), mcfg), ErrUnsupportedDatabaseType)
+	assert.Zero(t, flywayRuns(t, capturePath))
+}
+
+func TestRunForKeepsTheEmptyTypeRules(t *testing.T) {
+	requireShellStubs(t)
+	stub, capturePath := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
+	fm := newFlywayMigratorForTest(t).WithSharedMigrator()
+	typeLess := withType(pgTenant("db", 5432, "app", "", "u"), "")
+
+	_, err := fm.MigrateFor(t.Context(), typeLess, makeBaseConfig(t, stub))
+
+	require.ErrorIs(t, err, ErrSharedMigratorSchemaRequired, "a type-less tenant inherits the runner's vendor and its schema rule")
+	assert.NotErrorIs(t, err, ErrUnsupportedDatabaseType)
+	assert.Zero(t, flywayRuns(t, capturePath))
+}
+
+func TestRefuseUnsupportedType(t *testing.T) {
+	assert.NoError(t, refuseUnsupportedType(nil))
+	assert.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{}))
+	assert.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{Type: config.PostgreSQL}))
+	assert.NoError(t, refuseUnsupportedType(&config.DatabaseConfig{Type: config.Oracle}))
+	assert.ErrorIs(t, refuseUnsupportedType(&config.DatabaseConfig{Type: "postgres"}), ErrUnsupportedDatabaseType)
+}
