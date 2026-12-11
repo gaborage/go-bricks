@@ -18070,7 +18070,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   so every listed tenant was attempted and none failed. A tenant whose `TenantResult.Err` matches
   `errors.Is(err, migration.ErrUnsupportedDatabaseType)` needs its `type` fixed; under a
   `MigratorIdentity` the same tenant reports `ErrMigratorIdentityUndeliverable` first, and any
-  other failure needs fixing too.
+  other failure needs fixing too. That verdict covers tenant configs only: where the runner also
+  runs its own config, confirm its own `Validate` returns nil.
 - ref: gaborage/go-bricks#2145 · [ADR-183](adr_183_unsupported_migration_type_refused.md) ·
   `migration/flyway.go` (`runFor`, `refuseUnsupportedType`, `ErrUnsupportedDatabaseType`) ·
   [multi_tenant_migration.md](multi_tenant_migration.md#database-type)
