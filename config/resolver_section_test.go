@@ -1,18 +1,12 @@
 package config
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// normalizeAndCheckResolver runs both halves of the resolver split in phase
-// order, for tables whose cases need a fill before the rejection they pin.
-func normalizeAndCheckResolver(cfg *ResolverConfig) error {
-	normalizeMultitenantResolver(cfg)
-	return checkMultitenantResolver(cfg)
-}
 
 func TestValidateMultitenantResolver(t *testing.T) {
 	tests := []struct {
@@ -138,17 +132,17 @@ func TestValidateMultitenantResolver(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := normalizeAndCheckResolver(&tt.config)
+			got, err := ValidateResolver(&tt.config)
 			if tt.expectError {
 				require.ErrorContains(t, err, tt.errorContains)
 			} else {
 				assert.NoError(t, err)
 				// Check if default header was set
 				if tt.expectedHeader != "" {
-					assert.Equal(t, tt.expectedHeader, tt.config.Header)
+					assert.Equal(t, tt.expectedHeader, got.Header)
 				}
 				if tt.expectedDomain != "" {
-					assert.Equal(t, tt.expectedDomain, tt.config.Domain)
+					assert.Equal(t, tt.expectedDomain, got.Domain)
 				}
 			}
 		})
@@ -250,13 +244,13 @@ func TestResolverOrderValidationRejectsUnknown(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := normalizeAndCheckResolver(&tt.config)
+			got, err := ValidateResolver(&tt.config)
 			if tt.expectError {
 				require.ErrorContains(t, err, tt.errorContains)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectedOrder, tt.config.Order)
+			assert.Equal(t, tt.expectedOrder, got.Order)
 		})
 	}
 }
@@ -291,7 +285,7 @@ func TestValidateResolverReturnsNormalizedCopy(t *testing.T) {
 		Order:  []string{ResolverTypeSubdomain, ResolverTypePath, ResolverTypeHeader},
 	}
 	before := *in
-	before.Order = append([]string(nil), in.Order...)
+	before.Order = slices.Clone(in.Order)
 
 	got, err := ValidateResolver(in)
 
@@ -302,16 +296,4 @@ func TestValidateResolverReturnsNormalizedCopy(t *testing.T) {
 	assert.Equal(t, before, *in, "the caller's config must not be normalized in place")
 	got.Order[0] = ResolverTypeHeader
 	assert.Equal(t, ResolverTypeSubdomain, in.Order[0], "the copy must not share the caller's order")
-}
-
-func TestValidateResolverRejectsWhatValidateRejects(t *testing.T) {
-	for _, cfg := range []ResolverConfig{
-		{Type: "Header"},
-		{Type: ResolverTypeSubdomain, Domain: "  "},
-		{Type: ResolverTypeComposite},
-	} {
-		_, err := ValidateResolver(&cfg)
-		require.Error(t, err)
-		assert.Equal(t, normalizeAndCheckResolver(&cfg), err, "the door refuses with Validate's own error")
-	}
 }
