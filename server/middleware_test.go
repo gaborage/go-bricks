@@ -1365,20 +1365,32 @@ type spanStatusCase struct {
 
 func spanStatusCases() []spanStatusCase {
 	return []spanStatusCase{
-		{name: "plain_error", path: "/span/plain", err: errors.New(spanStatusSecret),
-			desc: "*errors.errorString", errType: "*errors.errorString"},
-		{name: "wrapped_error", path: "/span/wrapped", err: fmt.Errorf("load %s: %w", spanStatusSecret, errors.New(spanStatusSecret)),
-			desc: "*fmt.wrapError", errType: "*errors.errorString"},
-		{name: "raw_iapierror_500", path: "/span/iapierror", err: NewInternalServerError(spanStatusSecret),
-			desc: "*server.InternalServerError", errType: "*server.InternalServerError"},
+		{
+			name: "plain_error", path: "/span/plain", err: errors.New(spanStatusSecret),
+			desc: "*errors.errorString", errType: "*errors.errorString",
+		},
+		{
+			name: "wrapped_error", path: "/span/wrapped", err: fmt.Errorf("load %s: %w", spanStatusSecret, errors.New(spanStatusSecret)),
+			desc: "*fmt.wrapError", errType: "*errors.errorString",
+		},
+		{
+			name: "raw_iapierror_500", path: "/span/iapierror", err: NewInternalServerError(spanStatusSecret),
+			desc: "*server.InternalServerError", errType: "*server.InternalServerError",
+		},
 		// An IAPIError carries no StatusCode(), so echo-otel resolves a raw one to 500 whatever
 		// its own status: the span is an error, and must not carry the message either.
-		{name: "raw_iapierror_404", path: "/span/notfound", err: NewNotFoundError(spanStatusSecret),
-			desc: "*server.NotFoundError", errType: "*server.NotFoundError"},
-		{name: "http_error_5xx", path: "/span/httperror", err: echo.NewHTTPError(http.StatusBadGateway, spanStatusSecret),
-			desc: "*echo.HTTPError", errType: "502"},
-		{name: "handler_panic", path: "/span/panic",
-			desc: "panic: panic (type: string)", errType: "panic"},
+		{
+			name: "raw_iapierror_404", path: "/span/notfound", err: NewNotFoundError(spanStatusSecret),
+			desc: "*server.NotFoundError", errType: "*server.NotFoundError",
+		},
+		{
+			name: "http_error_5xx", path: "/span/httperror", err: echo.NewHTTPError(http.StatusBadGateway, spanStatusSecret),
+			desc: "*echo.HTTPError", errType: "502",
+		},
+		{
+			name: "handler_panic", path: "/span/panic",
+			desc: "panic: panic (type: string)", errType: "panic",
+		},
 	}
 }
 
@@ -1439,7 +1451,7 @@ func TestServerSpanStatusNeverCarriesHandlerErrorText(t *testing.T) {
 func spanAttr(span *tracetest.SpanStub, key attribute.Key) string {
 	for _, kv := range span.Attributes {
 		if kv.Key == key {
-			return kv.Value.Emit()
+			return kv.Value.String()
 		}
 	}
 	return ""
@@ -1451,12 +1463,12 @@ func assertSpanFreeOf(t *testing.T, span *tracetest.SpanStub, text string) {
 	assert.NotContains(t, span.Name, text)
 	assert.NotContains(t, span.Status.Description, text)
 	for _, kv := range span.Attributes {
-		assert.NotContains(t, kv.Value.Emit(), text, "attribute %s", kv.Key)
+		assert.NotContains(t, kv.Value.String(), text, "attribute %s", kv.Key)
 	}
 	for _, ev := range span.Events {
 		assert.NotContains(t, ev.Name, text)
 		for _, kv := range ev.Attributes {
-			assert.NotContains(t, kv.Value.Emit(), text, "event %s attribute %s", ev.Name, kv.Key)
+			assert.NotContains(t, kv.Value.String(), text, "event %s attribute %s", ev.Name, kv.Key)
 		}
 	}
 }
