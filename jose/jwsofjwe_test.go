@@ -311,10 +311,10 @@ func TestOpenJWSofJWERefusesNonCanonicalSpareBits(t *testing.T) {
 		variants := respellAtEachWidth(t, tt.seal)
 		for _, width := range []int{2, 3} {
 			respelled := variants[width]
+			if tt.wrap != nil {
+				respelled = tt.wrap(respelled)
+			}
 			t.Run(fmt.Sprintf("%s_width_%d", tt.name, width), func(t *testing.T) {
-				if tt.wrap != nil {
-					respelled = tt.wrap(respelled)
-				}
 				plaintext, _, _, err := Open(respelled, f.inbound, f.resolver)
 				assert.Nil(t, plaintext)
 				requireNonCanonicalRefusal(t, err, tt.wantCode)

@@ -213,10 +213,10 @@ func TestOpenRefusesNonCanonicalSpareBits(t *testing.T) {
 		variants := respellAtEachWidth(t, tt.seal)
 		for _, width := range []int{2, 3} {
 			respelled := variants[width]
+			if tt.wrap != nil {
+				respelled = tt.wrap(respelled)
+			}
 			t.Run(fmt.Sprintf("%s_width_%d", tt.name, width), func(t *testing.T) {
-				if tt.wrap != nil {
-					respelled = tt.wrap(respelled)
-				}
 				plaintext, _, _, openErr := Open(respelled, tt.policy, f.resolver)
 				assert.Nil(t, plaintext)
 				requireNonCanonicalRefusal(t, openErr, tt.wantCode)
