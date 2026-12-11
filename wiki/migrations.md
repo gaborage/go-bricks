@@ -17489,7 +17489,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   [Redis 8.12.0 release notes](https://github.com/redis/redis/releases/tag/8.12.0) ·
   `testing/containers/redis.go` `DefaultRedisConfig`, `redisTLSServerName`
 
-## E75 · v0.74.0 → v0.75.0 — the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet + OpenTelemetry Go v1.48.0: `OTEL_GO_X_CARDINALITY_LIMIT` and the deprecated runtime metrics are gone, and `export.attempt.timeout` replaces `OTEL_EXPORTER_OTLP_*TIMEOUT` on OTLP/HTTP, and an OTLP/HTTP trace export retries a refused or reset connection inside `trace.export.timeout`, and an OTLP header with an invalid name is dropped instead of failing every export, and an OTLP/gRPC export is bounded by `export.timeout`, and the observability shutdown is bounded by `observability.shutdown.timeout`, and an observability config that `Validate` rejects fails startup
+## E75 · v0.74.0 → v0.75.0 — the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet + OpenTelemetry Go v1.48.0: `OTEL_GO_X_CARDINALITY_LIMIT` and the deprecated runtime metrics are gone, and `export.attempt.timeout` replaces `OTEL_EXPORTER_OTLP_*TIMEOUT` on OTLP/HTTP, and an OTLP/HTTP trace export retries a refused or reset connection inside `trace.export.timeout`, and an OTLP header with an invalid name is dropped instead of failing every export, and an OTLP/gRPC export is bounded by `export.timeout`, and the observability shutdown is bounded by `observability.shutdown.timeout`, and an observability config that `Validate` rejects fails startup + the HTTP server span's status description is a handler error's Go type, not its text
 
 - gist: the store constructors judged the configured table name by the vendor-blind grammar,
   which is Oracle's alphabet, so on PostgreSQL a name with `#` constructed a store and was
@@ -17517,6 +17517,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gist: an observability config that `Validate` rejects fails startup, where it fell back to a
   no-op provider, and a negative batch timeout or metric interval on an enabled signal is
   rejected (C75.12). ADR-182; ADR-180, ADR-181 and ADR-137, amended.
+- gist: the HTTP server span's status description for a request whose handler returned an error
+  is the error's Go type, where it was the error's text (C75.17). ADR-083, amended.
 
 ### [C75.1] the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet · breaking · when: match
 
@@ -18019,6 +18021,34 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   error (a config with an unknown protocol returns one wrapping `ErrInvalidProtocol`).
 - ref: [ADR-182](adr_182_observability_invalid_config_fails_startup.md) · `app/bootstrap.go`
   (`initializeObservability`) · `observability/config.go` (`Validate`)
+
+### [C75.17] The HTTP server span's status description is a handler error's Go type · silent-behavior · when: match
+
+- detect: query your TRACING backend, not your code. Search saved queries, monitors, dashboards
+  and trace-based tests for a status description matched by text on the HTTP server span
+  (`<METHOD> <route>`, span kind server). A Go grep finds nothing: no consumer API changes.
+- gate: match = such a query reads the description of a server span whose request failed with an
+  error. no-match = you read the status code, `error.type`, `http.response.status_code`, or your
+  logs.
+- scope: the HTTP server instrumentation `server.New` registers when `observability.enabled` is
+  true, for an error a handler or middleware inside it returns: a raw handler's plain or wrapped
+  error, an `*echo.HTTPError` with a 5xx code, a raw `IAPIError`, which the span resolves to
+  500 whatever its own status, having no status code to read, and an error returned after a 1xx-3xx
+  response was already sent, which the span also records as an error. **Unchanged**: the status code
+  (`codes.Error`), `error.type`, every other attribute, a recovered panic's description
+  (`panic: panic (type: T)`), a typed handler's `IAPIError` (its span never had a description),
+  the response, the access line (which keeps the message, ADR-083), the "unhandled error" and
+  "Panic recovered" lines.
+- before: on v0.74.0 the description was the error's text, for example `load order 42: no rows`,
+  `code=502, message=upstream down` or `INTERNAL_ERROR: <message>`.
+- after: the description is the error's outer Go type, `*errors.errorString`, `*fmt.wrapError`,
+  `*echo.HTTPError` or `*server.InternalServerError` for those examples.
+- apply: repoint each match at `error.type` or the status code, or at the access line, which
+  still carries the message (redact it by content with `FilterConfig.ErrorRedactor`).
+- verify: a request whose handler returns `errors.New("probe")` produces a server span whose
+  status description is `*errors.errorString`.
+- ref: [ADR-083](adr_083_span_sinks_record_errors_by_type.md) amendment 2026-12-10 · #2218 ·
+  `server/middleware.go` (`recordErrorsByType`)
 
 ---
 
