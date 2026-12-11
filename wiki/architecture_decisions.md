@@ -3176,7 +3176,7 @@ telemetry, while a collector outage still never blocks one.
 
 ### [ADR-184: A Route Option Cannot Set or Change a Route's JOSE Policy](adr_184_route_option_cannot_plant_jose_policy.md)
 
-**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a `RouteOption` that sets `InboundJOSE` or `OutboundJOSE` makes registration panic, where an untagged route took the policy unchecked and a tagged one overwrote it silently; a route whose option rewrote `RequestType`/`ResponseType` now enforces its handler's own tags, with no startup error
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a `RouteOption` that sets `InboundJOSE` or `OutboundJOSE` makes registration panic, where an untagged route took the policy unchecked and a tagged one overwrote it silently; a route whose option rewrote `RequestType`/`ResponseType` now enforces its handler's own tags
 
 `scanRouteJOSE` reads the `T` and `R` of `HandlerFunc[T, R]` captured before the route options
 run, so an option rewriting `RequestType`/`ResponseType` no longer changes the route's JOSE

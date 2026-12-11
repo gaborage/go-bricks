@@ -77,7 +77,7 @@ same checks rather than reopening this seam.
   response types.
 - **An option that rewrites the type fields no longer changes the route's JOSE policy.** Each
   route enforces its handler's own tags, whatever the option wrote, so a route whose rewrite
-  made it plaintext, sealed or keyed differently changes on upgrade with no startup error.
+  made it plaintext, sealed or keyed differently changes on upgrade.
   Diffing the route table before and after is the detect for registration-time writes; it cannot
   see an option that keeps its `*RouteDescriptor` and changes a policy after startup,
   [migrations.md](migrations.md) `[C75.14]`.
