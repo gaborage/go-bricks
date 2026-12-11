@@ -234,8 +234,8 @@ func newJOSEAPIError(err error) IAPIError {
 
 // scanRouteJOSE runs at RegisterHandler time to extract jose: tags from reqType/respType (the
 // handler's T and R, never the option-writable descriptor fields), validate bidirectional
-// symmetry, resolve every kid, and write the policies onto the descriptor, of which it is the
-// only writer: a policy a RouteOption set first is refused.
+// symmetry, resolve every kid, and write the policies onto the descriptor. A policy a RouteOption
+// set first is refused and the route serves copies, so only the scan's result is enforced.
 //
 // The bidirectional rule (per the v1 plan): if EITHER type has a jose tag, BOTH must.
 // Asymmetric declaration is a registration error — the panic surfaces immediately at
