@@ -2519,7 +2519,7 @@ fails at `ToSQL()` instead of reaching the database.
 
 ### [ADR-149: A Type-less Tenant Runs With the Runner's Vendor, and an Undeliverable Migrator Identity Is Refused](adr_149_typeless_tenant_runs_with_runner_vendor.md)
 
-**Date:** 2026-10-17 | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
+**Date:** 2026-10-17 (amended 2026-12-10, ADR-183) | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
 
 The Flyway run path resolved a type-less tenant's vendor from the runner for the URL, schema
 args, conf and duplicate-target key, but the environment builder switched on the tenant's raw
@@ -3171,6 +3171,23 @@ OTLP/HTTP signal; an attempt key above `export.timeout` on an enabled one starts
 
 **Key Benefits:** a configuration mistake stops the deploy instead of silently removing all
 telemetry, while a collector outage still never blocks one.
+
+---
+
+### [ADR-183: The Flyway Run Path Refuses an Unsupported Database Type](adr_183_unsupported_migration_type_refused.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a tenant (or a runner's own config) whose `database.type` is set to anything but exactly `postgresql` or `oracle` (`postgres`, `PostgreSQL`, ` postgresql `, `mysql`) fails every Flyway verb with `migration.ErrUnsupportedDatabaseType`, where it ran against the conf's target without its `-url`, `DB_*` or schema args
+
+`dbVendor` returned a non-empty type verbatim, so an alias ran with the runner's conf but none of
+the framework's connection wiring and skipped `WithSharedMigrator`'s guard. The shared run path
+now refuses it before any Flyway argument is built, with or without the guard, for migrate,
+validate and info, through `MigrateAll` and direct calls alike, judged byte-exact by
+`database.ValidateDatabaseType`. An empty type still inherits the runner's (ADR-149), and the
+overlay refusal still comes first. Reverses ADR-149's "Unchanged" clause for a non-empty
+unsupported type; cites ADR-047. See [migrations.md](migrations.md) `[C75.13]`.
+
+**Key Benefits:** a type typo fails loudly instead of silently turning the shared-migrator guard
+off and migrating with inherited credentials.
 
 ---
 
@@ -3987,7 +4004,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-182) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-183) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

@@ -101,7 +101,10 @@ always emitted; `SkipMigratorRole` drops the migrator's.
   the connection's default schema (typically `public`) and still reports
   success. Build the runner with
   [`FlywayMigrator.WithSharedMigrator()`](multi_tenant_migration.md#schema-targeting-postgresql)
-  and it is enforced rather than left to the caller.
+  and it is enforced rather than left to the caller; a tenant whose `type` is
+  an alias such as `postgres` is refused outright with
+  `ErrUnsupportedDatabaseType`, with or without the flag, rather than slipping
+  past it ([ADR-183](adr_183_unsupported_migration_type_refused.md)).
 - **Runtime side.** Without a role default, unqualified `INSERT`/`SELECT`
   statements from the running service resolve against `public`. The grants
   boundary still prevents cross-tenant reads (this is not a leak), but an

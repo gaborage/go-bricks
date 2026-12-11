@@ -229,11 +229,18 @@ before Flyway runs, for `migrate`, `validate` and `info` alike, rather than
 silently targeting `public` and reporting success. The flag is not limited to a
 shared role — a hand-provisioned migrator, a partially applied
 `PGRoleProvisioningSQL` script, or `search_path` drift under `SkipFloorReassert`
-leave the same gap. On `go-bricks-migrate` the guard is
-[`--shared-migrator`](#flag-reference), which also refuses a tenant whose
-database type is not a supported one (`postgres`, `PostgreSQL`, or empty and
-not inferred from a `connectionstring`), because the guard keys on the exact
-type `postgresql`. Run `validate --shared-migrator --continue-on-error` as a
+leave the same gap. The guard keys on the exact type `postgresql`, so the
+library refuses a tenant whose `type` is set to anything else but `oracle`
+(`postgres`, `PostgreSQL`, ` postgresql `, `mysql`) with
+`migration.ErrUnsupportedDatabaseType` before Flyway runs, for every verb and
+with or without the flag: such a tenant would otherwise get the runner's conf
+with no `-url`, no `DB_*` and no schema args. Aliases are not normalized; an
+empty `type` inherits the runner's
+([ADR-183](adr_183_unsupported_migration_type_refused.md)). On
+`go-bricks-migrate` the guard is [`--shared-migrator`](#flag-reference), which
+also refuses an unsupported type itself, ahead of the library (which reaches the
+CLI at its routine go-bricks pin bump), and an empty type not inferred from a
+`connectionstring`, since the CLI's runner is untyped and has none to lend. Run `validate --shared-migrator --continue-on-error` as a
 pre-flight: it lists every offending tenant before a `migrate` touches any.
 
 The guard is deliberately fail-closed on one legitimate shape: a `flyway.conf`
