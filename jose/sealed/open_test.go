@@ -679,11 +679,7 @@ func TestDoorsRefuseNonCanonicalSpareBits(t *testing.T) {
 		t.Run(fmt.Sprintf("outer_jws_width_%d", width), func(t *testing.T) {
 			body := []byte(respelledAt(t, outer, width))
 			requireDoorsRefuse(t, k, body, &vector{Code: sealed.CodeNotSealed, Rule: 1})
-			var evt paymentAuthorized
-			_, err := sealed.Open(body, testSpec(t), vectorOptions(k, nil), &evt)
-			var oe *sealed.OpenError
-			require.ErrorAs(t, err, &oe)
-			assert.Equal(t, "body is not a compact JWS", oe.Err.Message, "the re-spelled segment need not be the header")
+			requireOpenMessage(t, k, body, msgNotCompact)
 		})
 		t.Run(fmt.Sprintf("subject_jwe_width_%d", width), func(t *testing.T) {
 			respelled := respelledAt(t, subject, width)
@@ -691,6 +687,25 @@ func TestDoorsRefuseNonCanonicalSpareBits(t *testing.T) {
 			requireDoorsRefuse(t, k, []byte(body), &vector{Code: sealed.CodePayloadUndecodable, Rule: 10})
 		})
 	}
+}
+
+const msgNotCompact = "body is not a compact JWS"
+
+// Rule 1 names its cause: a compact the pre-check refuses is not a compact JWS, while a
+// well-formed one whose header decodes to something other than a JSON object is refused for it.
+func TestOpenRuleOneMessageNamesItsCause(t *testing.T) {
+	k := loadVectorKeys(t)
+	requireOpenMessage(t, k, []byte("aGRy.cGF+.c2ln"), msgNotCompact)
+	requireOpenMessage(t, k, []byte("bm90LWpzb24.cGF5.c2ln"), "protected header is not a JSON object")
+}
+
+func requireOpenMessage(t *testing.T, k *vectorKeys, body []byte, want string) {
+	t.Helper()
+	var evt paymentAuthorized
+	_, err := sealed.Open(body, testSpec(t), vectorOptions(k, nil), &evt)
+	var oe *sealed.OpenError
+	require.ErrorAs(t, err, &oe)
+	assert.Equal(t, want, oe.Err.Message, "body %q", body)
 }
 
 // requireDoorsRefuse asserts that Open, OpenDocument and Verify refuse body identically.

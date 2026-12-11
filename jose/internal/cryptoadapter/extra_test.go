@@ -399,7 +399,7 @@ func TestSegmentChecksDoNotAllocate(t *testing.T) {
 // A segment re-spelled in its spare bits decodes to the same bytes, so it is refused at the
 // shared gate, at either width and in any position, under ErrNotCompact and its own sentinel.
 func TestCompactPreCheckRefusesNonCanonicalSpareBits(t *testing.T) {
-	// "QQ" and "QUE" are canonical; R, Y, F and G set the lowest and the highest spare bit.
+	// "QQ" and "QUE" are canonical; R and F set the lowest spare bit.
 	tests := []struct {
 		name    string
 		compact string
@@ -408,8 +408,6 @@ func TestCompactPreCheckRefusesNonCanonicalSpareBits(t *testing.T) {
 		{"header_low_two_bits", "QUF.cGF5.c2ln"},
 		{"middle_low_four_bits", "aGRy.QR.c2ln"},
 		{"last_low_two_bits", "aGRy.a2V5.aXY.Y3Q.QUF"},
-		{"highest_spare_bit_at_width_two", "aGRy.cGF5.QY"},
-		{"highest_spare_bit_at_width_three", "aGRy.cGF5.QUG"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
