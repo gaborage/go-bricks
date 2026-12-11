@@ -373,12 +373,14 @@ func TestBoundedSegmentsCharset(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotCompact, "len%4==1 is not a producible unpadded base64url length")
 }
 
-// Every last character, at both spare-bit widths and at none, must be judged exactly as the
-// strict decoder judges it: a wrong mask at either width disagrees on some character.
+// Every printable last character, at both spare-bit widths and at none, must be judged exactly
+// as the strict decoder judges it: a wrong mask at either width disagrees on some character.
+// The input is all printable ASCII, not the production alphabet, so a typo there cannot shrink
+// it; \r and \n stay out because the decoder skips them.
 func TestSegmentChecksMatchStrictDecode(t *testing.T) {
 	for _, prefix := range []string{"Q", "QU", "QUJ"} {
-		for i := 0; i < len(base64URLAlphabet); i++ {
-			s := prefix + string(base64URLAlphabet[i])
+		for c := byte('!'); c <= '~'; c++ {
+			s := prefix + string(c)
 			_, strictErr := base64.RawURLEncoding.Strict().DecodeString(s)
 			assert.Equal(t, strictErr == nil, isBase64URL(s) && hasZeroSpareBits(s), "segment %q", s)
 		}

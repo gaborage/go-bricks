@@ -150,9 +150,10 @@ func CompactSegments(compact string) ([]string, error) {
 	return segments, err
 }
 
-// boundedSegments prepares a compact for parsing and refuses it on three grounds, in
+// boundedSegments prepares a compact for parsing and refuses it on four grounds, in
 // increasing cost: a part count that is not 3 or 5, an encoded segment 0 past
-// maxPeekHeaderBytes, and any segment that is not canonical base64url. Every door that parses a
+// maxPeekHeaderBytes, any segment that is not base64url, and any segment whose spare trailing
+// bits are not zero (not canonical). Every door that parses a
 // compact — Peek, Decrypt, Verify — runs this first. go-jose's compact parsers reject a wrong
 // part count themselves but impose no size bound, and a JSON serialization's dot-delimited
 // runs say nothing about the size of its protected member — so the charset gate is what keeps
