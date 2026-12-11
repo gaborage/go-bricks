@@ -132,7 +132,7 @@ The seal code stays replay-blind, as in ADR-107 Alternative E: the seal code rep
 caller decides. A sound dedup key is a digest of the JWE compact string, computed only
 **after** the detached signature verified. Before verification, go-jose's non-strict
 base64url decode lets a segment's spare trailing bits vary without changing the decoded bytes.
-A canonical-base64url pre-check is #2164.
+A canonical-base64url pre-check is #2164, recorded in [ADR-186](adr_186_jose_canonical_base64url.md).
 
 ## Non-goals
 
@@ -182,7 +182,7 @@ A canonical-base64url pre-check is #2164.
 ## References
 
 - Issue #2163 (this change), #2142 (the minimal JWS-of-JWE mode and the reattach helper),
-  #2165 (the imperative server recipe), #2164 (the canonical-base64url pre-check), #1577 (the
+  #2165 (the imperative server recipe), #2164 (the canonical-base64url pre-check, [ADR-186](adr_186_jose_canonical_base64url.md)), #1577 (the
   rejected `jose:` tag `mode` key)
 - [ADR-107](adr_107_jose_bare_jwe_mode.md) — bare mode, the two doors, and the replay-blind
   seal code (Alternative E)

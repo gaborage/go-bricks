@@ -390,6 +390,10 @@ semantic-convention attribute) with `Principal.Subject` on the request span, for
 credential. It is off by default; turning it on sends subjects to the trace backend, which is a
 deliberate operator decision.
 
+**Key a bearer denylist on `jti`.** A consumer keeping a denylist of bearer credentials keys it on
+`jti`, never on the raw token string, because a token's spare trailing bits can vary without
+changing what it verifies to.
+
 **Credentials come from `Authorization: Bearer` only.** Cookies and query parameters are
 deliberately not consulted: a credential the browser attaches on its own is a CSRF surface, and
 a credential in a URL lands in access logs. The scheme is matched case-insensitively per
