@@ -3192,6 +3192,21 @@ off and migrating with inherited credentials.
 
 ---
 
+### [ADR-184: A Route Option Cannot Set or Change a Route's JOSE Policy](adr_184_route_option_cannot_plant_jose_policy.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a `RouteOption` that sets `InboundJOSE` or `OutboundJOSE` makes registration panic, where an untagged route took the policy unchecked and a tagged one overwrote it silently; a route whose option rewrote `RequestType`/`ResponseType` now enforces its handler's own tags
+
+`scanRouteJOSE` reads the `T` and `R` of `HandlerFunc[T, R]` captured before the route options
+run, so an option rewriting `RequestType`/`ResponseType` no longer changes the route's JOSE
+policy. Only its result is enforced: a pre-set either one, tagged route or not, panics through `panicJOSERegistration`, naming the method and path, before the
+route reaches the registry or the router. Tagged routes without such an option are unchanged.
+See [migrations.md](migrations.md) `[C75.14]`.
+
+**Key Benefits:** every JOSE policy a route enforces has passed the registration checks, and
+the route table reports a policy only where one is enforced.
+
+---
+
 ### [ADR-185: A Multitenant Server Whose Tenant Resolver Cannot Be Built Refuses to Start](adr_185_unbuildable_tenant_resolver_refuses_startup.md)
 
 **Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** `server.New`/`NewWithOptions` with `multitenant.enabled` and a resolver config `config.Validate` refuses fails `Start` before binding, where it started without a tenant seat or, for a composite, on the default order's buildable members
