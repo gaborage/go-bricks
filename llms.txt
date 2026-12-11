@@ -4851,6 +4851,7 @@ for the body-envelope hooks, and `httpclient/jose_transport_test.go` for full ex
 ## Multi-Tenancy
 - Enable with `multitenant.enabled=true`.
 - Resolution strategies: `header` (default `X-Tenant-ID`), `subdomain` (`<tenant>.<domain>`), `path` (1-indexed segment with optional prefix gate), or `composite` (first-match chain over an explicit `resolver.order` — **required since v0.50.0 (ADR-039)**, no implicit default; recommended `[subdomain, path, header]`, or header-first when a trusted gateway owns `X-Tenant-ID`).
+- `config.ValidateResolver(&cfg.Multitenant.Resolver)` applies `config.Validate`'s resolver rules to a config that never passed `config.Validate`, returning a normalized copy (the caller's config is untouched) or the refusal.
 - Each tenant gets isolated DB connections, messaging clients, and module lifecycle events.
 - `messaging.tenancy: shared` changes the messaging half: one control-plane broker for every tenant instead of one client per tenant, with the tenant carried per message as the `x-tenant-id` **tenant stamp** (ADR-087). Consumers replay once at boot, the framework writes the stamp on every publish from ctx, and the delivery pipeline reads it back and seeds the handler's tenant — so `deps.DB(ctx)` still resolves the right database with no handler code:
 
