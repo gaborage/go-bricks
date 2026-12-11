@@ -677,7 +677,13 @@ func TestDoorsRefuseNonCanonicalSpareBits(t *testing.T) {
 	}
 	for _, width := range []int{2, 3} {
 		t.Run(fmt.Sprintf("outer_jws_width_%d", width), func(t *testing.T) {
-			requireDoorsRefuse(t, k, []byte(respelledAt(t, outer, width)), &vector{Code: sealed.CodeNotSealed, Rule: 1})
+			body := []byte(respelledAt(t, outer, width))
+			requireDoorsRefuse(t, k, body, &vector{Code: sealed.CodeNotSealed, Rule: 1})
+			var evt paymentAuthorized
+			_, err := sealed.Open(body, testSpec(t), vectorOptions(k, nil), &evt)
+			var oe *sealed.OpenError
+			require.ErrorAs(t, err, &oe)
+			assert.Equal(t, "body is not a compact JWS", oe.Err.Message, "the re-spelled segment need not be the header")
 		})
 		t.Run(fmt.Sprintf("subject_jwe_width_%d", width), func(t *testing.T) {
 			respelled := respelledAt(t, subject, width)
