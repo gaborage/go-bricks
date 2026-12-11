@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -231,16 +232,25 @@ func newJOSEAPIError(err error) IAPIError {
 	return &joseAPIError{code: jerr.Code, message: jerr.Message, status: status}
 }
 
-// scanRouteJOSE runs at RegisterHandler time to extract jose: tags from request/response
-// types, validate bidirectional symmetry, resolve every kid against the registry's
-// resolver, and write the resolved policies onto the descriptor.
+// scanRouteJOSE runs at RegisterHandler time to extract jose: tags from the handler's
+// request/response types, validate bidirectional symmetry, resolve every kid against the
+// registry's resolver, and write the resolved policies onto the descriptor. reqType and
+// respType are the T and R of HandlerFunc[T, R], never the descriptor's type fields, which a
+// RouteOption can rewrite. It is the only writer of InboundJOSE/OutboundJOSE: a policy a
+// RouteOption set before the scan is refused, tagged route or not.
 //
 // The bidirectional rule (per the v1 plan): if EITHER type has a jose tag, BOTH must.
 // Asymmetric declaration is a registration error — the panic surfaces immediately at
 // app startup rather than producing silent plaintext leakage at runtime.
-func scanRouteJOSE(d *RouteDescriptor, resolver jose.KeyResolver) {
-	inboundPolicy, inErr := jose.ScanType(d.RequestType, jose.DirectionInbound)
-	outboundPolicy, outErr := jose.ScanType(d.ResponseType, jose.DirectionOutbound)
+func scanRouteJOSE(d *RouteDescriptor, reqType, respType reflect.Type, resolver jose.KeyResolver) {
+	if d.InboundJOSE != nil || d.OutboundJOSE != nil {
+		panicJOSERegistration(d,
+			"a RouteOption set InboundJOSE or OutboundJOSE; only the jose: tags on the handler's request and response types declare a JOSE policy",
+			nil)
+	}
+
+	inboundPolicy, inErr := jose.ScanType(reqType, jose.DirectionInbound)
+	outboundPolicy, outErr := jose.ScanType(respType, jose.DirectionOutbound)
 
 	if inErr != nil {
 		panicJOSERegistration(d, "inbound jose tag invalid", inErr)

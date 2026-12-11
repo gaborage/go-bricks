@@ -1704,7 +1704,9 @@ func NewHandlerRegistry(cfg *config.Config, opts ...HandlerRegistryOption) *Hand
 }
 
 // RegisterHandler registers a typed handler with the route registrar and captures metadata.
-// It panics when T, after removing one pointer level, is not a struct the validator accepts.
+// It panics when T, after removing one pointer level, is not a struct the validator accepts,
+// on any JOSE misconfiguration of T's and R's jose: tags, and when a RouteOption sets the
+// descriptor's InboundJOSE or OutboundJOSE (ADR-184).
 func RegisterHandler[T any, R any](
 	hr *HandlerRegistry,
 	r RouteRegistrar,
@@ -1713,7 +1715,8 @@ func RegisterHandler[T any, R any](
 	opts ...RouteOption,
 ) {
 	reqType := reflect.TypeFor[T]()
-	var respType R
+	var zeroResp R
+	respType := reflect.TypeOf(zeroResp)
 
 	// Determine final path after registrar adjustments (e.g. base path prefixes)
 	fullPath := r.FullPath(path)
@@ -1740,7 +1743,7 @@ func RegisterHandler[T any, R any](
 		Path:         fullPath,
 		HandlerID:    formatHandlerID(method, fullPath),
 		RequestType:  reqType,
-		ResponseType: reflect.TypeOf(respType),
+		ResponseType: respType,
 		Package:      pkg,
 		HandlerName:  extractHandlerName(handler),
 	}
@@ -1750,9 +1753,10 @@ func RegisterHandler[T any, R any](
 	}
 	descriptor.Package = pkg
 
-	// Scan request/response types for jose: tags and resolve every kid against the
-	// registry's resolver. Panics at startup on any failure (Fail Fast principle).
-	scanRouteJOSE(&descriptor, hr.joseResolver)
+	// Scan the handler's own request/response types for jose: tags, not the descriptor's
+	// (an option can rewrite those), and resolve every kid against the registry's resolver.
+	// Panics at startup on any failure, a JOSE policy an option set included (Fail Fast).
+	scanRouteJOSE(&descriptor, reqType, respType, hr.joseResolver)
 
 	// Lazy-init observability bundle on the first JOSE-tagged route registration so
 	// non-JOSE deployments pay zero cost for instrument creation. Subsequent JOSE

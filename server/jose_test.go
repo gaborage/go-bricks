@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -489,6 +490,106 @@ func TestJOSERegistrationPanicsWhenNoResolverWired(t *testing.T) {
 	// No resolver — but route declares jose tags. Must panic at startup, not runtime.
 	assertRegistrationPanics(t, "no KeyResolver wired",
 		registerJOSE[taggedReq, taggedResp](nil))
+}
+
+// plantJOSE is a consumer RouteOption writing the descriptor's JOSE fields directly.
+func plantJOSE(in, out *jose.Policy) RouteOption {
+	return func(d *RouteDescriptor) {
+		d.InboundJOSE = in
+		d.OutboundJOSE = out
+	}
+}
+
+func TestJOSERegistrationPanicsOnOptionPlantedPolicy(t *testing.T) {
+	f := newJOSEFixture(t)
+	ghost := *f.inbound
+	ghost.DecryptKid = "ghost-key"
+	hs256 := *f.outbound
+	hs256.SigAlg = "HS256"
+	bare := *f.inbound
+	bare.Mode = jose.SealModeBareJWE
+
+	tests := []struct {
+		name     string
+		register func() func()
+	}{
+		{name: "inbound_only", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(f.inbound, nil))
+		}},
+		{name: "outbound_only", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(nil, f.outbound))
+		}},
+		{name: "both", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(f.inbound, f.outbound))
+		}},
+		{name: "with_raw_response", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(f.inbound, f.outbound), WithRawResponse())
+		}},
+		{name: "ghost_kid", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(&ghost, f.outbound))
+		}},
+		{name: "hs256", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(f.inbound, &hs256))
+		}},
+		{name: "direction_mismatch", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(f.outbound, f.inbound))
+		}},
+		{name: "bare_jwe_inbound_only", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](f.resolver, plantJOSE(&bare, nil))
+		}},
+		{name: "no_resolver", register: func() func() {
+			return registerJOSE[plainRequest, plainResponse](nil, plantJOSE(f.inbound, f.outbound))
+		}},
+		{name: "tagged_route", register: func() func() {
+			return registerJOSE[taggedReq, taggedResp](f.resolver, plantJOSE(f.inbound, f.outbound))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			DefaultRouteRegistry.Clear()
+			t.Cleanup(DefaultRouteRegistry.Clear)
+			assertRegistrationPanics(t, "a RouteOption set InboundJOSE or OutboundJOSE", tt.register(), "POST /tokens")
+			assert.Zero(t, DefaultRouteRegistry.Count(), "a refused route must not reach the registry")
+		})
+	}
+}
+
+func TestJOSERegistrationIgnoresOptionRewrittenTypes(t *testing.T) {
+	DefaultRouteRegistry.Clear()
+	t.Cleanup(DefaultRouteRegistry.Clear)
+
+	f := newJOSEFixture(t)
+	e := newValidatedEngine(t)
+	hr := NewHandlerRegistry(&config.Config{App: config.AppConfig{Env: "development"}}, WithJOSEResolver(f.resolver))
+	registrar := newRouteGroup(e.Group(""), "", nil)
+	rewrite := func(d *RouteDescriptor) {
+		d.RequestType = reflect.TypeFor[plainRequest]()
+		d.ResponseType = reflect.TypeFor[plainResponse]()
+	}
+	POST(hr, registrar, "/tokens", func(req taggedReq, _ HandlerContext) (taggedResp, IAPIError) {
+		return taggedResp{Token: "tok-" + req.Pan}, nil
+	}, rewrite)
+
+	plain := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/tokens", strings.NewReader(`{"pan":"4111111111111111"}`))
+	plain.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	plainRec := httptest.NewRecorder()
+	e.ServeHTTP(plainRec, plain)
+	assert.Equal(t, http.StatusUnsupportedMediaType, plainRec.Code, "a plaintext request must be refused")
+
+	compactReq := jositest.SealForTest(t, []byte(`{"pan":"4111111111111111"}`), f.peerOutbound(), f.resolver)
+	sealed := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/tokens", strings.NewReader(compactReq))
+	sealed.Header.Set(echo.HeaderContentType, "application/jose")
+	sealedRec := httptest.NewRecorder()
+	e.ServeHTTP(sealedRec, sealed)
+	require.Equal(t, http.StatusOK, sealedRec.Code)
+	assert.True(t, jose.IsContentType(sealedRec.Header().Get(echo.HeaderContentType)), "the response must be sealed")
+	plainResp, _ := jositest.OpenForTest(t, sealedRec.Body.String(), f.peerInbound(), f.resolver)
+	assert.Contains(t, string(plainResp), "tok-4111111111111111")
+
+	routes := DefaultRouteRegistry.Routes()
+	require.Len(t, routes, 1)
+	assert.NotNil(t, routes[0].InboundJOSE)
+	assert.NotNil(t, routes[0].OutboundJOSE)
 }
 
 func TestRoutesCloneDoesNotMutateLiveJOSEPolicy(t *testing.T) {
