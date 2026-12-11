@@ -22,15 +22,15 @@ type RouteDescriptor struct {
 	HandlerName  string       // Function name (e.g., "getUser")
 	ModuleName   string       // Module that registered this route (empty for raw routes)
 	Package      string       // Go package path
-	RequestType  reflect.Type // Request type T from HandlerFunc[T, R]; nil for raw routes. Rewriting it never changes JOSE enforcement
-	ResponseType reflect.Type // Response type R from HandlerFunc[T, R]; nil for raw routes. Rewriting it never changes JOSE enforcement
+	RequestType  reflect.Type // Request type T from HandlerFunc[T, R]; nil for raw routes
+	ResponseType reflect.Type // Response type R from HandlerFunc[T, R]; nil for raw routes
 	Middleware   []string     // Applied middleware names
 	Tags         []string     // Optional grouping tags
 	Summary      string       // Optional summary from comments
 	Description  string       // Optional description from comments
 	RawResponse  bool         // If true, bypass APIResponse envelope (for Strangler Fig migration)
-	InboundJOSE  *jose.Policy // Written only by the registration scan, from T's jose: tag; nil for raw and untagged routes. A RouteOption setting it panics
-	OutboundJOSE *jose.Policy // Written only by the registration scan, from R's jose: tag; nil for raw and untagged routes. A RouteOption setting it panics
+	InboundJOSE  *jose.Policy // Written only by the registration scan, from T's jose: tag; nil for raw and untagged routes
+	OutboundJOSE *jose.Policy // Written only by the registration scan, from R's jose: tag; nil for raw and untagged routes
 	// TenantOwned is true when the route was registered through a tenant-owned family or a
 	// Group below one. On a registrar the framework built (ModuleGroup, RootGroup or a Group
 	// below them), the framework stamps it after every RouteOption, so no option can forge or
@@ -128,8 +128,9 @@ func (r *RouteRegistry) Count() int {
 }
 
 // RouteOption for configuring route descriptors during registration. An option that sets
-// InboundJOSE or OutboundJOSE makes registration panic: only the jose: tags on the handler's
-// request and response types declare a JOSE policy (ADR-184).
+// InboundJOSE or OutboundJOSE makes registration panic, and one that rewrites RequestType or
+// ResponseType does not change JOSE: only the jose: tags on the handler's own types declare a
+// JOSE policy (ADR-184).
 type RouteOption func(*RouteDescriptor)
 
 // WithModule sets the module name for a route
