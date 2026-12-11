@@ -27,7 +27,9 @@ func frameworkRootsConfig(resolverType string) *config.Config {
 	cfg.Multitenant.Resolver.Type = resolverType
 	cfg.Multitenant.Resolver.Path.Segment = 1
 	cfg.Multitenant.Resolver.Domain = "example.com"
-	cfg.Multitenant.Resolver.Order = []string{config.ResolverTypeHeader, config.ResolverTypeSubdomain}
+	if resolverType == config.ResolverTypeComposite {
+		cfg.Multitenant.Resolver.Order = []string{config.ResolverTypeHeader, config.ResolverTypeSubdomain}
+	}
 	return cfg
 }
 
@@ -359,7 +361,9 @@ func TestTenantSeatSkipsFrameworkRootsUnderPathResolver(t *testing.T) {
 			cfg := frameworkRootsConfig(tt.resolverType)
 			e := newEngine()
 			e.HTTPErrorHandler = httpErrorHandler(cfg, logger.New("disabled", true))
-			setupIdentityMiddlewares(e, logger.New("disabled", true), cfg, newProbeSkipper("/health", "/ready"), seatInputs{})
+			resolver, err := buildTenantResolver(cfg)
+			require.NoError(t, err)
+			setupIdentityMiddlewares(e, logger.New("disabled", true), cfg, newProbeSkipper("/health", "/ready"), resolver, seatInputs{})
 			e.GET(tt.path, func(c *echo.Context) error {
 				_, hasTenant := multitenant.GetTenant(c.Request().Context())
 				assert.False(t, hasTenant, "a skipped route carries no tenant")

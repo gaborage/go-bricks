@@ -781,9 +781,9 @@ type ResolverConfig struct {
 	// composite config with an empty Order fails validation. Valid entries:
 	// header, subdomain, path. A sub-resolver named in Order must also be
 	// configured: Validate REJECTS a composite naming path without
-	// path.segment > 0, or subdomain without a domain. (Only a config that
-	// bypasses Validate entirely reaches the builder, where an unconfigured
-	// sub-resolver is skipped instead.) See DefaultResolverOrder for the
+	// path.segment > 0, or subdomain without a domain. A config that bypasses
+	// Validate is held to the same rules by the server (ValidateResolver), so
+	// it refuses to start instead. See DefaultResolverOrder for the
 	// recommended value and the rationale for not defaulting it.
 	Order []string `koanf:"order" json:"order" yaml:"order" toml:"order" mapstructure:"order"`
 }
@@ -861,11 +861,9 @@ var resolverOrderEntries = []string{ResolverTypeSubdomain, ResolverTypePath, Res
 // default: config.Validate requires multitenant.resolver.order to be set
 // explicitly for type: composite, because only the operator can know which
 // sub-resolvers are attacker-reachable versus gateway-asserted in their
-// deployment. This function serves two purposes: (1) the value to point
-// operators at from validation error messages, and (2) a last-resort fallback
-// used by server.compositeSubResolvers for a ResolverConfig that was never
-// passed through config.Validate (e.g. hand-built by an embedding app or a
-// test), so such a config doesn't silently end up with zero sub-resolvers.
+// deployment. It is the value to point operators at from validation error
+// messages; nothing applies it as a fallback, so a composite config without
+// an order fails to start even when it never passed config.Validate (ADR-185).
 func DefaultResolverOrder() []string {
 	return slices.Clone(resolverOrderEntries)
 }
