@@ -39,7 +39,7 @@ option.
   `HandlerFunc[T, R]`, captured in `RegisterHandler` before any option runs, as parameters. An
   option that rewrites `RequestType`/`ResponseType` no longer affects JOSE enforcement; the
   registry still shows the types the option wrote.
-- **The scan is the only writer of the JOSE fields.** When `InboundJOSE` or `OutboundJOSE` is
+- **Only the scan's result is enforced.** When `InboundJOSE` or `OutboundJOSE` is
   non-nil as the scan starts, registration panics, whether or not the handler's types carry
   `jose:` tags. The refusal is about the pre-set itself, not its content.
 - **The route serves copies.** The JOSE wrapping is built from clones of the resolved
@@ -78,8 +78,9 @@ same checks rather than reopening this seam.
 - **An option that rewrites the type fields no longer changes the route's JOSE policy.** Each
   route enforces its handler's own tags, whatever the option wrote, so a route whose rewrite
   made it plaintext, sealed or keyed differently changes on upgrade with no startup error.
-  Diffing the route table before and after is the complete detect, [migrations.md](migrations.md)
-  `[C75.14]`.
+  Diffing the route table before and after is the detect for registration-time writes; it cannot
+  see an option that keeps its `*RouteDescriptor` and changes a policy after startup,
+  [migrations.md](migrations.md) `[C75.14]`.
 - **Out of scope:** options rewriting the identity fields (`Method`, `Path`, `HandlerID`,
   `Listener`); the panic names the method and path as the descriptor holds them.
 

@@ -18037,10 +18037,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   The diff cannot see an option that keeps its `*RouteDescriptor` and changes a policy after
   startup.
 - gate: match = startup aborts with that panic, the diff shows a route whose policies changed, or
-  an option keeps the descriptor and changes a policy after startup. no-match = the service starts
-  and the two route tables are identical.
+  an option keeps the descriptor and changes a policy after startup. no-match = the service starts,
+  the two route tables are identical, and no option changes a policy after startup.
 - scope: `server.RegisterHandler` and the typed verb helpers. **Unchanged**: a route whose options
-  write none of `InboundJOSE`, `OutboundJOSE`, `RequestType` and `ResponseType`.
+  neither write `InboundJOSE`, `OutboundJOSE`, `RequestType` or `ResponseType` nor keep the
+  descriptor.
 - before: on v0.74.0 the options ran before the JOSE scan, and the scan judged the descriptor's
   `RequestType`/`ResponseType`, which an option could rewrite to types other than the handler's.
   When the judged types were untagged, a policy an option set was enforced with no symmetry,

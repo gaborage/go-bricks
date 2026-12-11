@@ -3180,7 +3180,7 @@ telemetry, while a collector outage still never blocks one.
 
 `scanRouteJOSE` reads the `T` and `R` of `HandlerFunc[T, R]` captured before the route options
 run, so an option rewriting `RequestType`/`ResponseType` no longer changes the route's JOSE
-policy. It is the only writer of the two JOSE fields: a pre-set either one, tagged route or not, panics through `panicJOSERegistration`, naming the method and path, before the
+policy. Only its result is enforced: a pre-set either one, tagged route or not, panics through `panicJOSERegistration`, naming the method and path, before the
 route reaches the registry or the router. Tagged routes without such an option are unchanged.
 See [migrations.md](migrations.md) `[C75.14]`.
 
