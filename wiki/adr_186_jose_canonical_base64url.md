@@ -59,8 +59,9 @@ spelling, the realistic case being bare-JWE mode.
   policy, a jose-tagged route, `jose/sealed` and `messaging/sealed`) has exactly one spelling per
   segment, so a re-spelled copy of a given compact no longer opens. A digest of the trimmed outer
   string identifies that one compact, not the message inside it: a JWE takes a fresh random IV, so
-  the same content sealed twice gives two outer strings. Replay identity stays in the signed
-  content, the `jti` (`messaging.Metadata.DedupKey()` with `inbox.ProcessOnce` for sealed events). The `auth`
+  the same content sealed twice gives two outer strings. Where a mode signs, replay identity stays
+  in the signed content, the `jti` (`messaging.Metadata.DedupKey()` with `inbox.ProcessOnce` for
+  sealed events); bare JWE signs nothing, so it carries no replay identity of its own. The `auth`
   bearer verifier is not a jose door and still accepts a re-spelled bearer token, so a bearer
   denylist keys on `jti` (Decision 3), never on the token string.
 - `TestOpenTamperNeverAltersPayloadProperty` now asserts that a one-character tamper never opens.

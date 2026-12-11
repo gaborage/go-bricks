@@ -18196,7 +18196,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `PublishSealed` returns `messaging.ErrSealedBytesRejected`, whose chain carries a
   `*messaging.SealOpenRefusedError`, and publishes nothing. The code is the one any other malformed compact at that door gets.
 - apply: the fix is on the peer's side: have it encode canonically, zeroing the spare bits.
-  Nothing in a go-bricks consumer's code changes.
+  Fixing the encoder does not re-spell what a matched peer already produced: before upgrading,
+  drain every queue that peer feeds, and have it re-issue any sealed bytes held for
+  `PublishSealed`. After the upgrade those are refused as under after, and a delivery nacked
+  without requeue is gone unless its queue dead-letters. Nothing in a go-bricks consumer's code
+  changes.
 - verify: open one captured compact from each matched peer through its door after the upgrade
   and confirm it is accepted.
 - ref: gaborage/go-bricks#2164 · [ADR-186](adr_186_jose_canonical_base64url.md) ·
