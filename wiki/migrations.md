@@ -18027,9 +18027,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 ### [C75.14] a route option that sets a JOSE policy fails registration · breaking + silent-behavior · when: match
 
 - detect: nothing in your build flags this. `git grep -nE '[.](InboundJOSE|OutboundJOSE|RequestType|ResponseType)[[:space:]]*=' -- '*.go'`
-  lists the assignments; keep those inside a function of type `server.RouteOption` or
+  lists the assignments; keep those reached from a function of type `server.RouteOption` or
   `func(*server.RouteDescriptor)` that is passed to `server.RegisterHandler` or
-  `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`. Booting the service catches only the
+  `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`, directly or through a helper that
+  function calls with the descriptor (trace each such call chain). Booting the service catches only the
   JOSE-field half: such a route aborts startup with
   `server: jose registration failed for <METHOD> <path>: a RouteOption set InboundJOSE or OutboundJOSE; only the jose: tags on the handler's request and response types declare a JOSE policy`.
   The type-rewrite half is silent, so the grep is its only detect: an option that swapped tagged
@@ -18059,8 +18060,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   both the request and the response type ([jose.md](jose.md)); a route that must not be JOSE uses
   untagged types. Drop an option's type rewrite where it was meant to switch JOSE on or off, and
   put the tags on the handler's own types instead.
-- verify: the service starts, and each such route answers a plaintext request with 415 and a
-  sealed one with a sealed response.
+- verify: the service starts. Each route that keeps JOSE answers a plaintext request with 415
+  and a sealed one with a sealed response; each route moved to untagged types answers plaintext,
+  as intended.
 - ref: [ADR-184](adr_184_route_option_cannot_plant_jose_policy.md) · `server/jose.go`
   (`scanRouteJOSE`) · `server/handler.go` (`RegisterHandler`)
 

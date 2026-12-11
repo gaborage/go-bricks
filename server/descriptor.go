@@ -127,10 +127,8 @@ func (r *RouteRegistry) Count() int {
 	return len(r.routes)
 }
 
-// RouteOption for configuring route descriptors during registration. An option that sets
-// InboundJOSE or OutboundJOSE makes registration panic, and one that rewrites RequestType or
-// ResponseType does not change JOSE: only the jose: tags on the handler's own types declare a
-// JOSE policy (ADR-184).
+// RouteOption for configuring route descriptors during registration. Setting InboundJOSE or
+// OutboundJOSE panics; only the handler's own jose: tags declare a JOSE policy (ADR-184).
 type RouteOption func(*RouteDescriptor)
 
 // WithModule sets the module name for a route
