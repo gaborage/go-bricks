@@ -18247,8 +18247,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 - detect: `git grep -nE "is not supported|unsupported database type|db_type|PostgreSQL-only in v1" -- '*.go' '*.yaml' '*.yml' '*.json' '*.sh'`
   over your own modules and your alerting, log-query and dashboard definitions, then keep only
-  hits that read the QUOTED VALUE out of one of these texts.
-- gate: match = a test, alert or log query expects one of those texts to carry a value that is
+  hits that read the QUOTED VALUE out of one of these texts. Also
+  `git grep -nE '[.]Vendor\b|migration[.]vendor' -- '*.go'` for code that reads
+  `TenantResult.Vendor` or the `migration.vendor` audit attribute.
+- gate: match = a test, alert or log query expects one of those texts, `TenantResult.Vendor` or
+  the `migration.vendor` attribute to carry a value that is
   longer than 32 bytes or holds a character other than an ASCII letter, a digit, `-` or `_`
   (surrounding spaces aside), or expects the `go-bricks-migrate` quiesce refusal to name the
   control-plane type. no-match = you match the texts by their fixed words, by
