@@ -6,6 +6,20 @@ import (
 	"strings"
 )
 
+// ValidateResolver normalizes a copy of cfg and checks it with the rules config.Validate
+// applies to multitenant.resolver, returning the normalized copy; cfg itself is untouched.
+// It is the one door for a caller that builds a resolver from a config that may never have
+// passed config.Validate (server.New used directly, or a pre-built server in app.Options).
+func ValidateResolver(cfg *ResolverConfig) (ResolverConfig, error) {
+	out := *cfg
+	out.Order = slices.Clone(cfg.Order)
+	normalizeMultitenantResolver(&out)
+	if err := checkMultitenantResolver(&out); err != nil {
+		return ResolverConfig{}, err
+	}
+	return out, nil
+}
+
 // normalizeMultitenantResolver fills the header default and, when the config
 // builds a subdomain resolver, trims a delivered domain and prefixes it with
 // '.'. An empty domain stays empty for checkMultitenantResolver to reject.
@@ -103,8 +117,8 @@ func buildsSubdomainResolver(cfg *ResolverConfig) bool {
 	}
 }
 
-// domainDelivered treats "." and whitespace as no domain: once the leading dot
-// is trimmed nothing is left, and newSubdomainResolver builds nil from that.
+// domainDelivered treats "." and whitespace as no domain: once the space and the
+// leading dot are trimmed nothing is left to match a host against.
 func domainDelivered(domain string) bool {
 	return strings.TrimPrefix(strings.TrimSpace(domain), ".") != ""
 }

@@ -98,7 +98,7 @@ func TestValidateMultitenantResolver(t *testing.T) {
 			name: "subdomain_domain_dot_only_rejected",
 			config: ResolverConfig{
 				Type:   "subdomain",
-				Domain: ".", // Strips to "" after trimming the leading dot — newSubdomainResolver would build nil
+				Domain: ".", // Strips to "" after trimming the leading dot — no root domain is left to match
 			},
 			expectError:   true,
 			errorContains: "multitenant.resolver.domain",
@@ -221,7 +221,7 @@ func TestResolverOrderValidationRejectsUnknown(t *testing.T) {
 			config: ResolverConfig{
 				Type:   "composite",
 				Order:  []string{ResolverTypeSubdomain, ResolverTypeHeader},
-				Domain: ".", // Strips to "" after trimming the leading dot — newSubdomainResolver would build nil
+				Domain: ".", // Strips to "" after trimming the leading dot — no root domain is left to match
 			},
 			expectError:   true,
 			errorContains: "multitenant.resolver.domain",
@@ -280,5 +280,38 @@ func TestResolverConfigReadsPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, tt.cfg.ReadsPath())
 		})
+	}
+}
+
+func TestValidateResolverReturnsNormalizedCopy(t *testing.T) {
+	in := &ResolverConfig{
+		Type:   ResolverTypeComposite,
+		Domain: "  example.com ",
+		Path:   PathResolverConfig{Segment: 1},
+		Order:  []string{ResolverTypeSubdomain, ResolverTypePath, ResolverTypeHeader},
+	}
+	before := *in
+	before.Order = append([]string(nil), in.Order...)
+
+	got, err := ValidateResolver(in)
+
+	require.NoError(t, err)
+	assert.Equal(t, ".example.com", got.Domain)
+	assert.Equal(t, testTenantHeader, got.Header)
+	assert.Equal(t, before.Order, got.Order)
+	assert.Equal(t, before, *in, "the caller's config must not be normalized in place")
+	got.Order[0] = ResolverTypeHeader
+	assert.Equal(t, ResolverTypeSubdomain, in.Order[0], "the copy must not share the caller's order")
+}
+
+func TestValidateResolverRejectsWhatValidateRejects(t *testing.T) {
+	for _, cfg := range []ResolverConfig{
+		{Type: "Header"},
+		{Type: ResolverTypeSubdomain, Domain: "  "},
+		{Type: ResolverTypeComposite},
+	} {
+		_, err := ValidateResolver(&cfg)
+		require.Error(t, err)
+		assert.Equal(t, normalizeAndCheckResolver(&cfg), err, "the door refuses with Validate's own error")
 	}
 }
