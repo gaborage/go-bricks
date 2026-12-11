@@ -206,8 +206,9 @@ type MigratorIdentity struct {
 // the conf, or when the conf or the environment sets flyway.schemas or flyway.defaultSchema;
 // tenants that share a key always share the target, so the miss only admits. With
 // MigratorIdentity set, a tenant whose vendor resolves to neither is refused with
-// ErrMigratorIdentityUndeliverable instead of running unkeyed. A tenant that claims a target and
-// then fails its own run still holds the claim.
+// ErrMigratorIdentityUndeliverable instead of running unkeyed; without it, one whose own type is
+// set is refused with ErrUnsupportedDatabaseType (ADR-183), and only a type-less one runs unkeyed.
+// A tenant that claims a target and then fails its own run still holds the claim.
 var ErrDuplicateMigrationTarget = errors.New("migration: tenant resolves to a migration target another tenant of this run claimed")
 
 // ErrMigratorIdentityUndeliverable is a tenant's TenantResult.Err when MigrateAllOptions.MigratorIdentity
