@@ -53,11 +53,12 @@ dispatched and failed, so `Verdict()` is `ErrFleetSplit` (ADR-115).
 Unchanged:
 
 - An empty type inherits the runner's vendor (ADR-149) and still meets
-  `ErrSharedMigratorSchemaRequired` under `WithSharedMigrator`. An untyped
-  runner with a type-less tenant runs as before. So does a type-less tenant
-  handed to a runner whose own `database.type` is unsupported: the check reads
-  the config being run, and that tenant's is empty. Only the runner's own
-  config, run through `Migrate`, `Validate` or `Info`, is refused.
+  `ErrSharedMigratorSchemaRequired` under `WithSharedMigrator` when that vendor
+  is `postgresql`. An untyped runner with a type-less tenant runs as before. So
+  does a type-less tenant handed to a runner whose own `database.type` is
+  unsupported, with no `-url`, `DB_*` or schema args and no schema guard: the
+  check reads the config being run, and that tenant's is empty. Only the
+  runner's own config, run through `Migrate`, `Validate` or `Info`, is refused.
 - With a `MigratorIdentity` set, `MigrateAll`'s
   `ErrMigratorIdentityUndeliverable` refusal still comes first.
 - Tenants typed `postgresql` or `oracle` run as before.
