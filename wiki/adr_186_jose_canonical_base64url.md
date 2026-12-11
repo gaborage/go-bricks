@@ -49,7 +49,7 @@ spelling, the realistic case being bare-JWE mode.
   can carry a trailing newline, and refusing it would break callers this change does not target.
 - **A production-traffic sweep before shipping.** Replaced by a sweep of every compact the
   repository holds: the framework retains no inbound compact, RFC 4648 §3.5 has encoders zero
-  these bits and an encoder working from bytes always does, and go-bricks' own `Seal` output is canonical.
+  these bits, and go-bricks' own `Seal` output is canonical.
 
 ## Consequences
 
