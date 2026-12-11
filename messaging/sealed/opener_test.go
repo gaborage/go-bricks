@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -369,6 +370,53 @@ func TestOpenerKeepsTheOpenErrorCode(t *testing.T) {
 	var je *jose.Error
 	assert.ErrorAs(t, err, &je) //nolint:testifylint // peer sentinel probe; the negative claim follows
 	require.NotErrorIs(t, err, josesealed.ErrKidUnknownGeneration)
+}
+
+// TestOpenerRefusesNonCanonicalSpareBits pins that a sealed body re-spelled in a segment's
+// spare trailing bits, which go-jose would still verify, is refused NOT_SEALED at both widths:
+// the signature segment sits at len%4==2, and a padded orderId walks the payload to len%4==3.
+func TestOpenerRefusesNonCanonicalSpareBits(t *testing.T) {
+	keys(t)
+	store := withPair(withPair(kstest.NewMockKeyStore(), signFamily, "v1", signPriv), encFamily, "v1", encPriv)
+	rt, _ := consumerRuntime(store)
+	codec := sealruntime.Registered()
+	sealer, err := codec.NewSealer(spec(t), eventType, rt)
+	require.NoError(t, err)
+	provider, ok := codec.(sealruntime.OpenerProvider)
+	require.True(t, ok)
+	opener, err := provider.NewOpener(spec(t), eventType, rt)
+	require.NoError(t, err)
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	respelled := map[int]string{}
+	for pad := 0; pad < 6 && len(respelled) < 2; pad++ {
+		data, _, err := sealer.Seal(t.Context(), paymentAuthorized{OrderID: "o" + strings.Repeat("x", pad), Card: &cardData{PAN: testPAN}})
+		require.NoError(t, err)
+		segments := strings.Split(string(data), ".")
+		for i, segment := range segments {
+			width := len(segment) % 4
+			if width == 0 || respelled[width] != "" {
+				continue
+			}
+			variant := append([]string(nil), segments...)
+			variant[i] = segment[:len(segment)-1] + string(alphabet[strings.IndexByte(alphabet, segment[len(segment)-1])^1])
+			respelled[width] = strings.Join(variant, ".")
+		}
+	}
+	require.Len(t, respelled, 2, "no orderId gave a segment at each spare-bit width")
+
+	for _, width := range []int{2, 3} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			var out paymentAuthorized
+			env, err := opener.Open(t.Context(), []byte(respelled[width]), sealruntime.TenantRule{}, &out)
+			assert.Zero(t, env)
+			assert.Zero(t, out)
+			var refused *sealruntime.OpenRefusedError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, josesealed.CodeNotSealed, refused.Code)
+			require.ErrorIs(t, err, josesealed.ErrNotSealed)
+		})
+	}
 }
 
 // TestOpenerCountsAResolverFaultUnderItsOwnCode pins that a key lookup failing for any reason but an

@@ -604,7 +604,8 @@ zero-sub-resolver composite). Validation rejects unknown/duplicate entries, `ord
 non-composite type, and an order naming an unconfigured sub-resolver (`path` needs `path.segment`;
 `subdomain` needs a real `domain`). Amended by ADR-164: the root tenant seat, and so the composite
 chain, does not run on a tenant-owned route family's routes; the obligations hold for every route
-the seat still serves.
+the seat still serves. Amended by ADR-185: the fallback is removed, and a multitenant server whose
+resolver cannot be built refuses to start.
 
 **Key Benefits:** Precedence becomes an explicit operator decision instead of an unverifiable
 framework bet on the deployment's edge topology; the zero-config header sub-resolver no longer
@@ -2519,7 +2520,7 @@ fails at `ToSQL()` instead of reaching the database.
 
 ### [ADR-149: A Type-less Tenant Runs With the Runner's Vendor, and an Undeliverable Migrator Identity Is Refused](adr_149_typeless_tenant_runs_with_runner_vendor.md)
 
-**Date:** 2026-10-17 | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
+**Date:** 2026-10-17 (amended 2026-12-10, ADR-183) | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
 
 The Flyway run path resolved a type-less tenant's vendor from the runner for the URL, schema
 args, conf and duplicate-target key, but the environment builder switched on the tenant's raw
@@ -3171,6 +3172,73 @@ OTLP/HTTP signal; an attempt key above `export.timeout` on an enabled one starts
 
 **Key Benefits:** a configuration mistake stops the deploy instead of silently removing all
 telemetry, while a collector outage still never blocks one.
+
+---
+
+### [ADR-183: The Flyway Run Path Refuses an Unsupported Database Type](adr_183_unsupported_migration_type_refused.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a tenant (or a runner's own config) whose `database.type` is set to anything but exactly `postgresql` or `oracle` (`postgres`, `PostgreSQL`, ` postgresql `, `mysql`) fails every Flyway verb with `migration.ErrUnsupportedDatabaseType`, where it ran against the conf's target without its `-url`, `DB_*` or schema args
+
+`dbVendor` returned a non-empty type verbatim, so a verb handed an alias ran with none of
+the framework's connection wiring and skipped `WithSharedMigrator`'s guard. The shared run path
+now refuses it before any Flyway argument is built, with or without the guard, for migrate,
+validate and info, through `MigrateAll` and direct calls alike, judged byte-exact by
+`database.ValidateDatabaseType`. An empty type still inherits the runner's (ADR-149), and the
+overlay refusal still comes first. Reverses ADR-149's "Unchanged" clause for a non-empty
+unsupported type; cites ADR-047. See [migrations.md](migrations.md) `[C75.13]`.
+
+**Key Benefits:** a type typo fails loudly instead of silently turning the shared-migrator guard
+off and migrating with inherited credentials.
+
+---
+
+### [ADR-184: A Route Option Cannot Set or Change a Route's JOSE Policy](adr_184_route_option_cannot_plant_jose_policy.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a `RouteOption` that sets `InboundJOSE` or `OutboundJOSE` makes registration panic, where an untagged route took the policy unchecked and a tagged one overwrote it silently; a route whose option rewrote `RequestType`/`ResponseType` now enforces its handler's own tags
+
+`scanRouteJOSE` reads the `T` and `R` of `HandlerFunc[T, R]` captured before the route options
+run, so an option rewriting `RequestType`/`ResponseType` no longer changes the route's JOSE
+policy. Only its result is enforced: a pre-set either one, tagged route or not, panics through `panicJOSERegistration`, naming the method and path, before the
+route reaches the registry or the router. Tagged routes without such an option are unchanged.
+See [migrations.md](migrations.md) `[C75.14]`.
+
+**Key Benefits:** every JOSE policy a route enforces has passed the registration checks, and
+the route table reports a policy only where one is enforced.
+
+---
+
+### [ADR-185: A Multitenant Server Whose Tenant Resolver Cannot Be Built Refuses to Start](adr_185_unbuildable_tenant_resolver_refuses_startup.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** `server.New`/`NewWithOptions` with `multitenant.enabled` and a resolver config `config.Validate` refuses fails `Start` before binding, where it started without a tenant seat or, for a composite, on the default order's buildable members
+
+The new `config.ValidateResolver` normalizes a copy of a `ResolverConfig` and checks it with
+`config.Validate`'s own rules; the server builds its resolver from that copy, so a refused config
+is an error naming the field, never a nil resolver. Middleware setup builds the resolver before
+mounting anything, and the error joins the construction-time setup error beside the `app.name`
+one, so `Start` refuses with both. The composite fallback to `config.DefaultResolverOrder()` and
+the WARN-and-skip branch are removed. Amends ADR-039. See [migrations.md](migrations.md)
+`[C75.15]`.
+
+**Key Benefits:** a direct `server.New` caller gets the same fail-fast answer as the App instead
+of a multitenant server that serves every request with no tenant.
+
+---
+
+### [ADR-186: Every Compact a jose Door Opens Must Be Canonical Base64url](adr_186_jose_canonical_base64url.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** an inbound peer whose encoder emits non-zero spare trailing bits in a compact segment is refused with its door's existing code, where it opened
+
+go-jose decodes compact segments leniently, ignoring the spare bits past a segment's last whole
+byte, so a segment had up to 16 spellings of the same bytes and a token re-spelled there still
+verified or decrypted, defeating a ledger keyed on the outer string. The shared compact pre-check
+now refuses non-zero spare bits before any decode, as `ErrNotCompact` wrapping the internal
+`ErrNonCanonicalEncoding`, so every door keeps its wire code; empty segments pass, surrounding
+whitespace stays trimmed, and the `auth` bearer verifier is unchanged. See
+[migrations.md](migrations.md) `[C75.16]`.
+
+**Key Benefits:** a compact a jose door opens has one spelling per segment, so a re-spelled copy
+of it no longer opens; replay identity stays in the signed `jti`, and the `auth` bearer verifier is
+not a jose door, so a bearer denylist keys on `jti`.
 
 ---
 
@@ -3988,7 +4056,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-182) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-186) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

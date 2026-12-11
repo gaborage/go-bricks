@@ -91,8 +91,9 @@ func sealThenSwap(t *testing.T, a *kstest.MockKeyStore, active map[string]string
 	return callOn(declare(t, producerRuntime(b, bActive)), "", data)
 }
 
-// flipSignatureBit toggles a middle character of the signature segment between 'A' and 'B'; never
-// the last one, whose trailing bits may decode identically.
+// flipSignatureBit toggles a middle character of the signature segment between 'A' and 'B', so
+// the decoded signature changes; a last-character flip may touch only spare bits, which the
+// opener refuses as NOT_SEALED before verifying anything.
 func flipSignatureBit(data []byte) []byte {
 	out := bytes.Clone(data)
 	start := bytes.LastIndexByte(out, '.') + 1

@@ -133,6 +133,98 @@ func TestOpenRefusesAnOversizedProtectedHeader(t *testing.T) {
 	}
 }
 
+// respellAtEachWidth seals payloads of growing length until, for each spare-bit width (len%4
+// of 2 and of 3), some compact holds a segment at that width, and returns those compacts with
+// the lowest spare bit of that segment's last character flipped: go-jose decodes them to the
+// same bytes, only the spelling changes.
+func respellAtEachWidth(t *testing.T, seal func(payload []byte) string) map[int]string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	out := map[int]string{}
+	for pad := 0; pad < 6 && len(out) < 2; pad++ {
+		compact := seal([]byte(`{"a":"` + strings.Repeat("x", pad) + `"}`))
+		for i, segment := range strings.Split(compact, ".") {
+			if width := len(segment) % 4; width != 0 && out[width] == "" {
+				respelled := strings.Split(compact, ".")
+				respelled[i] = segment[:len(segment)-1] + string(alphabet[strings.IndexByte(alphabet, segment[len(segment)-1])^1])
+				out[width] = strings.Join(respelled, ".")
+			}
+		}
+	}
+	require.Len(t, out, 2, "no payload gave a segment at each spare-bit width")
+	return out
+}
+
+// requireNonCanonicalRefusal asserts the door's code and that the spare-bit rule is the cause.
+func requireNonCanonicalRefusal(t *testing.T, err error, wantCode string) {
+	t.Helper()
+	var jerr *Error
+	require.ErrorAs(t, err, &jerr)
+	assert.Equal(t, wantCode, jerr.Code)
+	assert.Equal(t, 400, jerr.Status)
+	require.ErrorIs(t, jerr.Cause, cryptoadapter.ErrNotCompact)
+	require.ErrorIs(t, jerr.Cause, cryptoadapter.ErrNonCanonicalEncoding)
+}
+
+// A compact re-spelled only in a segment's spare trailing bits still opens under go-jose's
+// lenient decode; every layer refuses it, at either width, with the code it uses for any
+// malformed compact.
+func TestOpenRefusesNonCanonicalSpareBits(t *testing.T) {
+	f := newTestFixture(t)
+	ourPub, err := f.resolver.PublicKey("our-key")
+	require.NoError(t, err)
+	peerPriv, err := f.resolver.PrivateKey("peer-key")
+	require.NoError(t, err)
+	bareOut, bareIn := bareOutbound(), bareInbound()
+	bareOut.EncryptKid, bareIn.DecryptKid = "our-key", "our-key"
+
+	sealWith := func(p *Policy) func([]byte) string {
+		return func(payload []byte) string {
+			out, err := Seal(payload, p, f.resolver)
+			require.NoError(t, err)
+			return out
+		}
+	}
+	signInner := func(payload []byte) string {
+		out, err := cryptoadapter.Sign(payload, peerPriv, &cryptoadapter.SignOptions{Kid: "peer-key", SigAlg: DefaultSigAlg, Cty: DefaultCty})
+		require.NoError(t, err)
+		return out
+	}
+	encryptOuter := func(inner string) string {
+		out, err := cryptoadapter.Encrypt([]byte(inner), ourPub, &cryptoadapter.EncryptOptions{
+			Kid: "our-key", KeyAlg: DefaultKeyAlg, Enc: DefaultEnc, Cty: ctyNestedJWS,
+		})
+		require.NoError(t, err)
+		return out
+	}
+
+	tests := []struct {
+		name     string
+		seal     func([]byte) string
+		wrap     func(string) string
+		policy   *Policy
+		wantCode string
+	}{
+		{"nested_outer_jwe", sealWith(f.outbound), nil, f.inbound, codeMalformed},
+		{"nested_inner_jws", signInner, encryptOuter, f.inbound, codeInnerNotJWS},
+		{"bare_jwe", sealWith(bareOut), nil, bareIn, codeMalformed},
+	}
+	for _, tt := range tests {
+		variants := respellAtEachWidth(t, tt.seal)
+		for _, width := range []int{2, 3} {
+			respelled := variants[width]
+			if tt.wrap != nil {
+				respelled = tt.wrap(respelled)
+			}
+			t.Run(fmt.Sprintf("%s_width_%d", tt.name, width), func(t *testing.T) {
+				plaintext, _, _, openErr := Open(respelled, tt.policy, f.resolver)
+				assert.Nil(t, plaintext)
+				requireNonCanonicalRefusal(t, openErr, tt.wantCode)
+			})
+		}
+	}
+}
+
 // jsonJWS and jsonJWE re-serialize a compact token's untouched segments as the flattened JSON
 // serialization, so the serialization is the token's only defect.
 func jsonJWS(compact string) string {

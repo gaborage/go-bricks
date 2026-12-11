@@ -27,6 +27,12 @@
 > ([ADR-168](adr_168_framework_route_roots_reserved.md)). The seat skips the whole chain
 > there, so its header and subdomain members are not read either. A header-and-subdomain chain
 > skips and reserves nothing.
+>
+> **Amended (2026-12-10, by [ADR-185](adr_185_unbuildable_tenant_resolver_refuses_startup.md)):**
+> the server no longer falls back to `config.DefaultResolverOrder()` for a config that skipped
+> `config.Validate()`. It holds such a config to the same rules through
+> `config.ValidateResolver`, and a multitenant server whose resolver cannot be built refuses
+> `Start`. The "last-resort fallback" below is gone; the function is the recommended order only.
 
 ## Context
 

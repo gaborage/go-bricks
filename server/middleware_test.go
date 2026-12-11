@@ -183,7 +183,8 @@ func TestBuildTenantResolver(t *testing.T) {
 	t.Run("header resolver wraps validation", func(t *testing.T) {
 		cfg := &config.Config{Multitenant: config.MultitenantConfig{Resolver: config.ResolverConfig{Type: "header"}}}
 
-		resolver := buildTenantResolver(cfg)
+		resolver, err := buildTenantResolver(cfg)
+		require.NoError(t, err)
 		require.IsType(t, &multitenant.ValidatingResolver{}, resolver)
 		vr := resolver.(*multitenant.ValidatingResolver)
 		assert.Equal(t, multitenant.DefaultTenantIDPattern(), vr.TenantRegex)
@@ -195,7 +196,8 @@ func TestBuildTenantResolver(t *testing.T) {
 	t.Run("subdomain resolver wraps validation", func(t *testing.T) {
 		cfg := &config.Config{Multitenant: config.MultitenantConfig{Resolver: config.ResolverConfig{Type: "subdomain", Domain: testDomain}}}
 
-		resolver := buildTenantResolver(cfg)
+		resolver, err := buildTenantResolver(cfg)
+		require.NoError(t, err)
 		require.IsType(t, &multitenant.ValidatingResolver{}, resolver)
 		vr := resolver.(*multitenant.ValidatingResolver)
 		assert.Equal(t, multitenant.DefaultTenantIDPattern(), vr.TenantRegex)
@@ -204,10 +206,24 @@ func TestBuildTenantResolver(t *testing.T) {
 		assert.Equal(t, testDomain, sr.RootDomain)
 	})
 
-	t.Run("composite resolver builds header and subdomain", func(t *testing.T) {
-		cfg := &config.Config{Multitenant: config.MultitenantConfig{Resolver: config.ResolverConfig{Type: "composite", Header: defaultTenantHeader, Domain: testDomain}}}
+	t.Run("subdomain resolver builds from the normalized domain", func(t *testing.T) {
+		cfg := &config.Config{Multitenant: config.MultitenantConfig{Resolver: config.ResolverConfig{Type: "subdomain", Domain: " ." + testDomain + " "}}}
 
-		resolver := buildTenantResolver(cfg)
+		resolver, err := buildTenantResolver(cfg)
+		require.NoError(t, err)
+		vr := resolver.(*multitenant.ValidatingResolver)
+		assert.Equal(t, testDomain, vr.Resolver.(*multitenant.SubdomainResolver).RootDomain)
+		assert.Equal(t, " ."+testDomain+" ", cfg.Multitenant.Resolver.Domain, "the server's config is not normalized in place")
+	})
+
+	t.Run("composite resolver builds header and subdomain", func(t *testing.T) {
+		cfg := &config.Config{Multitenant: config.MultitenantConfig{Resolver: config.ResolverConfig{
+			Type: "composite", Header: defaultTenantHeader, Domain: testDomain,
+			Order: []string{config.ResolverTypeSubdomain, config.ResolverTypeHeader},
+		}}}
+
+		resolver, err := buildTenantResolver(cfg)
+		require.NoError(t, err)
 		require.IsType(t, &multitenant.CompositeResolver{}, resolver)
 		cr := resolver.(*multitenant.CompositeResolver)
 		assert.Equal(t, multitenant.DefaultTenantIDPattern(), cr.TenantRegex)
@@ -228,16 +244,49 @@ func TestBuildTenantResolver(t *testing.T) {
 		assert.True(t, hasHeader)
 		assert.True(t, hasSubdomain)
 	})
-
-	t.Run("invalid resolver type returns nil", func(t *testing.T) {
-		cfg := &config.Config{Multitenant: config.MultitenantConfig{Resolver: config.ResolverConfig{Type: "invalid"}}}
-		assert.Nil(t, buildTenantResolver(cfg))
-	})
 }
 
-// TestBuildCompositeResolverOrder pins the security fix: on the default order a
-// spoofable X-Tenant-ID header can no longer override a network-bound subdomain
-// match, and an operator can still opt back into header-first explicitly.
+// unbuildableResolvers are resolver configs config.Validate refuses, each with the field the
+// refusal names; a server that never ran Validate must refuse them too.
+var unbuildableResolvers = []struct {
+	name     string
+	resolver config.ResolverConfig
+	field    string
+}{
+	{name: "path_segment_zero", resolver: config.ResolverConfig{Type: config.ResolverTypePath}, field: "multitenant.resolver.path.segment"},
+	{name: "subdomain_empty_domain", resolver: config.ResolverConfig{Type: config.ResolverTypeSubdomain}, field: "multitenant.resolver.domain"},
+	{name: "subdomain_whitespace_domain", resolver: config.ResolverConfig{Type: config.ResolverTypeSubdomain, Domain: "  "}, field: "multitenant.resolver.domain"},
+	{name: "unknown_type", resolver: config.ResolverConfig{Type: "bogus"}, field: "multitenant.resolver.type"},
+	{name: "case_variant_type", resolver: config.ResolverConfig{Type: "Header"}, field: "multitenant.resolver.type"},
+	{name: "composite_empty_order", resolver: config.ResolverConfig{Type: config.ResolverTypeComposite}, field: "multitenant.resolver.order"},
+	{name: "composite_unbuildable_order", resolver: config.ResolverConfig{Type: config.ResolverTypeComposite, Order: []string{config.ResolverTypeSubdomain}}, field: "multitenant.resolver.domain"},
+}
+
+// TestSetupMiddlewaresRefusesAnUnbuildableTenantResolver pins the direct path: under
+// multitenant.enabled an unbuildable resolver config is returned as an error naming the field
+// and nothing is mounted, where a composite order fell back to config.DefaultResolverOrder()
+// and any other type skipped the tenant seat.
+func TestSetupMiddlewaresRefusesAnUnbuildableTenantResolver(t *testing.T) {
+	for _, tt := range unbuildableResolvers {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{Multitenant: config.MultitenantConfig{Enabled: true, Resolver: tt.resolver}}
+			e := newEngine()
+			seat, err := setupMiddlewares(e, logger.New("disabled", false), cfg, false, testHealthPath, testReadyPath, seatInputs{})
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.field)
+			assert.False(t, seat.seated)
+			e.GET("/test", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/test", http.NoBody))
+			assert.Empty(t, rec.Header().Get(echo.HeaderXRequestID), "no middleware is mounted")
+		})
+	}
+}
+
+// TestBuildCompositeResolverOrder pins the security fix: a spoofable X-Tenant-ID header
+// cannot override a network-bound subdomain or path match on the recommended order, and an
+// operator can still opt back into header-first explicitly.
 func TestBuildCompositeResolverOrder(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -248,17 +297,15 @@ func TestBuildCompositeResolverOrder(t *testing.T) {
 		expectedTenant string
 	}{
 		{
-			name:           "default_order_resolves_subdomain_over_spoofed_header",
-			order:          nil,
+			name:           "recommended_order_resolves_subdomain_over_spoofed_header",
+			order:          []string{config.ResolverTypeSubdomain, config.ResolverTypeHeader},
 			domain:         testDomain,
 			expectedTypes:  []any{&multitenant.SubdomainResolver{}, &multitenant.HeaderResolver{}},
 			expectedTenant: "a",
 		},
 		{
-			// No domain configured, so the default order's subdomain entry drops
-			// out and path is the network-bound source that must beat the header.
-			name:           "default_order_resolves_path_over_spoofed_header",
-			order:          nil,
+			name:           "recommended_order_resolves_path_over_spoofed_header",
+			order:          []string{config.ResolverTypePath, config.ResolverTypeHeader},
 			pathSegment:    1,
 			expectedTypes:  []any{&multitenant.PathResolver{}, &multitenant.HeaderResolver{}},
 			expectedTenant: "a",
@@ -289,7 +336,8 @@ func TestBuildCompositeResolverOrder(t *testing.T) {
 				Order:  tt.order,
 			}}}
 
-			resolver := buildTenantResolver(cfg)
+			resolver, err := buildTenantResolver(cfg)
+			require.NoError(t, err)
 			require.IsType(t, &multitenant.CompositeResolver{}, resolver)
 			cr := resolver.(*multitenant.CompositeResolver)
 			require.Len(t, cr.Resolvers, len(tt.expectedTypes))
@@ -311,25 +359,6 @@ func TestBuildCompositeResolverOrder(t *testing.T) {
 	}
 }
 
-// TestBuildCompositeResolverUnavailableOrderFallsBack covers the fail-open a
-// nil sub-resolver would otherwise open: an unvalidated config naming only an
-// unconfigured resolver (subdomain without a domain) must still fall back to
-// the default order rather than yield a nil resolver — setupMiddlewares skips
-// the tenant middleware entirely when buildTenantResolver returns nil.
-func TestBuildCompositeResolverUnavailableOrderFallsBack(t *testing.T) {
-	cfg := &config.Config{Multitenant: config.MultitenantConfig{Resolver: config.ResolverConfig{
-		Type:   config.ResolverTypeComposite,
-		Header: defaultTenantHeader,
-		Order:  []string{config.ResolverTypeSubdomain}, // no Domain set — resolver is nil
-	}}}
-
-	resolver := buildTenantResolver(cfg)
-	require.NotNil(t, resolver, "an unavailable order must not silently disable tenant resolution")
-	cr := resolver.(*multitenant.CompositeResolver)
-	require.Len(t, cr.Resolvers, 1)
-	assert.IsType(t, &multitenant.HeaderResolver{}, cr.Resolvers[0])
-}
-
 // TestBuildCompositeResolverWiresEveryOrderEntry guards the silent-skip class:
 // every name config accepts in resolver.order must actually build a sub-resolver
 // here. A new entry added to config without a case below would otherwise pass
@@ -344,11 +373,22 @@ func TestBuildCompositeResolverWiresEveryOrderEntry(t *testing.T) {
 		Order:  order,
 	}}}
 
-	resolver := buildTenantResolver(cfg)
+	resolver, err := buildTenantResolver(cfg)
+	require.NoError(t, err, "every entry config.DefaultResolverOrder() accepts must build a sub-resolver")
 	require.IsType(t, &multitenant.CompositeResolver{}, resolver)
-	cr := resolver.(*multitenant.CompositeResolver)
-	assert.Len(t, cr.Resolvers, len(order),
-		"every entry config.DefaultResolverOrder() accepts must build a sub-resolver")
+}
+
+// TestBuildAdmittedResolverRefusesAnUnbuiltName pins that a type or order entry no case
+// builds, as one config might admit later, is an error, never a resolver of another kind.
+func TestBuildAdmittedResolverRefusesAnUnbuiltName(t *testing.T) {
+	for _, resolverCfg := range []config.ResolverConfig{
+		{Type: "future"},
+		{Type: config.ResolverTypeComposite, Order: []string{config.ResolverTypeHeader, "future"}},
+	} {
+		resolver, err := buildAdmittedResolver(&resolverCfg, nil)
+		require.ErrorContains(t, err, `no tenant resolver for "future"`)
+		assert.Nil(t, resolver)
+	}
 }
 
 func TestMiddlewareOrder(t *testing.T) {
@@ -1027,8 +1067,10 @@ func forwardedHostConfig(resolverType string, trustedProxies ...string) *config.
 			Type:    resolverType,
 			Domain:  testDomain,
 			Proxies: true,
-			Order:   []string{config.ResolverTypeSubdomain, config.ResolverTypeHeader},
 		},
+	}
+	if resolverType == config.ResolverTypeComposite {
+		cfg.Multitenant.Resolver.Order = []string{config.ResolverTypeSubdomain, config.ResolverTypeHeader}
 	}
 	return cfg
 }
@@ -1079,7 +1121,8 @@ func TestSubdomainForwardedHostTrustMatchesSchemeExtractor(t *testing.T) {
 	believedOutcomes := map[bool]int{}
 	for _, setting := range settings {
 		srv := newIPExtractorServer(setting.trustedProxies...)
-		resolver := buildTenantResolver(forwardedHostConfig(config.ResolverTypeSubdomain, setting.trustedProxies...))
+		resolver, err := buildTenantResolver(forwardedHostConfig(config.ResolverTypeSubdomain, setting.trustedProxies...))
+		require.NoError(t, err)
 		for _, peer := range peers {
 			t.Run(setting.name+"_"+peer.name, func(t *testing.T) {
 				schemeBelieved := extractScheme(srv, peer.addr) == schemeHTTPS

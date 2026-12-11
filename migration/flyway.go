@@ -164,7 +164,8 @@ func (fm *FlywayMigrator) WithAuditRecorder(sink AuditRecorder) *FlywayMigrator 
 // search_path, and makes an explicit Flyway schema target mandatory. Returns
 // the receiver for chaining; intended to be called once at startup.
 //
-// With it set, every PostgreSQL DatabaseConfig must aim Flyway explicitly: an
+// With it set, every DatabaseConfig whose resolved vendor is exactly postgresql
+// (its own type, or the runner's when that is empty) must aim Flyway explicitly: an
 // empty database.postgresql.schema is refused with
 // ErrSharedMigratorSchemaRequired before Flyway runs, for migrate, validate and
 // info alike, instead of silently resolving against the connection's default
@@ -311,6 +312,9 @@ func effectiveVerb(cfg *Config, verb string) string {
 func (fm *FlywayMigrator) runFor(ctx context.Context, db *config.DatabaseConfig, cfg *Config, verb string) (Result, error) {
 	startedAt := time.Now()
 
+	if err := refuseUnsupportedType(db); err != nil {
+		return Result{}, err
+	}
 	vendor := dbVendor(db, fm.config.Database.Type)
 	db = typedWithVendor(db, vendor)
 	if cfg == nil {
@@ -542,6 +546,18 @@ func dbVendor(db *config.DatabaseConfig, fallback string) string {
 	return fallback
 }
 
+// refuseUnsupportedType wraps ErrUnsupportedDatabaseType for a non-empty type outside
+// the supported set.
+func refuseUnsupportedType(db *config.DatabaseConfig) error {
+	if db == nil || db.Type == "" {
+		return nil
+	}
+	if err := database.ValidateDatabaseType(db.Type); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnsupportedDatabaseType, err)
+	}
+	return nil
+}
+
 // typedWithVendor returns db unchanged when its Type already is vendor, otherwise a copy
 // typed with it: a type-less tenant runs with the runner's vendor, so its environment
 // agrees with the URL, schema args and conf it already gets (ADR-149). The caller's
@@ -587,6 +603,13 @@ func schemaArgs(db *config.DatabaseConfig, vendor string, requireExplicitSchema 
 var ErrSharedMigratorSchemaRequired = errors.New(
 	"migration: shared migrator requires an explicit database.postgresql.schema; the framework does not read " +
 		"flyway.conf, so a conf-owned flyway.defaultSchema cannot aim this run")
+
+// ErrUnsupportedDatabaseType is returned by every verb, before Flyway runs, when
+// database.type is non-empty and fails database.ValidateDatabaseType; aliases are
+// refused, never normalized (ADR-183). An empty type is not checked. The message
+// names only the quoted type and the supported set, never the host, username or
+// password.
+var ErrUnsupportedDatabaseType = errors.New("migration: database.type must be exactly a supported type")
 
 // ErrEnvFieldHasControlChar is returned when a DatabaseConfig field destined
 // for the Flyway subprocess environment contains a forbidden control character

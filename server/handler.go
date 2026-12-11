@@ -1704,7 +1704,8 @@ func NewHandlerRegistry(cfg *config.Config, opts ...HandlerRegistryOption) *Hand
 }
 
 // RegisterHandler registers a typed handler with the route registrar and captures metadata.
-// It panics when T, after removing one pointer level, is not a struct the validator accepts.
+// It panics when T, after removing one pointer level, is not a struct the validator accepts,
+// and on any JOSE misconfiguration (scanRouteJOSE).
 func RegisterHandler[T any, R any](
 	hr *HandlerRegistry,
 	r RouteRegistrar,
@@ -1713,7 +1714,8 @@ func RegisterHandler[T any, R any](
 	opts ...RouteOption,
 ) {
 	reqType := reflect.TypeFor[T]()
-	var respType R
+	var zeroResp R
+	respType := reflect.TypeOf(zeroResp)
 
 	// Determine final path after registrar adjustments (e.g. base path prefixes)
 	fullPath := r.FullPath(path)
@@ -1740,7 +1742,7 @@ func RegisterHandler[T any, R any](
 		Path:         fullPath,
 		HandlerID:    formatHandlerID(method, fullPath),
 		RequestType:  reqType,
-		ResponseType: reflect.TypeOf(respType),
+		ResponseType: respType,
 		Package:      pkg,
 		HandlerName:  extractHandlerName(handler),
 	}
@@ -1750,9 +1752,8 @@ func RegisterHandler[T any, R any](
 	}
 	descriptor.Package = pkg
 
-	// Scan request/response types for jose: tags and resolve every kid against the
-	// registry's resolver. Panics at startup on any failure (Fail Fast principle).
-	scanRouteJOSE(&descriptor, hr.joseResolver)
+	// Panics at startup on any JOSE misconfiguration (Fail Fast).
+	scanRouteJOSE(&descriptor, reqType, respType, hr.joseResolver)
 
 	// Lazy-init observability bundle on the first JOSE-tagged route registration so
 	// non-JOSE deployments pay zero cost for instrument creation. Subsequent JOSE
@@ -1764,9 +1765,10 @@ func RegisterHandler[T any, R any](
 	// Register with route registrar (works with both Echo instances and Groups)
 	var joseCfg *joseRouteConfig
 	if descriptor.InboundJOSE != nil {
+		// Cloned: a RouteOption may keep the descriptor pointer and mutate the policies later.
 		joseCfg = &joseRouteConfig{
-			Inbound:  descriptor.InboundJOSE,
-			Outbound: descriptor.OutboundJOSE,
+			Inbound:  clonePolicy(descriptor.InboundJOSE),
+			Outbound: clonePolicy(descriptor.OutboundJOSE),
 			Resolver: hr.joseResolver,
 			Obs:      hr.joseObs,
 		}

@@ -32,6 +32,10 @@ var (
 	// serialization, most importantly, whose dot-delimited runs say nothing about the size of
 	// its protected member.
 	ErrNotCompact = errors.New("cryptoadapter: not a compact serialization")
+	// ErrNonCanonicalEncoding names, always under ErrNotCompact, a segment whose last character
+	// carries non-zero spare bits: a second spelling of the same bytes. Internal like
+	// ErrHeaderTooLarge, and like it never logged.
+	ErrNonCanonicalEncoding = errors.New("cryptoadapter: segment is not canonical base64url")
 )
 
 // ownedParams are the protected-header names the adapter writes itself; Extra may not
@@ -146,9 +150,10 @@ func CompactSegments(compact string) ([]string, error) {
 	return segments, err
 }
 
-// boundedSegments prepares a compact for parsing and refuses it on three grounds, in
+// boundedSegments prepares a compact for parsing and refuses it on four grounds, in
 // increasing cost: a part count that is not 3 or 5, an encoded segment 0 past
-// maxPeekHeaderBytes, and any segment that is not base64url. Every door that parses a
+// maxPeekHeaderBytes, any segment that is not base64url, and any segment whose spare trailing
+// bits are not zero (not canonical). Every door that parses a
 // compact — Peek, Decrypt, Verify — runs this first. go-jose's compact parsers reject a wrong
 // part count themselves but impose no size bound, and a JSON serialization's dot-delimited
 // runs say nothing about the size of its protected member — so the charset gate is what keeps
@@ -169,6 +174,9 @@ func boundedSegments(compact string) (trimmed string, segments []string, err err
 	for _, segment := range segments {
 		if !isBase64URL(segment) {
 			return "", nil, fmt.Errorf("%w: segment is not base64url", ErrNotCompact)
+		}
+		if !hasZeroSpareBits(segment) {
+			return "", nil, fmt.Errorf("%w: %w", ErrNotCompact, ErrNonCanonicalEncoding)
 		}
 	}
 	return trimmed, segments, nil
@@ -191,6 +199,25 @@ func isBase64URL(s string) bool {
 		}
 	}
 	return true
+}
+
+const base64URLAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+// hasZeroSpareBits reports whether the last character of s, a segment isBase64URL admitted,
+// leaves the bits past its last whole byte at zero: the low 4 at len%4 == 2, the low 2 at
+// len%4 == 3 (RFC 4648 s3.5). go-jose's decode ignores them, so without this one segment has
+// 16 or 4 spellings of the same bytes, and a token re-spelled there still opens.
+func hasZeroSpareBits(s string) bool {
+	var mask int
+	switch len(s) % 4 {
+	case 2:
+		mask = 0x0f
+	case 3:
+		mask = 0x03
+	default:
+		return true
+	}
+	return strings.IndexByte(base64URLAlphabet, s[len(s)-1])&mask == 0
 }
 
 // decodeProtected base64url-decodes one protected-header segment into its JSON object.
