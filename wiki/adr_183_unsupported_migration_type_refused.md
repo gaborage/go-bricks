@@ -15,11 +15,11 @@ PostgreSQL `-url` (ADR-085) and the `DB_*`/`ORACLE_*` environment. Only the
 conf and migrations path fall back to the runner's vendor through
 `safeVendorSegment`.
 
-A tenant typed `postgres`, `PostgreSQL`, ` postgresql ` or `mysql` under a
-`postgresql` runner therefore ran with the PostgreSQL conf but with no `-url`,
-no `DB_*` and no schema args. Flyway migrated whatever the conf named, with the
-parent process's inherited credentials when the conf interpolates
-`${env.DB_*}`. The shared-migrator guard was skipped, an explicit
+Without a `MigratorIdentity`, a tenant typed `postgres`, `PostgreSQL`,
+` postgresql ` or `mysql` under a `postgresql` runner therefore ran with the
+PostgreSQL conf but with no `-url`, no `DB_*` and no schema args. Flyway
+migrated whatever the conf named, with the parent process's inherited
+credentials when the conf interpolates `${env.DB_*}`. The shared-migrator guard was skipped, an explicit
 `postgresql.schema` was dropped, and `MigrateAll` reported success. Nothing
 upstream validates the field: `SecretsProvider` passes `type` through
 unchanged, and a custom `DBConfigProvider` or the CLI's config file never meets
@@ -46,20 +46,18 @@ The match is byte-exact against the set `config.Validate` and
 `database.NewConnection` accept, read from `database.ValidateDatabaseType`
 rather than copied. Aliases are neither normalized nor trimmed. The message
 names only the `%q`-quoted type and the supported set, never the host,
-username or password. Under `MigrateAll` the tenant's `TenantResult.Err`
-carries it, unless a `MigratorIdentity` refuses the tenant first, and
-`TenantResult.Vendor` stays the raw type. A refused tenant was dispatched and
-failed, so `Verdict()` is `ErrFleetSplit` (ADR-115).
+username or password. Under `MigrateAll` a refused tenant was dispatched and
+failed, so `Verdict()` is `ErrFleetSplit` (ADR-115), and `TenantResult.Vendor`
+stays the raw type. Which sentinel its `TenantResult.Err` matches,
+`ErrUnsupportedDatabaseType` or the overlay's `ErrMigratorIdentityUndeliverable`
+(never both), is given per row in
+[Database type](multi_tenant_migration.md#database-type).
 
 Unchanged:
 
-- An empty type inherits the runner's vendor (ADR-149) and still meets
-  `ErrSharedMigratorSchemaRequired` under `WithSharedMigrator` when that vendor
-  is `postgresql`. An untyped runner with a type-less tenant runs as before. So
-  does a type-less tenant handed to a runner whose own `database.type` is
-  unsupported, with no `-url`, `DB_*` or schema args and no schema guard: the
-  check reads the config being run, and that tenant's is empty. Only the
-  runner's own config, run through `Migrate`, `Validate` or `Info`, is refused.
+- An empty type is not checked: it inherits the runner's vendor as ADR-149
+  describes, and its outcomes are the last two rows of
+  [Database type](multi_tenant_migration.md#database-type).
 - With a `MigratorIdentity` set, `MigrateAll`'s
   `ErrMigratorIdentityUndeliverable` refusal still comes first.
 - Tenants typed `postgresql` or `oracle` run as before.
@@ -83,9 +81,8 @@ Unchanged:
 
 - **Breaking.** A tenant config, or the runner's own config run through
   `Migrate`, `Validate` or `Info`, whose `type` is set to anything but exactly
-  `postgresql` or `oracle` now fails every verb, where it ran against the conf's
-  target and could report success. Fix the `type`, or leave it empty to inherit
-  the runner's.
+  `postgresql` or `oracle` now fails every verb. Set the `type` to exactly
+  `postgresql` or `oracle`.
 - `go-bricks-migrate` gets this at its routine go-bricks pin bump. On the unarmed
   CLI such a tenant then fails and the run exits `1`. Under `--shared-migrator`
   the CLI's own refusal still fires first.

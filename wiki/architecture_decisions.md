@@ -3178,7 +3178,7 @@ telemetry, while a collector outage still never blocks one.
 
 **Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a tenant (or a runner's own config) whose `database.type` is set to anything but exactly `postgresql` or `oracle` (`postgres`, `PostgreSQL`, ` postgresql `, `mysql`) fails every Flyway verb with `migration.ErrUnsupportedDatabaseType`, where it ran against the conf's target without its `-url`, `DB_*` or schema args
 
-`dbVendor` returned a non-empty type verbatim, so an alias ran with the runner's conf but none of
+`dbVendor` returned a non-empty type verbatim, so a verb handed an alias ran with none of
 the framework's connection wiring and skipped `WithSharedMigrator`'s guard. The shared run path
 now refuses it before any Flyway argument is built, with or without the guard, for migrate,
 validate and info, through `MigrateAll` and direct calls alike, judged byte-exact by

@@ -157,25 +157,25 @@ Minimum IAM for the runner role:
 
 Each run resolves its vendor from the config being run: its own `type`, or the
 runner's `database.type` when that is empty
-([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)). Every verb then
-applies this table before building any Flyway argument, through `MigrateAll`
-and direct `MigrateFor`/`ValidateFor`/`InfoFor` calls alike, with or without
-`WithSharedMigrator` ([ADR-183](adr_183_unsupported_migration_type_refused.md)):
+([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)). Every run
+follows this table, through `MigrateAll` and direct
+`MigrateFor`/`ValidateFor`/`InfoFor` calls alike, with or without
+`WithSharedMigrator`, and every refusal in it happens before any Flyway argument
+is built ([ADR-183](adr_183_unsupported_migration_type_refused.md)):
 
 | `type` being run | Runner `database.type` | Outcome |
 | --- | --- | --- |
 | `postgresql` or `oracle` | any | runs as that vendor: see [Schema targeting](#schema-targeting-postgresql) and [Duplicate targets](#duplicate-targets) |
-| set to anything else (`postgres`, `PostgreSQL`, `" postgresql "`, `mysql`), a `connectionstring` tenant included | any | refused with `migration.ErrUnsupportedDatabaseType`; never normalized or trimmed |
+| set to anything else (`postgres`, `PostgreSQL`, `" postgresql "`, `mysql`), a `connectionstring` tenant included | any | refused before Flyway runs: under `MigrateAll` with a `MigratorIdentity`, `TenantResult.Err` matches `ErrMigratorIdentityUndeliverable` and not `ErrUnsupportedDatabaseType`; otherwise it matches `migration.ErrUnsupportedDatabaseType`. Never normalized or trimmed |
 | empty | `postgresql` or `oracle` | runs typed with the runner's vendor, as a tenant typed that way does |
-| empty | empty or unsupported | not refused: runs with no `-url`, no `DB_*`/`ORACLE_*`, no schema args and no `WithSharedMigrator` guard, against the conf `Config.ConfigPath` names (by default `flyway/flyway-unknown.conf`) |
+| empty | empty or unsupported | under `MigrateAll` with a `MigratorIdentity`, refused with `ErrMigratorIdentityUndeliverable`; otherwise not refused: runs with no `-url`, no `DB_*`/`ORACLE_*`, no schema args and no `WithSharedMigrator` guard, against the conf `Config.ConfigPath` names (by default `flyway/flyway-unknown.conf`) |
 
-Under `MigrateAll` with a [`MigratorIdentity`](#migrator-identity), a tenant
-whose resolved vendor is neither `postgresql` nor `oracle` (the second and last
-rows) is refused first, with `ErrMigratorIdentityUndeliverable`. The runner's
-own config takes the same check when `Migrate`, `Validate`, `Info` or
-`RunMigrationsAtStartup` runs it, so an unsupported runner type fails those but
-not the type-less tenants handed to it; type the runner exactly `postgresql` or
-`oracle` to give them the guard.
+The [`MigratorIdentity`](#migrator-identity) refusal is checked before the type,
+so it wins wherever both apply. The runner's own config, run by `Migrate`,
+`Validate`, `Info` or `RunMigrationsAtStartup`, follows the same table with its
+`database.type` in both columns. Setting each
+tenant's `type` to exactly `postgresql` or `oracle` puts it in the first row
+whatever the runner is; `go-bricks-migrate`'s runner is always untyped.
 
 ## Migrator identity
 
@@ -253,10 +253,8 @@ before Flyway runs, for `migrate`, `validate` and `info` alike, rather than
 silently targeting `public` and reporting success. The flag is not limited to a
 shared role — a hand-provisioned migrator, a partially applied
 `PGRoleProvisioningSQL` script, or `search_path` drift under `SkipFloorReassert`
-leave the same gap. The guard keys on the resolved vendor being exactly
-`postgresql`: a tenant whose `type` is set to anything else is refused with or
-without the flag, and a type-less tenant meets the guard only under a runner
-typed `postgresql` (see [Database type](#database-type)). On
+leave the same gap. The guard binds a config whose resolved vendor is exactly
+`postgresql` (see [Database type](#database-type)). On
 `go-bricks-migrate` the guard is [`--shared-migrator`](#flag-reference), which
 also refuses an unsupported type itself, ahead of the library (which reaches the
 CLI at its routine go-bricks pin bump), and an empty type not inferred from a
