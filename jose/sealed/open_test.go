@@ -641,6 +641,52 @@ func TestDoorsRefuseJSONSerialization(t *testing.T) {
 	}
 }
 
+// respelledAt builds compacts with growing padding until one has a segment at len%4 == width,
+// and returns it with the lowest spare bit of that segment's last character flipped: go-jose
+// decodes it to the same bytes, only its spelling changes.
+func respelledAt(t *testing.T, build func(pad int) string, width int) string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	for pad := 0; pad < 6; pad++ {
+		segments := strings.Split(build(pad), ".")
+		for i, segment := range segments {
+			if len(segment)%4 == width {
+				last := strings.IndexByte(alphabet, segment[len(segment)-1])
+				segments[i] = segment[:len(segment)-1] + string(alphabet[last^1])
+				return strings.Join(segments, ".")
+			}
+		}
+	}
+	require.FailNow(t, "no padding gave a segment at the width", "%d", width)
+	return ""
+}
+
+// TestDoorsRefuseNonCanonicalSpareBits pins the canonical-encoding rule at both layers and both
+// spare-bit widths: the outer JWS re-spelled, and the Subject JWE re-spelled and signed into
+// the document as a peer emitting it would sign it.
+func TestDoorsRefuseNonCanonicalSpareBits(t *testing.T) {
+	k := loadVectorKeys(t)
+	k.build(t, mutation{}) // fills k.inner, which the Subject case replaces
+	outer := func(pad int) string {
+		return k.build(t, mutation{doc: func(doc string) string { return doc + strings.Repeat(" ", pad) }})
+	}
+	subject := func(pad int) string {
+		o := k.innerDefaults()
+		o.plaintext = []byte(`{"pan":"4111111111111111","exp":"12/29","pad":"` + strings.Repeat("x", pad) + `"}`)
+		return encryptSubject(t, &o)
+	}
+	for _, width := range []int{2, 3} {
+		t.Run(fmt.Sprintf("outer_jws_width_%d", width), func(t *testing.T) {
+			requireDoorsRefuse(t, k, []byte(respelledAt(t, outer, width)), &vector{Code: sealed.CodeNotSealed, Rule: 1})
+		})
+		t.Run(fmt.Sprintf("subject_jwe_width_%d", width), func(t *testing.T) {
+			respelled := respelledAt(t, subject, width)
+			body := k.build(t, mutation{doc: func(doc string) string { return strings.Replace(doc, `"`+k.inner+`"`, `"`+respelled+`"`, 1) }})
+			requireDoorsRefuse(t, k, []byte(body), &vector{Code: sealed.CodePayloadUndecodable, Rule: 10})
+		})
+	}
+}
+
 // requireDoorsRefuse asserts that Open, OpenDocument and Verify refuse body identically.
 func requireDoorsRefuse(t *testing.T, k *vectorKeys, body []byte, want *vector) {
 	t.Helper()
