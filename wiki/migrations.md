@@ -18026,10 +18026,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C75.15] A multitenant server whose tenant resolver cannot be built refuses to start · breaking · when: match
 
-- detect: every `server.New(` or `server.NewWithOptions(` call outside tests, and every
-  `app.Options` whose `Server` field is set, that runs with `multitenant.enabled` true
-  (`git grep -nE 'server[.]New(WithOptions)?\(|Server:' -- '*.go'`, with the alias where the
-  package is imported under another name). For each, run the `config.Config` it is handed
+- detect: every `server.New(` or `server.NewWithOptions(` call outside tests that runs with
+  `multitenant.enabled` true, a pre-built server handed through `app.Options.Server` included,
+  since that server comes from one of these calls (`git grep -nE
+  '(^|[^A-Za-z0-9_])server[.]New(WithOptions)?\(' -- '*.go' ':!*_test.go'`, with the alias
+  where the package is imported under another name; an `app.Options.Server` that is not a
+  `*server.Server` builds no resolver and is unaffected). For each, run the `config.Config` it is handed
   through `config.ValidateResolver(&cfg.Multitenant.Resolver)` on this release, or read its
   `multitenant.resolver.*` values against the rules in `config/resolver_section.go`: `type`
   exactly `header`, `subdomain`, `path` or `composite`; `subdomain` (alone or in an order) with

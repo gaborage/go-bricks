@@ -67,5 +67,5 @@ narrows trust, while a missing tenant seat fails open.
 ## References
 
 - `config/resolver_section.go` (`ValidateResolver`), `server/middleware.go` (`setupMiddlewares`, `buildTenantResolver`, `newSubResolver`), `server/server.go` (`newServer`)
-- `config/resolver_section_test.go` (`TestValidateResolverReturnsNormalizedCopy`, `TestValidateResolverRejectsWhatValidateRejects`), `server/middleware_test.go` (`TestSetupMiddlewaresRefusesAnUnbuildableTenantResolver`, `TestBuildTenantResolver`), `server/server_test.go` (`TestStartRefusesAnUnbuildableTenantResolver`, `TestStartReportsAppNameAndTenantResolverErrors`)
+- `config/resolver_section_test.go` (`TestValidateMultitenantResolver`, `TestResolverOrderValidationRejectsUnknown`, `TestValidateResolverReturnsNormalizedCopy`), `server/middleware_test.go` (`TestSetupMiddlewaresRefusesAnUnbuildableTenantResolver`, `TestBuildTenantResolver`, `TestBuildAdmittedResolverRefusesAnUnbuiltName`), `server/server_test.go` (`TestStartRefusesAnUnbuildableTenantResolver`, `TestStartReportsAppNameAndTenantResolverErrors`)
 - See [migrations.md](migrations.md) `[C75.15]`.
