@@ -1,4 +1,4 @@
-# ADR-184: A Route Option Cannot Plant or Switch Off a JOSE Policy
+# ADR-184: A Route Option Cannot Set or Change a Route's JOSE Policy
 
 **Status:** Accepted
 **Date:** 2026-12-10
@@ -12,8 +12,9 @@ it can reach is exported, including `InboundJOSE`, `OutboundJOSE`, `RequestType`
 `ResponseType`. The scan trusted two of them:
 
 - **It read the descriptor's type fields.** An option that swapped `RequestType`/`ResponseType`
-  for untagged types made a `jose:`-tagged route register with JOSE off, and the route served
-  plaintext.
+  for other types gave the route their policy instead of the handler's: a `jose:`-tagged route
+  registered with JOSE off and served plaintext, or an untagged one was sealed, or other kids
+  applied.
 - **It returned early on untagged types and left the JOSE fields as it found them.**
   `RegisterHandler` then built the route's JOSE wrapping from whatever an option had set, with
   none of the registration checks: the symmetry rule (an inbound-only plant decrypted the request
@@ -71,13 +72,14 @@ same checks rather than reopening this seam.
 ## Consequences
 
 - **A service whose own `RouteOption` sets a JOSE field now fails startup.** Every such route
-  was already either unchecked (an untagged route) or silently overwritten (a tagged one).
+  was already either unchecked (untagged types) or silently overwritten (tagged types).
   Migration: delete the assignment and declare the policy with `jose:` tags on the request and
-  response types, [migrations.md](migrations.md) `[C75.14]`.
-- **An option that rewrites the type fields no longer switches JOSE on or off.** A tagged
-  handler stays sealed and an untagged one stays plaintext, whatever the option wrote. The
-  second half is silent: a route an option sealed by swapping in tagged types now serves
-  plaintext with no startup error.
+  response types.
+- **An option that rewrites the type fields no longer changes the route's JOSE policy.** Each
+  route enforces its handler's own tags, whatever the option wrote, so a route whose rewrite
+  made it plaintext, sealed or keyed differently changes on upgrade with no startup error.
+  Diffing the route table before and after is the complete detect, [migrations.md](migrations.md)
+  `[C75.14]`.
 - **Out of scope:** options rewriting the identity fields (`Method`, `Path`, `HandlerID`,
   `Listener`); the panic names the method and path as the descriptor holds them.
 

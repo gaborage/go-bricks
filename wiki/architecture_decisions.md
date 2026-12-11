@@ -3174,14 +3174,13 @@ telemetry, while a collector outage still never blocks one.
 
 ---
 
-### [ADR-184: A Route Option Cannot Plant or Switch Off a JOSE Policy](adr_184_route_option_cannot_plant_jose_policy.md)
+### [ADR-184: A Route Option Cannot Set or Change a Route's JOSE Policy](adr_184_route_option_cannot_plant_jose_policy.md)
 
-**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a `RouteOption` that sets `InboundJOSE` or `OutboundJOSE` makes registration panic, where an untagged route took the policy unchecked and a tagged one overwrote it silently
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a `RouteOption` that sets `InboundJOSE` or `OutboundJOSE` makes registration panic, where an untagged route took the policy unchecked and a tagged one overwrote it silently; a route whose option rewrote `RequestType`/`ResponseType` now enforces its handler's own tags, with no startup error
 
 `scanRouteJOSE` reads the `T` and `R` of `HandlerFunc[T, R]` captured before the route options
-run, so an option rewriting `RequestType`/`ResponseType` no longer switches JOSE on or off
-(the switch-on half changes silently: such a route now serves plaintext). It is the only writer of the two JOSE fields: a pre-set either one, tagged
-route or not, panics through `panicJOSERegistration`, naming the method and path, before the
+run, so an option rewriting `RequestType`/`ResponseType` no longer changes the route's JOSE
+policy. It is the only writer of the two JOSE fields: a pre-set either one, tagged route or not, panics through `panicJOSERegistration`, naming the method and path, before the
 route reaches the registry or the router. Tagged routes without such an option are unchanged.
 See [migrations.md](migrations.md) `[C75.14]`.
 
