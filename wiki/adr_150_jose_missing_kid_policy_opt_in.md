@@ -145,7 +145,9 @@ A canonical-base64url pre-check is #2164.
 - **A server-first-class profile or policy door**: a server-side body envelope, a
   signature-header locator, exported inbound middleware for `RouteRegistrar.Add` routes, a
   per-request verify-key hook with a client-key-not-found code, a `server.WithJOSEPolicy`
-  route option, and an environment switch. Decision 4 gives the reasons.
+  route option, and an environment switch. Decision 4 gives the reasons. A consumer
+  `RouteOption` that sets a route's JOSE policy itself panics at registration
+  ([ADR-184](adr_184_route_option_cannot_plant_jose_policy.md)).
 - **Replay judgment in the seal code.** Decision 5: freshness and dedup are the caller's.
 - **An outbound minimal mode.** No go-bricks client calls such a gateway.
 

@@ -3174,6 +3174,22 @@ telemetry, while a collector outage still never blocks one.
 
 ---
 
+### [ADR-184: A Route Option Cannot Plant or Switch Off a JOSE Policy](adr_184_route_option_cannot_plant_jose_policy.md)
+
+**Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** a `RouteOption` that sets `InboundJOSE` or `OutboundJOSE` makes registration panic, where an untagged route took the policy unchecked and a tagged one overwrote it silently
+
+`scanRouteJOSE` reads the `T` and `R` of `HandlerFunc[T, R]` captured before the route options
+run, so an option rewriting `RequestType`/`ResponseType` no longer switches JOSE on or off
+(the switch-on half changes silently: such a route now serves plaintext). It is the only writer of the two JOSE fields: a pre-set either one, tagged
+route or not, panics through `panicJOSERegistration`, naming the method and path, before the
+route reaches the registry or the router. Tagged routes without such an option are unchanged.
+See [migrations.md](migrations.md) `[C75.14]`.
+
+**Key Benefits:** every JOSE policy a route enforces has passed the registration checks, and
+the route table reports a policy only where one is enforced.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -3987,7 +4003,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-182) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-184) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 
