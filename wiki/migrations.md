@@ -18177,7 +18177,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   the sealed Subject JWE), where any are retained. The framework retains none.
 - gate: match = a peer whose captured compacts carry a non-canonical segment, or a peer whose
   encoder cannot be checked. no-match = every inbound peer uses a mainstream JOSE library or
-  `go-bricks` `Seal`, which encode canonically per RFC 4648 §3.5.
+  `go-bricks` `Seal`, which encode canonically per RFC 4648 §3.5. Judge retained bytes (a queued
+  delivery, sealed bytes held for `PublishSealed`) by the encoder that produced them, not by the
+  peer's current one.
 - scope: the shared compact pre-check in the jose crypto adapter, run by every jose door that
   parses a compact (those listed in detect). **Unchanged**: canonical tokens, the framework's own `Seal` output, empty segments
   (a detached JWS still attaches), surrounding whitespace (still trimmed), every wire code, and
@@ -18201,8 +18203,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `PublishSealed`. After the upgrade those are refused as under after, and a delivery nacked
   without requeue is gone unless its queue dead-letters. Nothing in a go-bricks consumer's code
   changes.
-- verify: open one captured compact from each matched peer through its door after the upgrade
-  and confirm it is accepted.
+- verify: after the upgrade, open through its door one compact each matched peer produced after
+  its fix and confirm it is accepted. A compact captured before the fix stays refused.
 - ref: gaborage/go-bricks#2164 · [ADR-186](adr_186_jose_canonical_base64url.md) ·
   `jose/internal/cryptoadapter/extra.go` (`boundedSegments`, `hasZeroSpareBits`)
 
