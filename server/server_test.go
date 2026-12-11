@@ -1308,9 +1308,11 @@ func findLogEntry(entries []testLogEntry, msg string) *testLogEntry {
 // the injected framework logger (instead of Echo's stock logger, which had no filter
 // attached and wrote raw to stdout unconditionally) AND that, under the framework's real
 // default filter config in non-debug mode (the realistic default for most deployments),
-// a driver error embedding PII/PCI never reaches the log verbatim. The SensitiveDataFilter
+// a driver error embedding PII/PCI never reaches THAT line verbatim. The SensitiveDataFilter
 // only masks by field name — it cannot scan message content — so the guarantee here comes
 // from omitting the raw error text in non-debug mode, not from field-name matching alone.
+// The guarantee is this line's only: the access line keeps the message by design (ADR-083),
+// with FilterConfig.ErrorRedactor as its content seam (TestAccessLineKeepsTheErrorMessage).
 func TestClassifyError5xxUsesFilteredLogger(t *testing.T) {
 	const sensitiveValue = "topsecret-driver-value-1234"
 
@@ -1333,7 +1335,7 @@ func TestClassifyError5xxUsesFilteredLogger(t *testing.T) {
 	assert.Equal(t, "error", found.level)
 	assert.NotContains(t, found.values["error"], sensitiveValue, "raw sensitive value must not appear verbatim in the log")
 	for _, v := range found.values {
-		assert.NotContains(t, v, sensitiveValue, "raw sensitive value must not appear in any logged field")
+		assert.NotContains(t, v, sensitiveValue, "raw sensitive value must not appear in any field of the unhandled-error line")
 	}
 }
 

@@ -3621,7 +3621,8 @@ decrypts and logs the body, so `buildErrorEnvelope` now renders `details` throug
 ### [ADR-083: Every Framework Span Sink Records an Error By Type, Through One Helper](adr_083_span_sinks_record_errors_by_type.md)
 
 **Date:** 2026-08-24 | **Status:** Accepted | **Breaking:** span `exception.message` and
-message-bearing span status descriptions removed at four sinks
+message-bearing span status descriptions removed at four sinks; amended 2026-12-10 (#2218): the
+HTTP server span's status description is the handler error's Go type, `[C75.17]`
 
 `span.RecordError(err)` shipped a consumer-authored `err.Error()` to the tracing backend, and
 every site copied the same text into the span status description. Both are off-platform sinks —

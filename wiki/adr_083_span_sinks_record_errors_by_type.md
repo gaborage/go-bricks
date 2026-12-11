@@ -30,6 +30,24 @@ check without one, and without the `dsl` dependency that rejected a `gocritic`
 ruleguard rule (see [linting.md](linting.md)). The forbidigo
 patterns covering the exception-event half are unchanged.
 
+## Amendment — 2026-12-10: the HTTP server span is a covered sink (#2218)
+
+The HTTP server span is a framework span sink too, though echo-otel, not framework code, sets its
+status: the framework installs that middleware. echo-otel wrote `err.Error()` as the status
+description on every 5xx that carried an error, so a raw handler's plain or wrapped error, an
+`*echo.HTTPError` 5xx and a raw `IAPIError` (which echo-otel resolves to 500, having no status
+code to read) shipped consumer-authored text off-platform. `TestNoErrorMessageReachesSpanAttributes`
+parses framework call sites, so it could not see a call inside a third-party middleware.
+
+echo-otel offers no hook for the description, so `useOTelMiddleware` wraps the instrumentation
+(`recordErrorsByType`): it is handed the handler's error as a wrapper whose text is the error's
+outer `%T`, this ADR's spelling, and the chain outside it gets the original back. The wrapper
+unwraps to the original, so the resolved status and a recovered panic's shape are unchanged, and
+it reports echo-otel's own `error.type` for the original, so that attribute does not name the
+wrapper. The span gains no `exception` event, because echo-otel records none. The error handler,
+the access line, the "unhandled error" line and the response are unchanged; the access line keeps
+the message, as the Decision's log-line rule says. Migration: [migrations.md](migrations.md) `[C75.17]`.
+
 ## Context
 
 `span.RecordError(err)` ships `err.Error()` to the tracing backend as an

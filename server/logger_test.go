@@ -2038,3 +2038,36 @@ func TestRequestMethodOutsideTheKnownSetRendersOther(t *testing.T) {
 		})
 	}
 }
+
+// TestAccessLineKeepsTheErrorMessage pins ADR-083's split for the access line (#2218): a log
+// field is an on-platform sink, so the line keeps a handler error's message even in production
+// posture, where the "unhandled error" line logs only its type, and FilterConfig.ErrorRedactor
+// is the seam that redacts it by content. The span drops the message instead
+// (TestServerSpanStatusNeverCarriesHandlerErrorText). The logger is real: the redaction lives
+// in LogEventAdapter.Err.
+func TestAccessLineKeepsTheErrorMessage(t *testing.T) {
+	const redacted = "REDACTED-BY-OPERATOR-HOOK"
+
+	tests := []struct {
+		name     string
+		redactor func(error) string
+		want     string
+	}{
+		{name: "without_redactor_keeps_the_message", want: detailGateErrorText},
+		{name: "redactor_reaches_the_access_line", redactor: func(error) string { return redacted }, want: redacted},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := captureStdout(t, func() {
+				filterCfg := logger.DefaultFilterConfig()
+				filterCfg.ErrorRedactor = tt.redactor
+				srv := newDetailGateServer(config.EnvProduction, false,
+					logger.NewWithFilter("error", false, filterCfg))
+				serveDetailGateRoute(t, srv, detailGateErrorRoute)
+			})
+
+			assert.Equal(t, tt.want, findActionLine(t, out)["error"])
+		})
+	}
+}
