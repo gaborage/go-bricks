@@ -1,4 +1,4 @@
-# ADR-186: Every Compact the Framework Opens Must Be Canonical Base64url
+# ADR-186: Every Compact a jose Door Opens Must Be Canonical Base64url
 
 **Status:** Accepted
 **Date:** 2026-12-10
@@ -55,8 +55,11 @@ spelling, the realistic case being bare-JWE mode.
 
 - **Breaking:** an inbound peer whose encoder emits non-zero spare bits opened on v0.74.0 and is
   now refused with its door's existing code. The fix is on the peer: encode canonically.
-- A compact the framework opens has exactly one spelling per segment, so a digest of the trimmed
-  outer string is a stable token identity.
+- A compact a jose door opens (`jose.Open`, `AttachDetachedJWS`, an `httpclient` JOSE `Inbound`
+  policy, a jose-tagged route, `jose/sealed` and `messaging/sealed`) has exactly one spelling per
+  segment, so a digest of its trimmed outer string is a stable token identity. The `auth` bearer
+  verifier is not a jose door and still accepts a re-spelled bearer token, so a bearer denylist
+  keys on `jti` (Decision 3), never on the token string.
 - `TestOpenTamperNeverAltersPayloadProperty` now asserts that a one-character tamper never opens.
 
 ## References

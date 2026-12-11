@@ -17489,7 +17489,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   [Redis 8.12.0 release notes](https://github.com/redis/redis/releases/tag/8.12.0) ·
   `testing/containers/redis.go` `DefaultRedisConfig`, `redisTLSServerName`
 
-## E75 · v0.74.0 → v0.75.0 — the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet + OpenTelemetry Go v1.48.0: `OTEL_GO_X_CARDINALITY_LIMIT` and the deprecated runtime metrics are gone, and `export.attempt.timeout` replaces `OTEL_EXPORTER_OTLP_*TIMEOUT` on OTLP/HTTP, and an OTLP/HTTP trace export retries a refused or reset connection inside `trace.export.timeout`, and an OTLP header with an invalid name is dropped instead of failing every export, and an OTLP/gRPC export is bounded by `export.timeout`, and the observability shutdown is bounded by `observability.shutdown.timeout`, and an observability config that `Validate` rejects fails startup, and every compact the framework opens must be canonical base64url
+## E75 · v0.74.0 → v0.75.0 — the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet + OpenTelemetry Go v1.48.0: `OTEL_GO_X_CARDINALITY_LIMIT` and the deprecated runtime metrics are gone, and `export.attempt.timeout` replaces `OTEL_EXPORTER_OTLP_*TIMEOUT` on OTLP/HTTP, and an OTLP/HTTP trace export retries a refused or reset connection inside `trace.export.timeout`, and an OTLP header with an invalid name is dropped instead of failing every export, and an OTLP/gRPC export is bounded by `export.timeout`, and the observability shutdown is bounded by `observability.shutdown.timeout`, and an observability config that `Validate` rejects fails startup, and every compact a jose door opens must be canonical base64url
 
 - gist: the store constructors judged the configured table name by the vendor-blind grammar,
   which is Oracle's alphabet, so on PostgreSQL a name with `#` constructed a store and was
@@ -18023,11 +18023,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - ref: [ADR-182](adr_182_observability_invalid_config_fails_startup.md) · `app/bootstrap.go`
   (`initializeObservability`) · `observability/config.go` (`Validate`)
 
-### [C75.16] Every compact the framework opens must be canonical base64url · breaking · when: match
+### [C75.16] Every compact a jose door opens must be canonical base64url · breaking · when: match
 
 - detect: an inbound peer whose compacts reach `jose.Open`, `jose.AttachDetachedJWS`, an
-  `httpclient` JOSE `Inbound` policy, a jose-tagged route, or a sealed-event consumer
-  (`jose/sealed.Open`, `OpenDocument`, `Verify`, `messaging/sealed`, `PublishSealed`), and whose
+  `httpclient` JOSE `Inbound` policy, a jose-tagged route, a sealed-event door
+  (`jose/sealed.Open`, `OpenDocument`, `Verify`, the `messaging/sealed` consumer) or the
+  `PublishSealed` bytes door, and whose
   base64url encoder is hand-rolled or otherwise not known to zero the spare bits. A segment is
   non-canonical when `base64.RawURLEncoding.Strict().DecodeString(segment)` fails while
   `base64.RawURLEncoding.DecodeString(segment)` succeeds; run that over captured inbound
@@ -18036,10 +18037,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gate: match = a peer whose captured compacts carry a non-canonical segment, or a peer whose
   encoder cannot be checked. no-match = every inbound peer uses a mainstream JOSE library or
   `go-bricks` `Seal`, which encode canonically per RFC 4648 §3.5.
-- scope: the shared compact pre-check in the jose crypto adapter, run by every door that parses
-  a compact. **Unchanged**: canonical tokens, the framework's own `Seal` output, empty segments
+- scope: the shared compact pre-check in the jose crypto adapter, run by every jose door that
+  parses a compact (those listed in detect). **Unchanged**: canonical tokens, the framework's own `Seal` output, empty segments
   (a detached JWS still attaches), surrounding whitespace (still trimmed), every wire code, and
-  the `auth` bearer verifier, which parses with go-jose directly.
+  the `auth` bearer verifier, which parses with go-jose directly and still accepts a re-spelled
+  bearer token, so a bearer denylist keys on `jti`.
 - before: on v0.74.0 a segment whose last character carried non-zero spare bits (the low 4 at
   `len%4 == 2`, the low 2 at `len%4 == 3`) decoded to the same bytes as its canonical spelling,
   so the token verified or decrypted and opened.
@@ -18051,7 +18053,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   policy return a `*jose.Error` carrying it; `jose/sealed.Open`, `OpenDocument` and `Verify`
   return an `*OpenError` carrying it; the sealed consumer nacks the delivery into the DLQ
   without requeue, and `PublishSealed` returns a non-recoverable `messaging.SealOpenRefusedError`
-  and publishes nothing. None of them can tell it from any other malformed body.
+  and publishes nothing. The code is the one any other malformed compact at that door gets.
 - apply: the fix is on the peer's side: have it encode canonically, zeroing the spare bits
   (every mainstream encoder does). Nothing in a go-bricks consumer's code changes.
 - verify: open one captured compact from each matched peer through its door after the upgrade

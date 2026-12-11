@@ -3174,7 +3174,7 @@ telemetry, while a collector outage still never blocks one.
 
 ---
 
-### [ADR-186: Every Compact the Framework Opens Must Be Canonical Base64url](adr_186_jose_canonical_base64url.md)
+### [ADR-186: Every Compact a jose Door Opens Must Be Canonical Base64url](adr_186_jose_canonical_base64url.md)
 
 **Date:** 2026-12-10 | **Status:** Accepted | **Breaking:** an inbound peer whose encoder emits non-zero spare trailing bits in a compact segment is refused with its door's existing code, where it opened
 
@@ -3186,8 +3186,9 @@ now refuses non-zero spare bits before any decode, as `ErrNotCompact` wrapping t
 whitespace stays trimmed, and the `auth` bearer verifier is unchanged. See
 [migrations.md](migrations.md) `[C75.16]`.
 
-**Key Benefits:** a compact the framework opens has one spelling, so its trimmed outer string is
-a stable token identity.
+**Key Benefits:** a compact a jose door opens has one spelling, so its trimmed outer string is a
+stable token identity; the `auth` bearer verifier is not a jose door, so a bearer denylist keys on
+`jti`.
 
 ---
 
