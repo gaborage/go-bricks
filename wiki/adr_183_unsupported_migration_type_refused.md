@@ -47,8 +47,9 @@ The match is byte-exact against the set `config.Validate` and
 rather than copied. Aliases are neither normalized nor trimmed. The message
 names only the `%q`-quoted type and the supported set, never the host,
 username or password. Under `MigrateAll` the tenant's `TenantResult.Err`
-carries it, and `TenantResult.Vendor` stays the raw type. A refused tenant was
-dispatched and failed, so `Verdict()` is `ErrFleetSplit` (ADR-115).
+carries it, unless a `MigratorIdentity` refuses the tenant first, and
+`TenantResult.Vendor` stays the raw type. A refused tenant was dispatched and
+failed, so `Verdict()` is `ErrFleetSplit` (ADR-115).
 
 Unchanged:
 
@@ -96,6 +97,7 @@ Unchanged:
 - `migration/flyway.go` — `runFor`, `refuseUnsupportedType`,
   `ErrUnsupportedDatabaseType`, `WithSharedMigrator`
 - `database/factory.go` — `ValidateDatabaseType`
-- [multi_tenant_migration.md](multi_tenant_migration.md#schema-targeting-postgresql) ·
+- [multi_tenant_migration.md](multi_tenant_migration.md#database-type) (the
+  full type outcome table) ·
   [migration_roles.md](migration_roles.md#shared-and-out-of-band-migrators)
 - See [migrations.md](migrations.md) `[C75.13]`. Fixes #2145.

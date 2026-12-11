@@ -199,8 +199,8 @@ type MigratorIdentity struct {
 // aliases (a CNAME, or an IP against a name), an Oracle port of 0 against 1521, Oracle's
 // case-insensitive unquoted user and service names (app against APP), distinct PostgreSQL roles
 // with no role-level search_path (all land in public), and two separate MigrateAll calls, which
-// rely on Flyway's own lock. A type-less tenant runs typed with the runner's vendor (ADR-149) and
-// is keyed as a typed tenant is. An Oracle target is conf-owned: the key reads only database.*,
+// rely on Flyway's own lock. A type-less tenant under a postgresql or oracle runner runs typed with
+// the runner's vendor (ADR-149) and is keyed as a typed tenant is. An Oracle target is conf-owned: the key reads only database.*,
 // so tenants keyed apart still share one target when the conf fixes flyway.url or flyway.user or
 // interpolates only some ORACLE_* variables, when an inherited FLYWAY_URL or FLYWAY_USER overrides
 // the conf, or when the conf or the environment sets flyway.schemas or flyway.defaultSchema;

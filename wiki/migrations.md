@@ -18041,8 +18041,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   or without `WithSharedMigrator`. The match is byte-exact against `database.ValidateDatabaseType`;
   nothing is normalized or trimmed. New sentinel `migration.ErrUnsupportedDatabaseType`; its
   message names only the quoted type and the supported set, never the host, username or
-  password. Under `MigrateAll` the tenant's `TenantResult.Err` wraps it, `TenantResult.Vendor`
-  is the raw type, `ContinueOnError` still runs its siblings and `Verdict()` is `ErrFleetSplit`.
+  password. Under `MigrateAll` the tenant's `TenantResult.Err` wraps it (unless a
+  `MigratorIdentity` refuses the tenant first), `TenantResult.Vendor` is the raw type, `ContinueOnError` still runs its siblings and `Verdict()` is `ErrFleetSplit`.
   **Unchanged**: an empty `type`, which inherits the runner's (C73.1) and meets
   `ErrSharedMigratorSchemaRequired` under `WithSharedMigrator` only when that inherited type is
   `postgresql`; under a runner whose own `database.type` is unsupported, a type-less tenant is
@@ -18073,7 +18073,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   other failure needs fixing too.
 - ref: gaborage/go-bricks#2145 · [ADR-183](adr_183_unsupported_migration_type_refused.md) ·
   `migration/flyway.go` (`runFor`, `refuseUnsupportedType`, `ErrUnsupportedDatabaseType`) ·
-  [multi_tenant_migration.md](multi_tenant_migration.md#schema-targeting-postgresql)
+  [multi_tenant_migration.md](multi_tenant_migration.md#database-type)
 
 ---
 

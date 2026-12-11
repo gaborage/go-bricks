@@ -164,7 +164,8 @@ func (fm *FlywayMigrator) WithAuditRecorder(sink AuditRecorder) *FlywayMigrator 
 // search_path, and makes an explicit Flyway schema target mandatory. Returns
 // the receiver for chaining; intended to be called once at startup.
 //
-// With it set, every PostgreSQL DatabaseConfig must aim Flyway explicitly: an
+// With it set, every DatabaseConfig whose resolved vendor is exactly postgresql
+// (its own type, or the runner's when that is empty) must aim Flyway explicitly: an
 // empty database.postgresql.schema is refused with
 // ErrSharedMigratorSchemaRequired before Flyway runs, for migrate, validate and
 // info alike, instead of silently resolving against the connection's default
@@ -605,7 +606,8 @@ var ErrSharedMigratorSchemaRequired = errors.New(
 
 // ErrUnsupportedDatabaseType is returned by every verb, before Flyway runs, when
 // database.type is non-empty and fails database.ValidateDatabaseType; aliases are
-// refused, never normalized (ADR-183). The message names only the quoted type and
+// refused, never normalized (ADR-183). An empty type is not checked, even when it
+// inherits an unsupported runner type. The message names only the quoted type and
 // the supported set, never the host, username or password.
 var ErrUnsupportedDatabaseType = errors.New("migration: database.type must be exactly a supported type")
 
