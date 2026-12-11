@@ -1191,9 +1191,15 @@ var sharedMigrator = &MigratorIdentity{Username: "fleet_migrator", Password: tes
 // every tenant's result is visible, and returns it with the number of Flyway runs started.
 func runDuplicateTargetFleet(t *testing.T, ids []string, cfgs map[string]*config.DatabaseConfig, identity *MigratorIdentity, action Action) (res *MigrateAllResult, runs int) {
 	t.Helper()
+	return runFleetWith(t, newFlywayMigratorForTest(t), ids, cfgs, identity, action)
+}
+
+// runFleetWith is runDuplicateTargetFleet over a caller-built migrator.
+func runFleetWith(t *testing.T, fm *FlywayMigrator, ids []string, cfgs map[string]*config.DatabaseConfig, identity *MigratorIdentity, action Action) (res *MigrateAllResult, runs int) {
+	t.Helper()
 	requireShellStubs(t)
 	stub, runLog := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
-	res, err := MigrateAll(context.Background(), newFlywayMigratorForTest(t), &fakeLister{ids: ids}, newFakeConfigProvider(cfgs), action,
+	res, err := MigrateAll(context.Background(), fm, &fakeLister{ids: ids}, newFakeConfigProvider(cfgs), action,
 		MigrateAllOptions{BaseConfig: makeBaseConfig(t, stub), ContinueOnError: true, MigratorIdentity: identity})
 	require.NoError(t, err)
 	runs = flywayRuns(t, runLog)
@@ -1432,5 +1438,31 @@ func TestMigrateAllUndeliverableIdentityErrorCarriesNoTargetOrCredential(t *test
 	assert.Contains(t, msg, `type "mysql"`)
 	for _, leaked := range []string{"secret-host", "secret_db", "secret-dsn-host", "tenant_user", tenant.Password, sharedMigrator.Username, sharedMigrator.Password} {
 		assert.NotContains(t, msg, leaked)
+	}
+}
+
+func TestMigrateAllRefusesAnUnsupportedTenantType(t *testing.T) {
+	for _, tc := range unsupportedTenantTypes {
+		for _, action := range []Action{ActionMigrate, ActionValidate, ActionInfo} {
+			for _, shared := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s_%s_shared_%t", tc.name, action, shared), func(t *testing.T) {
+					fm := newFlywayMigratorForTest(t)
+					if shared {
+						fm.WithSharedMigrator()
+					}
+					cfgs := map[string]*config.DatabaseConfig{
+						"t1": withType(pgTenant("db", 5432, "app", "", "u"), tc.dbType),
+						"t2": pgTenant("db", 5432, "other", "s", "u"),
+					}
+					res, runs := runFleetWith(t, fm, []string{"t1", "t2"}, cfgs, nil, action)
+					require.Len(t, res.Results, 2)
+					require.ErrorIs(t, res.Results[0].Err, ErrUnsupportedDatabaseType)
+					assert.Equal(t, tc.dbType, res.Results[0].Vendor)
+					require.NoError(t, res.Results[1].Err, "a valid sibling still runs")
+					assert.Equal(t, 1, runs, "the refused tenant starts no Flyway process")
+					require.ErrorIs(t, res.Verdict(), ErrFleetSplit)
+				})
+			}
+		}
 	}
 }
