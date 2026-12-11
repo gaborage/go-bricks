@@ -230,8 +230,8 @@ silently targeting `public` and reporting success. The flag is not limited to a
 shared role — a hand-provisioned migrator, a partially applied
 `PGRoleProvisioningSQL` script, or `search_path` drift under `SkipFloorReassert`
 leave the same gap. The guard keys on the exact type `postgresql`, so the
-library refuses a tenant whose `type` is set to anything else but `oracle`
-(`postgres`, `PostgreSQL`, ` postgresql `, `mysql`) with
+library refuses a tenant whose `type` is set to anything other than `postgresql`
+or `oracle` (`postgres`, `PostgreSQL`, ` postgresql `, `mysql`) with
 `migration.ErrUnsupportedDatabaseType` before Flyway runs, for every verb and
 with or without the flag: such a tenant would otherwise get the runner's conf
 with no `-url`, no `DB_*` and no schema args. Aliases are not normalized; an
@@ -294,14 +294,19 @@ The host compares lowercased and without IPv6 brackets, a PostgreSQL port of 0
 equals 5432, and database, schema and username compare byte-exact.
 
 Blind spots: a conf-owned target (a `connectionstring`, or no host or database)
-and a tenant whose vendor resolves to neither are not keyed and run as today
-(with a `MigratorIdentity` set, the latter is refused instead: see
-[Migrator identity](#migrator-identity)), even when the same tenant ID is listed twice, since the claim is per target;
+and a tenant whose vendor resolves to neither are not keyed, even when the same
+tenant ID is listed twice, since the claim is per target. A conf-owned target
+runs as today. A tenant whose vendor resolves to neither is refused when a
+`MigratorIdentity` is set (see [Migrator identity](#migrator-identity)), and
+otherwise when its own `type` is set, by the unsupported-type refusal
+([ADR-183](adr_183_unsupported_migration_type_refused.md)); a type-less one under
+an untyped runner, or under a runner whose own type is unsupported, runs as today.
+Also missed:
 DNS aliases (a CNAME, or an IP against a name), an Oracle port of 0 against
 1521, Oracle's case-insensitive unquoted user and service names (`app` against
 `APP`), distinct PostgreSQL roles with no role-level `search_path` (all land in
-`public`), and two separate `MigrateAll` calls, which rely on Flyway's own lock,
-are missed. A type-less tenant runs typed with the runner's vendor
+`public`), and two separate `MigrateAll` calls, which rely on Flyway's own lock.
+A type-less tenant runs typed with the runner's vendor
 ([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)) and is keyed as
 a typed tenant is. An Oracle target is conf-owned, and the key reads only
 `database.*`: tenants keyed apart still migrate one target, unrefused, when the

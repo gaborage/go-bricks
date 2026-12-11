@@ -605,7 +605,8 @@ var ErrSharedMigratorSchemaRequired = errors.New(
 
 // ErrUnsupportedDatabaseType is returned by every verb, before Flyway runs, when
 // database.type is non-empty and fails database.ValidateDatabaseType; aliases are
-// refused, never normalized (ADR-183). The message names only the quoted type.
+// refused, never normalized (ADR-183). The message names only the quoted type and
+// the supported set, never the host, username or password.
 var ErrUnsupportedDatabaseType = errors.New("migration: database.type must be exactly a supported type")
 
 // ErrEnvFieldHasControlChar is returned when a DatabaseConfig field destined

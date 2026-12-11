@@ -18043,10 +18043,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   message names only the quoted type and the supported set, never the host, username or
   password. Under `MigrateAll` the tenant's `TenantResult.Err` wraps it, `TenantResult.Vendor`
   is the raw type, `ContinueOnError` still runs its siblings and `Verdict()` is `ErrFleetSplit`.
-  **Unchanged**: an empty `type`, which inherits the runner's (C73.1) and still meets
-  `ErrSharedMigratorSchemaRequired` under `WithSharedMigrator`, even when the runner's own
-  `database.type` is the unsupported one (only the runner's own config, run through `Migrate`,
-  `Validate` or `Info`, is refused); the `MigratorIdentity` overlay's
+  **Unchanged**: an empty `type`, which inherits the runner's (C73.1) and meets
+  `ErrSharedMigratorSchemaRequired` under `WithSharedMigrator` only when that inherited type is
+  `postgresql`; under a runner whose own `database.type` is unsupported, a type-less tenant is
+  not refused and still runs with no `-url`, `DB_*` or schema args (only the runner's own
+  config, run through `Migrate`, `Validate` or `Info`, is refused), so set the runner's
+  `database.type` to `postgresql` or `oracle` to keep the guard; the `MigratorIdentity` overlay's
   `ErrMigratorIdentityUndeliverable`, which still comes first; tenants typed `postgresql` or
   `oracle`; `SecretsProvider`; every signature, config key, `MigrateAllOptions` and
   `MigrateAllResult` field. `go-bricks-migrate` gets this at its routine go-bricks pin bump:
@@ -18064,8 +18066,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   tenant inherits the runner's; set a runner's `database.type` the same way. Then review what
   the affected tenants' earlier runs migrated: they targeted the conf's database, not the
   tenant's. Nothing fails to compile.
-- verify: run `MigrateAll` with `ActionValidate` over the fleet and confirm no
-  `TenantResult.Err` matches `errors.Is(err, migration.ErrUnsupportedDatabaseType)`.
+- verify: run `MigrateAll` with `ActionValidate` over the fleet and confirm `Verdict()` is nil,
+  so every listed tenant was attempted and none failed. A tenant whose `TenantResult.Err` matches
+  `errors.Is(err, migration.ErrUnsupportedDatabaseType)` needs its `type` fixed; under a
+  `MigratorIdentity` the same tenant reports `ErrMigratorIdentityUndeliverable` first, and any
+  other failure needs fixing too.
 - ref: gaborage/go-bricks#2145 · [ADR-183](adr_183_unsupported_migration_type_refused.md) ·
   `migration/flyway.go` (`runFor`, `refuseUnsupportedType`, `ErrUnsupportedDatabaseType`) ·
   [multi_tenant_migration.md](multi_tenant_migration.md#schema-targeting-postgresql)
