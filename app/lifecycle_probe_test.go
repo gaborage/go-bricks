@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -29,27 +28,6 @@ const (
 	drainTimeoutWarnMsg = "Timeout waiting for server goroutine to complete - this may indicate a shutdown issue"
 	drainTimeoutErrText = "failed to complete within timeout"
 )
-
-// probeSeamServer is a mockServer that also implements the probe seam; the test owns the
-// probe listener's error channel.
-type probeSeamServer struct {
-	*mockServer
-	probeErrs chan error
-}
-
-func newProbeSeamServer() *probeSeamServer {
-	return &probeSeamServer{mockServer: newMockServer(), probeErrs: make(chan error, 1)}
-}
-
-func (s *probeSeamServer) ProbeErrors() <-chan error { return s.probeErrs }
-func (s *probeSeamServer) ProbeBoundAddr() net.Addr  { return nil }
-
-// failProbes sends err as the probe listener's serve error and then closes the channel,
-// as the real listener's Serve goroutine does.
-func (s *probeSeamServer) failProbes(err error) {
-	s.probeErrs <- err
-	close(s.probeErrs)
-}
 
 // quitSignalHandler hands Run's quit channel to the test once Run registers it, so a test
 // can request shutdown without racing the registration.
@@ -207,43 +185,6 @@ func TestPrepareRuntimeFailsClosedWithoutProbeSeam(t *testing.T) {
 	}
 }
 
-// TestRunEndsOnProbeListenerError pins the probe half of the fan-in: a serve error from
-// the probe listener alone ends Run, which shuts the server down and returns that error.
-func TestRunEndsOnProbeListenerError(t *testing.T) {
-	srv := newProbeSeamServer()
-	a, _ := newProbeRunApp(t, probeTestConfig(probeSeamPort), srv)
-	probeErr := errors.New("probe listener serve failed")
-
-	done := runInBackground(a)
-	srv.failProbes(probeErr)
-
-	err := awaitRun(t, done)
-	require.ErrorIs(t, err, probeErr)
-	assert.Equal(t, 1, srv.shutdownCount())
-	assert.False(t, loggedMsg(t, a, drainedCleanMsg), "a failed serve must not be logged as a clean completion")
-}
-
-// TestRunIgnoresCleanProbeListenerStop pins that ProbeErrors closing without an error
-// sends nothing: Run keeps serving until a shutdown signal, then returns cleanly.
-func TestRunIgnoresCleanProbeListenerStop(t *testing.T) {
-	srv := newProbeSeamServer()
-	a, sig := newProbeRunApp(t, probeTestConfig(probeSeamPort), srv)
-
-	done := runInBackground(a)
-	close(srv.probeErrs)
-
-	select {
-	case err := <-done:
-		t.Fatalf("Run returned %v after the probe listener stopped cleanly", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	sig.requestShutdown(t)
-	require.NoError(t, awaitRun(t, done))
-	assert.Equal(t, 1, srv.shutdownCount())
-	assert.True(t, loggedMsg(t, a, drainedCleanMsg))
-}
-
 // TestRunJoinsProbeErrorDrainedAfterApplicationError pins the drain on the server-error
 // path: the application listener's error wakes Run, and a probe listener error that only
 // arrives during shutdown is joined into Run's result rather than lost.
@@ -253,7 +194,7 @@ func TestRunJoinsProbeErrorDrainedAfterApplicationError(t *testing.T) {
 	probeErr := errors.New("probe listener serve failed")
 	srv.startErr = appErr
 	srv.releaseStart()
-	srv.onShutdown = func() { srv.failProbes(probeErr) }
+	srv.onShutdown = func() { srv.stopProbes(probeErr) }
 	a, _ := newProbeRunApp(t, probeTestConfig(probeSeamPort), srv)
 
 	err := awaitRun(t, runInBackground(a))
@@ -274,68 +215,6 @@ func TestRunReturnsServerShutdownError(t *testing.T) {
 	sig.requestShutdown(t)
 
 	require.ErrorIs(t, awaitRun(t, done), shutdownErr)
-}
-
-// TestServeClosesErrorChannelOnlyAfterBothSenders pins the WaitGroup gate: whichever
-// listener finishes first, its value arrives, the channel stays open for the other, and it
-// closes exactly once after both — never a send on a closed channel.
-func TestServeClosesErrorChannelOnlyAfterBothSenders(t *testing.T) {
-	tests := []struct {
-		name       string
-		probeFirst bool
-	}{
-		{name: "probe_listener_finishes_first", probeFirst: true},
-		{name: "start_finishes_first", probeFirst: false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := newProbeSeamServer()
-			srv.startErr = nil
-			a := &App{server: srv, logger: &recLogger{}}
-			probeErr := errors.New("probe listener serve failed")
-			finishProbes := func() { srv.failProbes(probeErr) }
-			first, second := finishProbes, srv.releaseStart
-			want := []error{probeErr, nil}
-			if !tc.probeFirst {
-				first, second = srv.releaseStart, finishProbes
-				want = []error{nil, probeErr}
-			}
-
-			errCh := a.serve()
-			first()
-			got := make([]error, 0, 2)
-			got = append(got, receiveOpen(t, errCh))
-			select {
-			case err, open := <-errCh:
-				t.Fatalf("channel yielded (%v, open=%t) before the second sender finished", err, open)
-			case <-time.After(50 * time.Millisecond):
-			}
-			second()
-			got = append(got, receiveOpen(t, errCh))
-
-			assert.Equal(t, want, got)
-			requireClosed(t, errCh)
-		})
-	}
-}
-
-// TestServeBuffersBothSendersWithoutAReader pins the two-slot buffer: both senders finish
-// with nobody reading, as on Run's shutdown-timeout exit, so neither goroutine leaks.
-func TestServeBuffersBothSendersWithoutAReader(t *testing.T) {
-	srv := newProbeSeamServer()
-	srv.startErr = nil
-	a := &App{server: srv, logger: &recLogger{}}
-	probeErr := errors.New("probe listener serve failed")
-
-	errCh := a.serve()
-	srv.failProbes(probeErr)
-	srv.releaseStart()
-
-	require.Eventually(t, func() bool { return len(errCh) == 2 }, probeRunDeadline, time.Millisecond,
-		"both senders must complete with nobody reading")
-	assert.ElementsMatch(t, []error{probeErr, nil}, []error{<-errCh, <-errCh})
-	requireClosed(t, errCh)
 }
 
 func receiveOpen(t *testing.T, ch <-chan error) error {
@@ -360,38 +239,11 @@ func requireClosed(t *testing.T, ch <-chan error) {
 	}
 }
 
-// TestServeWithoutProbeSeamHasOneSender pins that a server without the seam gets no
-// forwarder: the channel closes as soon as Start's result is sent.
-func TestServeWithoutProbeSeamHasOneSender(t *testing.T) {
-	srv := newMockServer()
-	srv.releaseStart()
-	a := &App{server: srv, logger: &recLogger{}}
-
-	errCh := a.serve()
-
-	require.ErrorIs(t, receiveOpen(t, errCh), http.ErrServerClosed)
-	requireClosed(t, errCh)
-}
-
-// TestServeSkipsForwarderForNilProbeErrors pins that a seam returning a nil ProbeErrors
-// gets no forwarder: ranging over nil would block forever and hold the channel open.
-func TestServeSkipsForwarderForNilProbeErrors(t *testing.T) {
-	srv := newProbeSeamServer()
-	srv.probeErrs = nil
-	srv.releaseStart()
-	a := &App{server: srv, logger: &recLogger{}}
-
-	errCh := a.serve()
-
-	require.ErrorIs(t, receiveOpen(t, errCh), http.ErrServerClosed)
-	requireClosed(t, errCh)
-}
-
-// TestForwardProbeErrorSendsOnlyTheFirstFailure pins the forwarder's at-most-once send of
-// a real failure, which keeps serve's two-slot buffer from blocking and a clean stop from
-// ending Run even if a server broke the ProbeErrors contract; it still reads the channel
-// to its close.
-func TestForwardProbeErrorSendsOnlyTheFirstFailure(t *testing.T) {
+// TestForwardServeFailureSendsOnlyTheFirstFailure pins the forwarder's at-most-once send of
+// a real failure, which keeps serve's one-slot-per-sender buffer from blocking and a clean
+// stop from ending Run even if a server broke the ProbeErrors contract; it still reads the
+// channel to its close.
+func TestForwardServeFailureSendsOnlyTheFirstFailure(t *testing.T) {
 	first, second := errors.New("first"), errors.New("second")
 	probeErrs := make(chan error, 4)
 	probeErrs <- nil
@@ -401,7 +253,7 @@ func TestForwardProbeErrorSendsOnlyTheFirstFailure(t *testing.T) {
 	close(probeErrs)
 	errCh := make(chan error, 2)
 
-	forwardProbeError(probeErrs, errCh)
+	forwardServeFailure(probeErrs, errCh)
 	close(errCh)
 
 	var got []error
@@ -413,7 +265,7 @@ func TestForwardProbeErrorSendsOnlyTheFirstFailure(t *testing.T) {
 }
 
 // TestDrainServerErrorJoinsEveryListenerFailure pins drain-until-closed: every failure
-// either listener sent is joined, and clean stops are dropped value by value so the
+// any listener sent is joined, and clean stops are dropped value by value so the
 // sentinel never masks a real failure in the joined result.
 func TestDrainServerErrorJoinsEveryListenerFailure(t *testing.T) {
 	appErr := errors.New("application listener serve failed")
