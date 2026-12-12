@@ -18478,9 +18478,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `app.ModuleRegistry.RegisterRoutes` panics when a registered module has system routes, because
   it has no sys listener to place them on.
 - apply: register the module through `app.RegisterModule` and let the framework drive it. In a
-  harness that assembles its own `app.ModuleRegistry`, replace the direct call or the assertion
-  with `registry.RegisterRoutes(registrar)`, which registers every module's routes, the
-  scheduler's included.
+  harness that assembles its own `app.ModuleRegistry` and leaves `server.sys.port` at 0, replace
+  the direct call or the assertion with `registry.RegisterRoutes(registrar)`, which registers
+  every module's routes, the scheduler's included. A harness that sets `server.sys.port`
+  registers through `App`: the registry call panics there.
 - verify: `go vet ./...` is clean, and `GET /_sys/job` answers 200 from a local caller where it
   did before.
 - ref: [ADR-188](adr_188_sys_loopback_listener.md) · `scheduler/module.go`

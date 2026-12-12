@@ -174,8 +174,9 @@ problem for the probes by moving them to their own listener.
 - **Breaking (`C75.22`):** code that calls `scheduler.Module.RegisterRoutes` directly, or asserts
   the module to `app.RouteRegisterer`, no longer compiles or no longer matches, and the method
   that replaces it panics when called from outside the framework. A service that registers the
-  module through `app.RegisterModule` is unaffected; a harness with its own
-  `app.ModuleRegistry` calls `RegisterRoutes(registrar)` on it.
+  module through `app.RegisterModule` is unaffected. A harness with its own
+  `app.ModuleRegistry` calls `RegisterRoutes(registrar)` on it while `server.sys.port` is 0;
+  with the key set that call panics (decision 9), and the harness registers through `App`.
 - At the default `server.sys.port: 0` nothing else changes: both surfaces stay on the
   application listener at the paths they had.
 - With the key set, `/_sys/job` moves from `<server.path.base>/_sys/job` on the application port
