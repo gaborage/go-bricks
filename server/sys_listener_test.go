@@ -345,7 +345,8 @@ func TestServerSysStopOverrunClosesAndWarns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	t.Cleanup(cancel)
 	began := time.Now()
-	requireSideStopOverrunWarns(ctx, t, srv, log, srv.sys, "/held", arrived, release, sysOverrunMsg)
+	entry := requireSideStopOverrunWarns(ctx, t, srv, log, srv.sys, "/held", arrived, release, sysOverrunMsg)
+	assert.NotContains(t, entry.fields, "budget", "the caller's ctx bounds the stop: there is no budget to name")
 	assert.Less(t, time.Since(began), sideStopTimeout, "the caller's ctx, not a detached budget, ends the sys stop")
 }
 
