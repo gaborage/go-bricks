@@ -442,9 +442,10 @@ func TestServerStartRefusesATLSLeafWithoutSAN(t *testing.T) {
 	assert.Contains(t, cfgErr.Error(), "server.tls")
 
 	cfg.Server.Probes.Port = 0
-	closeProbes, err := New(cfg, &testLogger{}).startProbeListener(serverTLSConfigFor(t, certPEM, keyPEM))
-	require.NoError(t, err)
-	closeProbes()
+	plain := New(cfg, &testLogger{})
+	errCh := startServer(plain)
+	waitForServerReady(t, plain)
+	shutdownAndDrain(t, plain, errCh)
 }
 
 // TestServerStartRefusesATLSLeafThePinCannotVerify pins the Start-time verification: with
