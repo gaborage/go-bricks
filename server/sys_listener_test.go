@@ -25,7 +25,7 @@ const (
 	sysGroupHeader  = "X-Sys-Group"
 	globalMWHeader  = "X-Global-Middleware"
 	sysStartMsg     = "Starting sys listener..."
-	sysOverrunMsg   = "Sys listener did not drain within its stop budget; closing it"
+	sysOverrunMsg   = "Sys listener did not drain before the shutdown context ended; closing it"
 	sysTestJobRoute = "/job/:jobId"
 )
 
@@ -345,7 +345,7 @@ func TestServerSysStopOverrunClosesAndWarns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	t.Cleanup(cancel)
 	began := time.Now()
-	entry := requireSideStopOverrunWarns(ctx, t, srv, log, srv.sys, "/held", arrived, release, sysOverrunMsg)
+	entry := requireSideStopOverrunWarns(ctx, t, sideStopOverrun{srv, log, srv.sys, "/held", arrived, release, sysOverrunMsg})
 	assert.NotContains(t, entry.fields, "budget", "the caller's ctx bounds the stop: there is no budget to name")
 	assert.Less(t, time.Since(began), sideStopTimeout, "the caller's ctx, not a detached budget, ends the sys stop")
 }
