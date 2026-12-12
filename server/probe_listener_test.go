@@ -588,7 +588,8 @@ func TestServerProbeStopOverrunClosesAndWarns(t *testing.T) {
 	ready, arrived, release := heldHandler(t)
 	srv.RegisterReadyHandler(ready)
 	srv.probes.stopBudget = 50 * time.Millisecond
-	requireSideStopOverrunWarns(context.Background(), t, srv, log, srv.probes, testReadyRoute, arrived, release, probeStopOverrunMsg)
+	entry := requireSideStopOverrunWarns(context.Background(), t, srv, log, srv.probes, testReadyRoute, arrived, release, probeStopOverrunMsg)
+	assert.Contains(t, entry.fields, "budget", "the detached stop budget is on the line")
 }
 
 // requireSideStopOverrunWarns starts srv and holds a request to path on l, whose handler
@@ -597,7 +598,7 @@ func TestServerProbeStopOverrunClosesAndWarns(t *testing.T) {
 // closes l's errs.
 func requireSideStopOverrunWarns(shutdownCtx context.Context, t *testing.T, srv *Server, log *testLogger, l *sideListener,
 	path string, arrived <-chan struct{}, release func(), overrunMsg string,
-) {
+) *testLogEntry {
 	t.Helper()
 	errCh := startServer(srv)
 	waitForServerReady(t, srv)
@@ -612,6 +613,7 @@ func requireSideStopOverrunWarns(shutdownCtx context.Context, t *testing.T, srv 
 	release()
 	require.NoError(t, <-errCh)
 	requireErrorsClosed(t, l.errs, l.pathsListener)
+	return entry
 }
 
 // awaitSocketClosed waits until nothing accepts a connection at addr.
