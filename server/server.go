@@ -73,6 +73,11 @@ type Server struct {
 	// sys is the sys listener, on the probe listener's pattern (ADR-120). Its engine serves the
 	// routes registered through SysRootGroup and SysModuleGroup; nil when it is disabled.
 	sys *sideListener
+	// sysRefusal is config.ServerConfig.CheckSysListener's verdict on the values sys.addr was
+	// built from, judged once in newServer whatever the port; Start refuses with it before any
+	// bind. sysPort is the sys port captured there, 0 when the config leaves the listener off.
+	sysRefusal error
+	sysPort    int
 
 	// opts carries the programmatic extensions NewWithOptions received.
 	opts Options
@@ -91,8 +96,9 @@ func withEphemeralProbeListener() serverOption {
 	return func(s *Server) { s.probes.addr = "127.0.0.1:0" }
 }
 
-// withEphemeralSysListener enables the sys listener on 127.0.0.1:0. Tests only: no config key
-// enables it.
+// withEphemeralSysListener enables the sys listener on 127.0.0.1:0 while server.sys.port stays
+// 0, so the Start-time rule does not judge it. Tests only: a consumer test that wants a sys
+// listener binds a real free port.
 func withEphemeralSysListener() serverOption {
 	return func(s *Server) { s.sys.addr = "127.0.0.1:0" }
 }
@@ -205,7 +211,8 @@ func vetTrustedProxies(trustedProxies []string, log logger.Logger) []*net.IPNet 
 
 // New creates a new HTTP server instance with the given configuration and logger.
 // It initializes Echo with middlewares, error handling, and health check endpoints.
-// With server.probes.port set it also builds the probe listener's engine (ADR-120).
+// With server.probes.port set it also builds the probe listener's engine (ADR-120), and with
+// server.sys.port set the sys listener's.
 func New(cfg *config.Config, log logger.Logger) *Server {
 	return newServer(cfg, log)
 }
@@ -269,6 +276,12 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 	s.admission.log = log
 	if cfg.Server.Probes.Port > 0 {
 		s.probes.addr = hostPort(cfg.Server.EffectiveProbeHost(), cfg.Server.Probes.Port)
+	}
+	// Judged with the address, so a later change to cfg moves neither the bind nor the verdict.
+	s.sysRefusal = cfg.Server.CheckSysListener()
+	if cfg.Server.Sys.Port > 0 {
+		s.sysPort = cfg.Server.Sys.Port
+		s.sys.addr = hostPort(cfg.Server.EffectiveSysHost(), s.sysPort)
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -352,8 +365,15 @@ func newProbeEngine(app *echo.Echo, cfg *config.Config, log logger.Logger, healt
 
 // newSysEngine builds the sys listener's engine: newSideEngine's sharing, plus the application
 // engine's validator, which its typed handlers call, and its own chain (setupSysMiddlewares).
+// Its client IP and scheme come from the connection instead of the shared extractors: every sys
+// peer is loopback, which those extractors trust, so any local caller could write the access
+// line's client.address with X-Forwarded-For, or have a plain-HTTP answer carry
+// Strict-Transport-Security with X-Forwarded-Proto. The access decisions on its routes read
+// neither; they call ClientIP with their own trusted-proxy lists.
 func newSysEngine(app *echo.Echo, cfg *config.Config, log logger.Logger) *echo.Echo {
 	se := newSideEngine(app)
+	se.IPExtractor = echo.ExtractIPDirect()
+	se.SchemeExtractor = echo.ExtractSchemeDirect()
 	se.Validator = app.Validator
 	setupSysMiddlewares(se, log, cfg)
 	return se
@@ -620,8 +640,9 @@ func (s *Server) Start() error {
 
 // sealAndCheck seals registration and runs every Start refusal that precedes a bind, in
 // order: a Shutdown that already latched, a construction-time error, a refused route
-// registration, global middleware beside a tenant-owned family, and the TLS config, which
-// it returns.
+// registration, global middleware beside a tenant-owned family, the sys listener's rule as
+// newServer judged it, the captured sys port against the live server.port and
+// server.probes.port, and the TLS config, which it returns.
 func (s *Server) sealAndCheck() (*tls.Config, error) {
 	sealed := s.admission.seal()
 	if s.stopping.Load() {
@@ -634,6 +655,12 @@ func (s *Server) sealAndCheck() (*tls.Config, error) {
 		return nil, err
 	}
 	if err := tenantFamilyGlobalMiddlewareError(sealed); err != nil {
+		return nil, err
+	}
+	if s.sysRefusal != nil {
+		return nil, s.sysRefusal
+	}
+	if err := s.cfg.Server.CheckSysPortCollision(s.sysPort); err != nil {
 		return nil, err
 	}
 	return s.serverTLSConfig()

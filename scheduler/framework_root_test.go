@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gaborage/go-bricks/config"
+	"github.com/gaborage/go-bricks/internal/sysroute"
 	"github.com/gaborage/go-bricks/internal/testutil"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/server"
@@ -39,7 +40,7 @@ func TestSystemRoutesSkipPathTenant(t *testing.T) {
 	m.config = cfg
 	m.logger = log
 	hr := server.NewHandlerRegistry(cfg)
-	m.RegisterRoutes(hr, srv.ModuleGroup())
+	m.RegisterSystemRoutes(sysroute.Mint(), hr, srv.ModuleGroup())
 	server.GET(hr, srv.ModuleGroup(), "/_other/job", func(frameworkRootProbeReq, server.HandlerContext) (frameworkRootProbeResp, server.IAPIError) {
 		return frameworkRootProbeResp{}, nil
 	})

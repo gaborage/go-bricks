@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/gaborage/go-bricks/config"
+	"github.com/gaborage/go-bricks/internal/sysroute"
 	"github.com/gaborage/go-bricks/jose"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging"
@@ -164,8 +165,27 @@ func (r *ModuleRegistry) checkDatabaseRequirement(module Module) error {
 // declaring jose: tags can resolve its kids at registration time. Logger, tracer, and
 // meter from deps are also threaded into the registry so JOSE failures get audit-grade
 // structured logs and OTEL telemetry. Routes without jose tags are unaffected.
+//
+// A framework module's system routes go on registrar too, which is right only while
+// server.sys.port is 0: App alone places them on the sys listener. So with server.sys.port set
+// and a module with system routes registered, it panics before registering anything rather
+// than serve them on registrar with the key silently ignored.
 func (r *ModuleRegistry) RegisterRoutes(registrar server.RouteRegistrar) {
+	if cfg := r.deps.Config; cfg != nil && cfg.Server.Sys.Port > 0 && r.hasSystemRoutes() {
+		panic(fmt.Sprintf("app: ModuleRegistry.RegisterRoutes cannot place system routes while "+
+			"server.sys.port is set (%d); register through App", cfg.Server.Sys.Port))
+	}
 	r.registerRoutes(registrar, nil, nil)
+}
+
+// hasSystemRoutes reports whether a registered module implements systemRouteRegisterer.
+func (r *ModuleRegistry) hasSystemRoutes() bool {
+	for _, module := range r.modules {
+		if _, ok := module.(systemRouteRegisterer); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // registerRoutes is RegisterRoutes with module system routes registered on sysRegistrar, or
@@ -239,7 +259,7 @@ func registerModuleRoutes(module Module, hr *server.HandlerRegistry, registrar, 
 		rr.RegisterRoutes(hr, registrar)
 	}
 	if sr, ok := module.(systemRouteRegisterer); ok {
-		sr.RegisterSystemRoutes(hr, sysRegistrar)
+		sr.RegisterSystemRoutes(sysroute.Mint(), hr, sysRegistrar)
 	}
 }
 

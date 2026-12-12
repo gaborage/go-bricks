@@ -1,9 +1,15 @@
 # ADR-187: A Loopback Grant Requires No Relay Marker
 
 **Status:** Accepted
-**Date:** 2026-12-11
+**Date:** 2026-12-11 (amended 2026-12-12, ADR-188)
 **Amends:** [ADR-057](adr_057_trusted_proxy_ip_extraction.md) (a relay marker is counted against a loopback grant, not only ignored), [ADR-080](adr_080_client_ip_answers_only_from_observed_hops.md) (the address `server.ClientIP` answers is not the whole access decision for a loopback answer)
 **Related:** [ADR-043](adr_043_forwarded_client_cert.md) (an IP is identification, not authorization) · [ADR-049](adr_049_debug_endpoints_fail_closed.md) (debug endpoints fail closed) · [ADR-120](adr_120_internal_probe_listener_and_minimal_ready_body.md) (the internal-listener pattern the planned `/_sys` listener follows)
+
+> **Amended (2026-12-12, by [ADR-188](adr_188_sys_loopback_listener.md)):** the loopback-bound
+> `/_sys` listener this ADR's Limits section planned exists as `server.sys.*`. With
+> `server.sys.port` set, both `/_sys` surfaces leave the application listener, so a relay that
+> forwards only the application port no longer reaches them, marker or not. The decisions below
+> are unchanged and still run on that listener.
 
 ## Context
 
@@ -130,7 +136,8 @@ must validate their own lists.
 
 What decision 1 closes is the Istio `127.0.0.6` case on IPv4. Decision 2 is hardening. The real
 boundary is network isolation: an opt-in `/_sys` listener bound to loopback, on the pattern of
-`server.probes.*` (ADR-120), is planned.
+`server.probes.*` (ADR-120). It was planned when this ADR was accepted and is `server.sys.*`,
+[ADR-188](adr_188_sys_loopback_listener.md).
 
 ## Alternatives considered
 
@@ -161,7 +168,8 @@ boundary is network isolation: an opt-in `/_sys` listener bound to loopback, on 
   list once treated as "trusts everyone, so trust no one" yield a real trusted range. Refusing to
   start is the only safe answer, so the check lives in `config.Validate`.
 - **The loopback-bound listener instead of the guard.** Deferred: it is the real boundary but a
-  larger change (a second listener, its config and its routing). The guard ships now.
+  larger change (a second listener, its config and its routing). The guard ships now; the
+  listener followed as [ADR-188](adr_188_sys_loopback_listener.md).
 
 ## Consequences
 

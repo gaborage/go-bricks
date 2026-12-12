@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/internal/leasescope"
 	"github.com/gaborage/go-bricks/internal/pathutil"
+	"github.com/gaborage/go-bricks/internal/testutil"
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
@@ -681,4 +684,198 @@ func TestServerShutdownVetoingSysStoreLeavesProbeListenerToShutdown(t *testing.T
 	requireErrorsClosed(t, srv.SysErrors(), "SysErrors")
 	requireProbeErrorsClosed(t, srv)
 	requireFreePort(t, srv.ProbeBoundAddr().String())
+}
+
+// TestServerStartRefusesSysListenerConfig pins the Start-time refusals for a Go-assembled config
+// that skipped validation: New judges the whole server.sys rule at every port, so a port outside
+// 0..65535, a set non-loopback host even at port 0, a non-loopback bind host or a port another
+// listener uses refuses Start before any bind with the error config validation gives, and a
+// server.port or server.probes.port changed onto the sys port after New is refused too. Every
+// side listener's error channel closes. The sys rule runs before the probe checks, so it wins
+// when both would refuse.
+func TestServerStartRefusesSysListenerConfig(t *testing.T) {
+	tests := []struct {
+		name      string
+		configure func(cfg *config.Config, port int)
+		afterNew  func(cfg *config.Config, port int)
+		field     string
+		message   string // {port} stands for the reserved port
+	}{
+		{
+			name: "unspecified_host", field: "server.sys.host", message: `"0.0.0.0" is not a loopback IP address`,
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys = config.SysConfig{Host: "0.0.0.0", Port: port} },
+		},
+		{
+			name: "host_name", field: "server.sys.host", message: "localhost is not a loopback IP address",
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys = config.SysConfig{Host: "localhost", Port: port} },
+		},
+		{
+			name: "unspecified_host_at_port_zero", field: "server.sys.host", message: `"0.0.0.0" is not a loopback IP address`,
+			configure: func(cfg *config.Config, _ int) { cfg.Server.Sys = config.SysConfig{Host: "0.0.0.0"} },
+		},
+		{
+			name: "negative_port", field: "server.sys.port", message: "invalid value: -1",
+			configure: func(cfg *config.Config, _ int) { cfg.Server.Sys.Port = -1 },
+		},
+		{
+			name: "port_above_range", field: "server.sys.port", message: "invalid value: 65536",
+			configure: func(cfg *config.Config, _ int) { cfg.Server.Sys.Port = 65536 },
+		},
+		{
+			name: "server_port", field: "server.sys.port", message: "{port} is also server.port",
+			configure: func(cfg *config.Config, port int) {
+				cfg.Server.Port = port
+				cfg.Server.Sys.Port = port
+			},
+		},
+		{
+			name: "probes_port", field: "server.sys.port", message: "{port} is also server.probes.port",
+			configure: func(cfg *config.Config, port int) {
+				cfg.Server.Probes = config.ProbesConfig{Host: "127.0.0.1", Port: port}
+				cfg.Server.Sys.Port = port
+			},
+		},
+		{
+			name: "server_port_moved_onto_it_after_new", field: "server.sys.port", message: "{port} is also server.port",
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys.Port = port },
+			afterNew:  func(cfg *config.Config, port int) { cfg.Server.Port = port },
+		},
+		{
+			name: "probes_port_moved_onto_it_after_new", field: "server.sys.port", message: "{port} is also server.probes.port",
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys.Port = port },
+			afterNew:  func(cfg *config.Config, port int) { cfg.Server.Probes.Port = port },
+		},
+		{
+			name: "sys_refusal_precedes_probe_collision", field: "server.sys.host", message: `"10.0.0.5" is not a loopback IP address`,
+			configure: func(cfg *config.Config, port int) {
+				cfg.Server.Port = port
+				cfg.Server.Probes.Port = port
+				cfg.Server.Sys = config.SysConfig{Host: "10.0.0.5", Port: port + 1}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newProbeTestConfig("")
+			port := testutil.ReserveFreePort(t)
+			tt.configure(cfg, port)
+			srv := New(cfg, &testLogger{})
+			if tt.afterNew != nil {
+				tt.afterNew(cfg, port)
+			}
+
+			err := requireStartRefusedBeforeBind(t, srv, "Start bound and served despite a refused sys listener config")
+			var cfgErr *config.ConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			assert.Equal(t, tt.field, cfgErr.Field)
+			assert.Equal(t, strings.ReplaceAll(tt.message, "{port}", strconv.Itoa(port)), cfgErr.Message)
+			assert.Nil(t, srv.SysBoundAddr())
+			requireErrorsClosed(t, srv.SysErrors(), "SysErrors")
+		})
+	}
+}
+
+// TestServerNewDerivesSysAddressFromEffectiveHost pins the sys bind address: unset
+// server.sys.host takes 127.0.0.1, never server.host, and a set one is bound with its brackets
+// trimmed.
+func TestServerNewDerivesSysAddressFromEffectiveHost(t *testing.T) {
+	cfg := newProbeTestConfig("")
+	cfg.Server.Host = "0.0.0.0"
+	cfg.Server.Sys.Port = 9191
+	assert.Equal(t, "127.0.0.1:9191", New(cfg, &testLogger{}).sys.addr)
+
+	cfg.Server.Sys.Host = "[::1]"
+	assert.Equal(t, "[::1]:9191", New(cfg, &testLogger{}).sys.addr)
+}
+
+// TestServerSysListenerBindsConfiguredAddress pins that server.sys.port enables the sys listener
+// from config alone: it binds 127.0.0.1 at that port, a sys route answers there, and the start
+// line names the address.
+func TestServerSysListenerBindsConfiguredAddress(t *testing.T) {
+	cfg := newProbeTestConfig(probeTestBase)
+	cfg.Server.Sys.Port = testutil.ReserveFreePort(t)
+	log := &testLogger{}
+	srv := New(cfg, log)
+	sys := srv.SysRootGroup()
+	require.NotNil(t, sys, "server.sys.port enables the sys listener")
+	sys.Add(http.MethodGet, "/_sys/ping", func(c HandlerContext) error { return c.String(http.StatusOK, "pong") })
+
+	errCh := startServer(srv)
+	waitForServerReady(t, srv)
+	want := "127.0.0.1:" + strconv.Itoa(cfg.Server.Sys.Port)
+	require.NotNil(t, srv.SysBoundAddr())
+	assert.Equal(t, want, srv.SysBoundAddr().String())
+
+	resp, err := doRequest(t.Context(), noKeepAliveClient(), http.MethodGet, listenerURL(srv.SysBoundAddr(), "/_sys/ping"))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.code)
+	assert.Equal(t, "pong", resp.body)
+
+	shutdownAndDrain(t, srv, errCh)
+	var started []string
+	for _, e := range log.logEntries() {
+		if e.msg == sysStartMsg {
+			started = append(started, e.values["address"])
+		}
+	}
+	assert.Equal(t, []string{want}, started)
+}
+
+// TestServerStartRefusesTheSysAddressNewJudged pins that Start judges the sys address it binds,
+// which New built: a config changed between New and Start moves neither the refusal nor the
+// bind.
+func TestServerStartRefusesTheSysAddressNewJudged(t *testing.T) {
+	for name, mutate := range map[string]func(*config.Config){
+		"host_fixed_after_new":    func(cfg *config.Config) { cfg.Server.Sys.Host = "127.0.0.1" },
+		"listener_disabled_after": func(cfg *config.Config) { cfg.Server.Sys.Port = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := newProbeTestConfig("")
+			cfg.Server.Sys = config.SysConfig{Host: "0.0.0.0", Port: testutil.ReserveFreePort(t)}
+			srv := New(cfg, &testLogger{})
+			mutate(cfg)
+
+			err := requireStartRefusedBeforeBind(t, srv, "Start bound the sys address New refused")
+			var cfgErr *config.ConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			assert.Equal(t, "server.sys.host", cfgErr.Field)
+			assert.Nil(t, srv.SysBoundAddr())
+			requireErrorsClosed(t, srv.SysErrors(), "SysErrors")
+		})
+	}
+}
+
+// TestServerStartBindsTheSysAddressNewJudged is the counterpart: a config valid at New binds its
+// loopback address even when its host is changed to an unspecified one before Start.
+func TestServerStartBindsTheSysAddressNewJudged(t *testing.T) {
+	cfg := newProbeTestConfig("")
+	cfg.Server.Sys = config.SysConfig{Host: "127.0.0.1", Port: testutil.ReserveFreePort(t)}
+	srv := New(cfg, &testLogger{})
+	cfg.Server.Sys.Host = "0.0.0.0"
+
+	errCh := startServer(srv)
+	waitForServerReady(t, srv)
+	require.NotNil(t, srv.SysBoundAddr())
+	assert.Equal(t, "127.0.0.1:"+strconv.Itoa(cfg.Server.Sys.Port), srv.SysBoundAddr().String())
+	shutdownAndDrain(t, srv, errCh)
+}
+
+// TestServerSysEngineIgnoresForwardingHeaders pins that the sys engine reads the client address
+// and the scheme from the connection, never from X-Forwarded-For or X-Forwarded-Proto: every sys
+// peer is loopback, which the application engine's extractors trust. The access log records the
+// socket peer, and a plain-HTTP answer carries no Strict-Transport-Security.
+func TestServerSysEngineIgnoresForwardingHeaders(t *testing.T) {
+	log := &testLogger{}
+	srv := newServer(newProbeTestConfig(""), log, withEphemeralSysListener())
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/_sys/missing", http.NoBody)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set(echo.HeaderXForwardedFor, "203.0.113.9")
+	req.Header.Set(echo.HeaderXForwardedProto, "https")
+	rec := httptest.NewRecorder()
+
+	srv.sys.echo.ServeHTTP(rec, req)
+
+	assert.Equal(t, []string{"127.0.0.1"}, actionLogValues(log, "client.address"))
+	assert.Empty(t, rec.Header().Get(echo.HeaderStrictTransportSecurity))
 }

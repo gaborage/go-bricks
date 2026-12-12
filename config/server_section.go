@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
+
+	"github.com/gaborage/go-bricks/internal/saferender"
 )
 
 // normalizeServer fills the server defaults this package owns: an unset (zero)
@@ -84,6 +87,10 @@ func checkServer(cfg *ServerConfig) error {
 		return err
 	}
 
+	if err := validateServerSys(cfg); err != nil {
+		return err
+	}
+
 	return validateServerForwardedClientCert(&cfg.ForwardedClientCert)
 }
 
@@ -133,14 +140,104 @@ func isUnspecifiedHost(host string) bool {
 // validateServerProbes rejects a probe port outside 0..65535 (0 disables the listener)
 // and one that collides with the application listener.
 func validateServerProbes(cfg *ServerConfig) error {
-	if cfg.Probes.Port < 0 || cfg.Probes.Port > 65535 {
-		return NewInvalidFieldError(fieldServerProbesPort, fmt.Sprintf(errInvalidField, cfg.Probes.Port),
-			[]string{"0 (disabled)", portRange})
+	if err := validateSideListenerPort(fieldServerProbesPort, cfg.Probes.Port); err != nil {
+		return err
 	}
 	if cfg.Probes.Port > 0 && cfg.TLS.Enabled && cfg.TLS.ClientAuth == tlsClientAuthRequireVerify {
 		return ProbesRequireVerifyError()
 	}
 	return cfg.CheckProbeCollision()
+}
+
+// EffectiveSysHost returns the host the sys listener binds: server.sys.host when set, else
+// 127.0.0.1. It never falls back to server.host, which is commonly 0.0.0.0. Validation and
+// server.New both read it, so a Go-assembled config binds the address the rule judged.
+func (c *ServerConfig) EffectiveSysHost() string {
+	if c.Sys.Host != "" {
+		return c.Sys.Host
+	}
+	return defaultSysHost
+}
+
+// CheckSysListener is the whole server.sys rule, in order: a port outside 0..65535 (0 disables
+// the listener); a server.sys.host that is set but is not a loopback IP literal, at any port,
+// so a typo fails fast instead of waiting inert (unset, the effective host is 127.0.0.1); then
+// CheckSysPortCollision. Validation applies it, and server.New applies it to the values it
+// builds the sys address from, so a Go-assembled config that skipped validation is refused by
+// Start before any bind.
+func (c *ServerConfig) CheckSysListener() error {
+	if err := validateSideListenerPort(fieldServerSysPort, c.Sys.Port); err != nil {
+		return err
+	}
+	if c.Sys.Host != "" && !isLoopbackIPLiteral(c.Sys.Host) {
+		return sysHostError(c.Sys.Host)
+	}
+	return c.CheckSysPortCollision(c.Sys.Port)
+}
+
+// CheckSysPortCollision refuses sysPort when it is server.port or server.probes.port, whatever
+// the hosts. A sysPort of 0 or less is a disabled listener and never collides. server.Start
+// applies it to the sys port captured at New and the live ports, so a server.port or
+// server.probes.port changed after New cannot land on the sys port.
+func (c *ServerConfig) CheckSysPortCollision(sysPort int) error {
+	if sysPort <= 0 {
+		return nil
+	}
+	switch sysPort {
+	case c.Port:
+		return sysPortError(sysPort, fieldServerPort)
+	case c.Probes.Port:
+		return sysPortError(sysPort, fieldServerProbesPort)
+	}
+	return nil
+}
+
+// isLoopbackIPLiteral reports a bind host that is a loopback IP literal: 127.0.0.0/8 or ::1,
+// bracketed or not. It trims brackets exactly as the server's bind does, so the rule judges
+// the address that binds. A host name is refused: it is resolved at bind time and can resolve
+// to anything.
+func isLoopbackIPLiteral(host string) bool {
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// sysHostError refuses a sys bind host that is not a loopback IP literal. An IP literal is
+// echoed quoted, since it cannot carry a secret; any other value goes through
+// saferender.PlainToken, since it may be a connection string put under the wrong key (ADR-159).
+func sysHostError(host string) error {
+	shown := saferender.PlainToken(host)
+	if net.ParseIP(strings.Trim(host, "[]")) != nil {
+		shown = strconv.Quote(host)
+	}
+	return &ConfigError{
+		Category: errCategoryInvalid,
+		Field:    fieldServerSysHost,
+		Message:  shown + " is not a loopback IP address",
+		Action:   "set server.sys.host to a loopback IP literal such as 127.0.0.1 or ::1, or remove it to bind 127.0.0.1",
+	}
+}
+
+// sysPortError refuses a sys port that the listener named by otherField already uses.
+func sysPortError(port int, otherField string) error {
+	return &ConfigError{
+		Category: errCategoryInvalid,
+		Field:    fieldServerSysPort,
+		Message:  fmt.Sprintf("%d is also %s", port, otherField),
+		Action:   actionSysPort,
+	}
+}
+
+// validateServerSys applies the server.sys rule (CheckSysListener) on the validation path.
+func validateServerSys(cfg *ServerConfig) error {
+	return cfg.CheckSysListener()
+}
+
+// validateSideListenerPort rejects a side listener's port outside 0..65535, where 0 disables it.
+func validateSideListenerPort(field string, port int) error {
+	if port < 0 || port > 65535 {
+		return NewInvalidFieldError(field, fmt.Sprintf(errInvalidField, port), []string{"0 (disabled)", portRange})
+	}
+	return nil
 }
 
 // ProbesRequireVerifyError is the refusal of server.probes.port beside
