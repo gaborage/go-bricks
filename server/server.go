@@ -268,7 +268,7 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 			"Probe listener did not drain within its stop budget; closing it", sideStopTimeout),
 		// Drained with the caller's Shutdown ctx: a sys request does real work.
 		sys: newSideListener(ListenerSys, "Starting sys listener...",
-			"Sys listener did not drain within its stop budget; closing it", 0),
+			"Sys listener did not drain before the shutdown context ended; closing it", 0),
 	}
 	s.admission.engine = e
 	s.admission.log = log
@@ -629,9 +629,7 @@ func (s *Server) Start() error {
 		// stopping loaded every one startSideListener stored, all of them stored before this
 		// start, and a store after the latch was vetoed there, so none is left serving. Closing
 		// them here would sever a sys request that Shutdown is draining.
-		if !s.stopping.Load() {
-			closeSides()
-		}
+		s.closeUnlessStopping(closeSides)
 		return err
 	}
 	return nil
