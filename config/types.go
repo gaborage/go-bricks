@@ -171,7 +171,9 @@ type ProbesConfig struct {
 type SysConfig struct {
 	// Port is the sys listener's port. 0, the default, disables the listener and keeps the
 	// /_sys endpoints on the application listener. It may equal neither server.port nor
-	// server.probes.port. Env: SERVER_SYS_PORT.
+	// server.probes.port. A harness that calls app.ModuleRegistry.RegisterRoutes itself keeps
+	// it 0: with the port set that call panics, because only App has the listener to place
+	// the system routes on. Env: SERVER_SYS_PORT.
 	Port int `koanf:"port" json:"port" yaml:"port" toml:"port" mapstructure:"port"`
 	// Host is the sys listener's bind host: a loopback IP literal (127.0.0.0/8 or ::1).
 	// Unset or empty takes 127.0.0.1 (see ServerConfig.EffectiveSysHost), never server.host.
