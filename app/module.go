@@ -12,6 +12,7 @@ import (
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
+	"github.com/gaborage/go-bricks/internal/sysroute"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging"
 	"github.com/gaborage/go-bricks/server"
@@ -37,9 +38,12 @@ type RouteRegisterer interface {
 // systemRouteRegisterer is the framework seam through which a framework module registers its
 // system routes. RegisterSystemRoutes receives the sys listener's module registrar when the
 // server has that listener enabled, else the registrar RegisterRoutes receives. It runs right
-// after the module's RegisterRoutes, inside the same route-attribution span.
+// after the module's RegisterRoutes, inside the same route-attribution span. Its sysroute.Token
+// parameter keeps the seam inside this module: a consumer module cannot import internal/, so no
+// method of its own is taken for the seam by accident, and only this module mints the token the
+// call carries.
 type systemRouteRegisterer interface {
-	RegisterSystemRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar)
+	RegisterSystemRoutes(_ sysroute.Token, hr *server.HandlerRegistry, r server.RouteRegistrar)
 }
 
 // MessagingDeclarer is an optional interface that modules can implement to declare

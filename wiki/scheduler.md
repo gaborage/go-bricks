@@ -85,7 +85,11 @@ without those headers. Prefer the narrowest allowlist entry a local caller needs
 
 The relay-marker check is a heuristic, not a boundary: a relay that connects from `127.0.0.1` and
 adds none of the six headers (nginx `proxy_pass` by default, an L4 relay) is still granted. The
-real boundary is network isolation; an opt-in loopback-bound `/_sys` listener is planned. See
+real boundary is network isolation: set `server.sys.port` to serve the API on the
+[internal sys listener](startup_defaults.md#internal-sys-listener), bound to loopback, at
+`/_sys/job` without `server.path.base`; the application listener then answers 404 at
+`<base>/_sys/job`, and the allowlist and this check stay on the routes
+([ADR-188](adr_188_sys_loopback_listener.md)). See
 [ADR-187](adr_187_loopback_grant_requires_no_relay_marker.md) and
 [troubleshooting.md](troubleshooting.md#403-on-_sys-behind-a-proxy-or-sidecar).
 

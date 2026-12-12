@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
+
+	"github.com/gaborage/go-bricks/internal/saferender"
 )
 
 // normalizeServer fills the server defaults this package owns: an unset (zero)
@@ -84,6 +87,10 @@ func checkServer(cfg *ServerConfig) error {
 		return err
 	}
 
+	if err := validateServerSys(cfg); err != nil {
+		return err
+	}
+
 	return validateServerForwardedClientCert(&cfg.ForwardedClientCert)
 }
 
@@ -133,14 +140,100 @@ func isUnspecifiedHost(host string) bool {
 // validateServerProbes rejects a probe port outside 0..65535 (0 disables the listener)
 // and one that collides with the application listener.
 func validateServerProbes(cfg *ServerConfig) error {
-	if cfg.Probes.Port < 0 || cfg.Probes.Port > 65535 {
-		return NewInvalidFieldError(fieldServerProbesPort, fmt.Sprintf(errInvalidField, cfg.Probes.Port),
-			[]string{"0 (disabled)", portRange})
+	if err := validateSideListenerPort(fieldServerProbesPort, cfg.Probes.Port); err != nil {
+		return err
 	}
 	if cfg.Probes.Port > 0 && cfg.TLS.Enabled && cfg.TLS.ClientAuth == tlsClientAuthRequireVerify {
 		return ProbesRequireVerifyError()
 	}
 	return cfg.CheckProbeCollision()
+}
+
+// EffectiveSysHost returns the host the sys listener binds: server.sys.host when set, else
+// 127.0.0.1. It never falls back to server.host, which is commonly 0.0.0.0. Validation and
+// server.New both read it, so a Go-assembled config binds the address the rule judged.
+func (c *ServerConfig) EffectiveSysHost() string {
+	if c.Sys.Host != "" {
+		return c.Sys.Host
+	}
+	return defaultSysHost
+}
+
+// CheckSysListener refuses an enabled sys listener (server.sys.port > 0) whose effective host
+// is not a loopback IP literal, or whose port is server.port or server.probes.port, whatever
+// the hosts. server.New applies it to the values it builds the sys address from, and Start
+// refuses with that verdict before any bind, because a Go-assembled config skips validation.
+func (c *ServerConfig) CheckSysListener() error {
+	if c.Sys.Port <= 0 {
+		return nil
+	}
+	if host := c.EffectiveSysHost(); !isLoopbackIPLiteral(host) {
+		return sysHostError(host)
+	}
+	// Sys.Port is positive here, so an equal port is never a disabled listener's 0.
+	switch c.Sys.Port {
+	case c.Port:
+		return sysPortError(c.Sys.Port, fieldServerPort)
+	case c.Probes.Port:
+		return sysPortError(c.Sys.Port, fieldServerProbesPort)
+	}
+	return nil
+}
+
+// isLoopbackIPLiteral reports a bind host that is a loopback IP literal: 127.0.0.0/8 or ::1,
+// bracketed or not. It trims brackets exactly as the server's bind does, so the rule judges
+// the address that binds. A host name is refused: it is resolved at bind time and can resolve
+// to anything.
+func isLoopbackIPLiteral(host string) bool {
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// sysHostError refuses a sys bind host that is not a loopback IP literal. An IP literal is
+// echoed quoted, since it cannot carry a secret; any other value goes through
+// saferender.PlainToken, since it may be a connection string put under the wrong key (ADR-159).
+func sysHostError(host string) error {
+	shown := saferender.PlainToken(host)
+	if net.ParseIP(strings.Trim(host, "[]")) != nil {
+		shown = strconv.Quote(host)
+	}
+	return &ConfigError{
+		Category: errCategoryInvalid,
+		Field:    fieldServerSysHost,
+		Message:  shown + " is not a loopback IP address",
+		Action:   "set server.sys.host to a loopback IP literal such as 127.0.0.1 or ::1, or remove it to bind 127.0.0.1",
+	}
+}
+
+// sysPortError refuses a sys port that the listener named by otherField already uses.
+func sysPortError(port int, otherField string) error {
+	return &ConfigError{
+		Category: errCategoryInvalid,
+		Field:    fieldServerSysPort,
+		Message:  fmt.Sprintf("%d is also %s", port, otherField),
+		Action:   actionSysPort,
+	}
+}
+
+// validateServerSys rejects a sys port outside 0..65535 (0 disables the listener), a
+// server.sys.host that is set but is not a loopback IP literal, even while the port is 0, so a
+// typo fails fast instead of waiting inert, and whatever CheckSysListener refuses.
+func validateServerSys(cfg *ServerConfig) error {
+	if err := validateSideListenerPort(fieldServerSysPort, cfg.Sys.Port); err != nil {
+		return err
+	}
+	if cfg.Sys.Host != "" && !isLoopbackIPLiteral(cfg.Sys.Host) {
+		return sysHostError(cfg.Sys.Host)
+	}
+	return cfg.CheckSysListener()
+}
+
+// validateSideListenerPort rejects a side listener's port outside 0..65535, where 0 disables it.
+func validateSideListenerPort(field string, port int) error {
+	if port < 0 || port > 65535 {
+		return NewInvalidFieldError(field, fmt.Sprintf(errInvalidField, port), []string{"0 (disabled)", portRange})
+	}
+	return nil
 }
 
 // ProbesRequireVerifyError is the refusal of server.probes.port beside

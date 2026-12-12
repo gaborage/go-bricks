@@ -21,6 +21,7 @@ import (
 	"github.com/gaborage/go-bricks/app"
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database/types"
+	"github.com/gaborage/go-bricks/internal/sysroute"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
@@ -33,12 +34,20 @@ func TestSchedulerModuleName(t *testing.T) {
 	assert.Equal(t, "scheduler", module.Name())
 }
 
-// TestSchedulerModuleRegisterRoutes verifies route registration (stub for Phase 4)
-func TestSchedulerModuleRegisterRoutes(t *testing.T) {
+// TestSchedulerModuleRegisterSystemRoutes verifies that nil parameters short-circuit
+// registration rather than panicking, that the module registers its routes only through the
+// app's system-route seam (it is no app.RouteRegisterer), and that the seam refuses a token the
+// framework did not mint: the zero value is the one a caller outside this module can write.
+func TestSchedulerModuleRegisterSystemRoutes(t *testing.T) {
 	module, _ := newTestScheduler(t, 5*time.Second)
 
-	// Nil parameters short-circuit registration rather than panicking
-	module.RegisterRoutes(nil, nil)
+	assert.NotPanics(t, func() { module.RegisterSystemRoutes(sysroute.Mint(), nil, nil) })
+	assert.PanicsWithValue(t, errUnmintedSystemRouteToken, func() {
+		module.RegisterSystemRoutes(sysroute.Token{}, nil, nil)
+	})
+
+	_, isRouteRegisterer := any(module).(app.RouteRegisterer)
+	assert.False(t, isRouteRegisterer, "the job API must reach the sys registrar, never the module registrar alone")
 }
 
 // TestJobExecutionFailure verifies job failures are tracked

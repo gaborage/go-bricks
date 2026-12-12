@@ -905,8 +905,8 @@ func startTenantApp(t *testing.T, store TenantStore, opts *Options) string {
 	})
 	base := fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.Port)
 	require.Eventually(t, func() bool {
-		code, _, err := fetch(probeRunClient(), base+"/health")
-		return err == nil && code == http.StatusOK
+		ans, err := fetch(probeRunClient(), http.MethodGet, base+"/health")
+		return err == nil && ans.code == http.StatusOK
 	}, probeRunDeadline, 10*time.Millisecond, "the listener never came up")
 	return base
 }

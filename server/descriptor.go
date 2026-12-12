@@ -47,8 +47,8 @@ type RouteDescriptor struct {
 // (server.probes.port, ADR-120).
 const ListenerProbes = "probes"
 
-// ListenerSys is RouteDescriptor.Listener for a route served on the sys listener, which serves
-// the routes registered through SysRootGroup and SysModuleGroup.
+// ListenerSys is RouteDescriptor.Listener for a route served on the sys listener
+// (server.sys.port), which serves the routes registered through SysRootGroup and SysModuleGroup.
 const ListenerSys = "sys"
 
 // formatHandlerID builds the canonical HandlerID for an application-listener route

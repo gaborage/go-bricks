@@ -25,9 +25,9 @@ Type-safe HTTP handler system with automatic binding, validation, and standardiz
 
 ### [ADR-002: Custom Base Path and Health Route Configuration](adr_002_base_path_and_health_routes.md)
 
-**Date:** 2025-09-15 | **Status:** Accepted
+**Date:** 2025-09-15 (amended 2026-12-12, ADR-188) | **Status:** Accepted
 
-Configurable base paths for all routes and customizable health check endpoints. Implements RouteRegistrar abstraction with intelligent path handling and nested group support.
+Configurable base paths for all routes and customizable health check endpoints. Implements RouteRegistrar abstraction with intelligent path handling and nested group support. Amended by ADR-188: with `server.sys.port` set, `/_sys/job` is served on the internal sys listener without the base path.
 
 **Key Benefits:** Deployment flexibility, infrastructure compatibility, automatic path inheritance
 
@@ -3248,7 +3248,7 @@ not a jose door, so a bearer denylist keys on `jti`.
 
 ### [ADR-187: A Loopback Grant Requires No Relay Marker](adr_187_loopback_grant_requires_no_relay_marker.md)
 
-**Date:** 2026-12-11 | **Status:** Accepted | **Breaking:** with an empty `scheduler.security.cidrallowlist`, `/_sys/job` admits exactly `127.0.0.1` and `::1`, where it admitted all of `127.0.0.0/8`; and on `/_sys/job` and the debug endpoints a request granted on a loopback address that carries a relay marker gets the surface's 403; and a CIDR entry with host bits in `scheduler.security.cidrallowlist`, `scheduler.security.trustedproxies` or `debug.trustedproxies` fails startup, where it was read as its wider network
+**Date:** 2026-12-11 (amended 2026-12-12, ADR-188) | **Status:** Accepted | **Breaking:** with an empty `scheduler.security.cidrallowlist`, `/_sys/job` admits exactly `127.0.0.1` and `::1`, where it admitted all of `127.0.0.0/8`; and on `/_sys/job` and the debug endpoints a request granted on a loopback address that carries a relay marker gets the surface's 403; and a CIDR entry with host bits in `scheduler.security.cidrallowlist`, `scheduler.security.trustedproxies` or `debug.trustedproxies` fails startup, where it was read as its wider network
 
 A same-host relay connects from a loopback peer, so relayed traffic looked like a local caller:
 an Istio sidecar (1.10+, default REDIRECT and PASSTHROUGH, IPv4) connects from `127.0.0.6`, which
@@ -3257,11 +3257,30 @@ gateway request on an unauthenticated job API. The default now admits exactly `1
 `::1`, and both `/_sys` controls refuse a loopback grant whose request carries `Forwarded`,
 `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Host`, `X-Forwarded-Proto` or `Via`, keyed on the
 granted address, with a rate-limited WARN naming the marker. No key turns it off. The guard is a
-heuristic: a relay from `127.0.0.1` that adds no marker passes; a loopback-bound `/_sys` listener
-is planned. An entry such as `127.0.0.1/8`, which `net.ParseCIDR` silently widened to
+heuristic: a relay from `127.0.0.1` that adds no marker passes; the loopback-bound `/_sys` listener
+is ADR-188. An entry such as `127.0.0.1/8`, which `net.ParseCIDR` silently widened to
 `127.0.0.0/8` and so undid the narrowing (or trusted the sidecar as a proxy), now fails startup
 in the three lenient keys; the runtime parsers, called directly, still widen it. Amends ADR-057 and ADR-080. See
 [migrations.md](migrations.md) `[C75.18]`, `[C75.19]`, `[C75.20]`.
+
+### [ADR-188: `/_sys` May Be Served on an Internal Loopback Listener](adr_188_sys_loopback_listener.md)
+
+**Date:** 2026-12-12 | **Status:** Accepted | **Breaking:** `scheduler.Module.RegisterRoutes` is gone, the module registers its routes through a framework-only seam and is no longer an `app.RouteRegisterer`; nothing else changes at the default `server.sys.port: 0`
+
+ADR-187's relay-marker guard is a heuristic: a same-host relay that connects from `127.0.0.1` and
+adds no marker is still a local caller while `/_sys` shares a port with module routes. An opt-in
+sys listener, `server.sys.port` with `server.sys.host` (default `127.0.0.1`, never the
+`server.host` fallback), serves the scheduler's job API and the debug endpoints on a second
+plain-HTTP listener, on the probe listener's pattern (ADR-120). The bind host must be a loopback
+IP literal, so a host name, `localhost` included, fails startup, and the port may equal neither
+`server.port` nor `server.probes.port`. One key moves both surfaces with no dual-serve: they are
+served without `server.path.base`, and the application listener answers 404 at the paths they
+would have had, for every method. The allowlists, the bearer token and the relay-marker guard
+stay on the routes; the rate limiter, tenant resolution and module global middleware do not run
+there. `Shutdown` drains the listener beside the application listener within the caller's
+context. The listener isolates by address, not by caller: anything that can open a loopback
+socket in its network namespace reaches it. Amends ADR-002 and ADR-187. See
+[migrations.md](migrations.md) `[C75.22]`.
 
 **Key Benefits:** the zero-config scheduler API no longer trusts a mesh sidecar as a local caller,
 and a relay marker can now only remove a loopback grant, never create one.
@@ -4086,7 +4105,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-187) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-188) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

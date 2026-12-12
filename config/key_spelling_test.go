@@ -245,6 +245,12 @@ func TestLoadRefusesCaseTwinsAcrossLayersEveryRun(t *testing.T) {
 			paths: "server.probes.PORT, server.probes.Port",
 		},
 		{
+			name:  "two_sys_port_spellings_in_one_layer",
+			files: map[string]string{testConfigFileYAML: "server:\n  sys:\n    Port: 9191\n    PORT: 9192\n"},
+			field: fieldServerSysPort,
+			paths: "server.sys.PORT, server.sys.Port",
+		},
+		{
 			name:  "empty_spelling_beside_a_value",
 			files: map[string]string{testConfigFileYAML: "server:\n  probes:\n    port: 9090\n    host: 127.0.0.2\n    Host: \"\"\n"},
 			field: fieldServerProbesHost,

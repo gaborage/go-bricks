@@ -604,9 +604,7 @@ func TestServerProbesPortRange(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			var cfgErr *ConfigError
-			require.ErrorAs(t, err, &cfgErr)
-			assert.Equal(t, "server.probes.port", cfgErr.Field)
+			requireTreeError(t, err, fieldServerProbesPort, "invalid value")
 		})
 	}
 }
@@ -749,5 +747,265 @@ func TestServerProbesRefuseRequireVerify(t *testing.T) {
 	t.Run("require_verify_without_probes_allowed", func(t *testing.T) {
 		cfg := mtlsServerConfig(tlsClientAuthRequireVerify, testClientCAFile, "")
 		assert.NoError(t, checkServer(&cfg))
+	})
+}
+
+// errSysHostNotLoopback is the tail of every server.sys.host refusal's message.
+const errSysHostNotLoopback = "is not a loopback IP address"
+
+// sysServerConfig returns a ServerConfig that satisfies every other checkServer check, with
+// server.port 8080 and server.probes.port 9090, so any error can only come from the sys keys.
+func sysServerConfig(sysHost string, sysPort int) ServerConfig {
+	cfg := probeServerConfig("0.0.0.0", 8080, "127.0.0.1", 9090)
+	cfg.Sys = SysConfig{Host: sysHost, Port: sysPort}
+	return cfg
+}
+
+// TestServerSysDisabledByDefault pins that the zero value disables the sys listener and binds
+// 127.0.0.1 when enabled, never server.host.
+func TestServerSysDisabledByDefault(t *testing.T) {
+	cfg := createValidServerConfig()
+	cfg.Host = "0.0.0.0"
+
+	require.NoError(t, checkServer(&cfg))
+	require.NoError(t, cfg.CheckSysListener())
+	assert.Equal(t, "127.0.0.1", cfg.EffectiveSysHost(), "never server.host")
+
+	cfg.Sys.Host = "::1"
+	assert.Equal(t, "::1", cfg.EffectiveSysHost())
+}
+
+// TestServerSysHostSpellings pins which bind hosts the sys listener accepts: loopback IP
+// literals, bracketed or not, including the IPv4-mapped form, which net.IP.IsLoopback accepts
+// and which binds as 127.0.0.1. A name, an unspecified address and any other address are
+// refused naming server.sys.host, whether or not the port enables the listener.
+func TestServerSysHostSpellings(t *testing.T) {
+	tests := []struct {
+		name    string
+		host    string
+		wantErr bool
+	}{
+		{name: "unset_takes_loopback", host: ""},
+		{name: "ipv4_loopback", host: "127.0.0.1"},
+		{name: "ipv4_loopback_block", host: "127.0.0.6"},
+		{name: "ipv4_loopback_block_top", host: "127.255.255.254"},
+		{name: "ipv6_loopback", host: "::1"},
+		{name: "bracketed_ipv6_loopback", host: "[::1]"},
+		{name: "ipv4_mapped_loopback", host: "::ffff:127.0.0.1"},
+		{name: "localhost_name", host: "localhost", wantErr: true},
+		{name: "other_name", host: "sys.internal", wantErr: true},
+		{name: "ipv4_unspecified", host: "0.0.0.0", wantErr: true},
+		{name: "ipv6_unspecified", host: "::", wantErr: true},
+		{name: "bracketed_ipv6_unspecified", host: "[::]", wantErr: true},
+		{name: "private_address", host: "10.0.0.5", wantErr: true},
+		{name: "ipv4_mapped_private", host: "::ffff:10.0.0.5", wantErr: true},
+		{name: "zoned_ipv6_loopback", host: "::1%lo0", wantErr: true},
+		{name: "whitespace", host: " ", wantErr: true},
+		{name: "padded_loopback", host: " 127.0.0.1", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, port := range []int{0, 9191} {
+				cfg := sysServerConfig(tt.host, port)
+
+				err := checkServer(&cfg)
+
+				if port > 0 {
+					assert.Equal(t, tt.wantErr, cfg.CheckSysListener() != nil, "validation and server.Start must apply one rule")
+				}
+				if !tt.wantErr {
+					require.NoError(t, err)
+					continue
+				}
+				requireTreeError(t, err, fieldServerSysHost, errSysHostNotLoopback)
+			}
+		})
+	}
+}
+
+// TestServerSysRefusalTexts pins every refusal's field and complete text: the field, the
+// message and the action. server.port 8080 and server.probes.port 9090 are refused whatever the
+// hosts.
+func TestServerSysRefusalTexts(t *testing.T) {
+	tests := []struct {
+		name    string
+		host    string
+		port    int
+		field   string
+		wantErr string
+	}{
+		{
+			name:  "non_loopback_host",
+			host:  "0.0.0.0",
+			port:  9191,
+			field: fieldServerSysHost,
+			wantErr: `config_invalid: server.sys.host "0.0.0.0" is not a loopback IP address ` +
+				`set server.sys.host to a loopback IP literal such as 127.0.0.1 or ::1, or remove it to bind 127.0.0.1`,
+		},
+		{
+			name:  "server_port",
+			port:  8080,
+			field: fieldServerSysPort,
+			wantErr: "config_invalid: server.sys.port 8080 is also server.port " +
+				"give server.sys.port a port of its own, distinct from server.port and server.probes.port",
+		},
+		{
+			name:  "probes_port",
+			port:  9090,
+			field: fieldServerSysPort,
+			wantErr: "config_invalid: server.sys.port 9090 is also server.probes.port " +
+				"give server.sys.port a port of its own, distinct from server.port and server.probes.port",
+		},
+		{
+			name:    "out_of_range",
+			port:    65536,
+			field:   fieldServerSysPort,
+			wantErr: "config_invalid: server.sys.port invalid value: 65536 must be one of: 0 (disabled), 1-65535",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := sysServerConfig(tt.host, tt.port)
+
+			err := checkServer(&cfg)
+
+			requireTreeError(t, err, tt.field, "")
+			assert.Equal(t, tt.wantErr, err.Error())
+		})
+	}
+}
+
+// TestServerSysHostRefusalRendering pins how a refused server.sys.host is shown: an IP literal
+// quoted, any other value through saferender.PlainToken, so a plain name stays readable while a
+// dotted name or a connection string is withheld (ADR-159).
+func TestServerSysHostRefusalRendering(t *testing.T) {
+	const password = "s3cr3t-pw"
+	tests := []struct {
+		name string
+		host string
+		want string
+	}{
+		{name: "ipv4_unspecified", host: "0.0.0.0", want: `"0.0.0.0" is not a loopback IP address`},
+		{name: "ipv4_private", host: "10.0.0.5", want: `"10.0.0.5" is not a loopback IP address`},
+		{name: "bracketed_ipv6_unspecified", host: "[::]", want: `"[::]" is not a loopback IP address`},
+		{name: "plain_name", host: "localhost", want: "localhost is not a loopback IP address"},
+		{name: "dotted_name", host: "db.internal", want: "<withheld: not a plain identifier, 11 bytes> is not a loopback IP address"},
+		{
+			name: "credential_url", host: "redis://:" + password + "@10.0.0.7:6379",
+			want: "<withheld: not a plain identifier, 32 bytes> is not a loopback IP address",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := sysServerConfig(tt.host, 9191)
+
+			err := checkServer(&cfg)
+
+			cfgErr := requireTreeError(t, err, fieldServerSysHost, errSysHostNotLoopback)
+			assert.Equal(t, tt.want, cfgErr.Message)
+			assert.NotContains(t, err.Error(), password)
+		})
+	}
+}
+
+// TestServerSysPortRangeAndCollisions pins server.sys.port's domain and its strict same-port
+// rule beyond the inputs TestServerSysRefusalTexts pins: 0 disables the listener, 1..65535
+// enables it, a negative port is refused, a colliding port is refused even on a distinct
+// loopback host, and a disabled probe listener's 0 never collides.
+func TestServerSysPortRangeAndCollisions(t *testing.T) {
+	tests := []struct {
+		name      string
+		host      string
+		port      int
+		probePort int
+		wantErr   bool
+	}{
+		{name: "zero_disables", port: 0, probePort: 9090},
+		{name: "minimum", port: 1, probePort: 9090},
+		{name: "maximum", port: 65535, probePort: 9090},
+		{name: "own_port", port: 9191, probePort: 9090},
+		{name: "negative", port: -1, probePort: 9090, wantErr: true},
+		{name: "server_port_distinct_hosts", host: "127.0.0.2", port: 8080, probePort: 9090, wantErr: true},
+		{name: "probes_port_distinct_hosts", host: "::1", port: 9090, probePort: 9090, wantErr: true},
+		{name: "probes_disabled", port: 9191, probePort: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := sysServerConfig(tt.host, tt.port)
+			cfg.Probes.Port = tt.probePort
+
+			err := checkServer(&cfg)
+
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			requireTreeError(t, err, fieldServerSysPort, "")
+		})
+	}
+}
+
+// TestLoadServerSysFromYAMLAndEnv pins the delivery of both sys keys: off by default, read from
+// YAML and from SERVER_SYS_PORT and SERVER_SYS_HOST, and judged on the Load path.
+func TestLoadServerSysFromYAMLAndEnv(t *testing.T) {
+	cfg, err := loadConfigFixture(t, nil, nil)
+	require.NoError(t, err)
+	assert.Zero(t, cfg.Server.Sys.Port, "the sys listener is opt-in")
+	assert.Empty(t, cfg.Server.Sys.Host)
+
+	cfg, err = loadDeliveredEmptyFixture(t, "server:\n  sys:\n    port: 9191\n    host: \"::1\"\n", nil)
+	require.NoError(t, err)
+	assert.Equal(t, 9191, cfg.Server.Sys.Port)
+	assert.Equal(t, "::1", cfg.Server.EffectiveSysHost())
+
+	cfg, err = loadConfigFixture(t, nil, map[string]string{
+		"SERVER_SYS_PORT": "9191",
+		"SERVER_SYS_HOST": "127.0.0.1",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 9191, cfg.Server.Sys.Port)
+	assert.Equal(t, "127.0.0.1", cfg.Server.Sys.Host)
+
+	_, err = loadConfigFixture(t, nil, map[string]string{"SERVER_SYS_PORT": "9191", "SERVER_SYS_HOST": "localhost"})
+	requireTreeError(t, err, fieldServerSysHost, errSysHostNotLoopback)
+
+	// The default server.port is 8080.
+	_, err = loadConfigFixture(t, nil, map[string]string{"SERVER_SYS_PORT": "8080"})
+	requireTreeError(t, err, fieldServerSysPort, "is also server.port")
+}
+
+// TestLoadServerSysHostDeliveredEmptyBindsLoopback pins why server.sys.host is not a
+// delivered-empty rejecting key: an empty value takes the loopback default, which widens
+// nothing. A whitespace-only value is no loopback literal and is refused.
+func TestLoadServerSysHostDeliveredEmptyBindsLoopback(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		env  map[string]string
+	}{
+		{name: "env_empty", env: map[string]string{"SERVER_SYS_PORT": "9191", "SERVER_SYS_HOST": ""}},
+		{name: "yaml_empty_string", yaml: "server:\n  sys:\n    port: 9191\n    host: \"\"\n"},
+		{name: "yaml_bare_null", yaml: "server:\n  sys:\n    port: 9191\n    host:\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadDeliveredEmptyFixture(t, tt.yaml, tt.env)
+
+			require.NoError(t, err)
+			assert.Equal(t, 9191, cfg.Server.Sys.Port)
+			assert.Empty(t, cfg.Server.Sys.Host)
+			assert.Equal(t, "127.0.0.1", cfg.Server.EffectiveSysHost())
+		})
+	}
+
+	t.Run("env_whitespace", func(t *testing.T) {
+		_, err := loadConfigFixture(t, nil, map[string]string{"SERVER_SYS_PORT": "9191", "SERVER_SYS_HOST": "  "})
+
+		requireTreeError(t, err, fieldServerSysHost, errSysHostNotLoopback)
 	})
 }
