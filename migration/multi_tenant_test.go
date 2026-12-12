@@ -21,6 +21,7 @@ import (
 
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database"
+	"github.com/gaborage/go-bricks/internal/saferender"
 	"github.com/gaborage/go-bricks/logger"
 	testconsts "github.com/gaborage/go-bricks/testing"
 )
@@ -1457,7 +1458,8 @@ func TestMigrateAllRefusesAnUnsupportedTenantType(t *testing.T) {
 					res, runs := runFleetWith(t, fm, []string{"t1", "t2"}, cfgs, nil, action)
 					require.Len(t, res.Results, 2)
 					require.ErrorIs(t, res.Results[0].Err, ErrUnsupportedDatabaseType)
-					assert.Equal(t, tc.dbType, res.Results[0].Vendor)
+					assert.Equal(t, saferender.PlainToken(tc.dbType), res.Results[0].Vendor)
+					assert.NotContains(t, fmt.Sprintf("%+v", res), typeEchoSecret)
 					require.NoError(t, res.Results[1].Err, "a valid sibling still runs")
 					assert.Equal(t, 1, runs, "the refused tenant starts no Flyway process")
 					require.ErrorIs(t, res.Verdict(), ErrFleetSplit)

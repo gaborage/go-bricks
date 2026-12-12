@@ -9,6 +9,7 @@ import (
 	"github.com/gaborage/go-bricks/database/internal/tracking"
 	"github.com/gaborage/go-bricks/database/oracle"
 	"github.com/gaborage/go-bricks/database/postgresql"
+	"github.com/gaborage/go-bricks/internal/saferender"
 	"github.com/gaborage/go-bricks/logger"
 )
 
@@ -40,7 +41,7 @@ func NewConnection(cfg *config.DatabaseConfig, log logger.Logger) (Interface, er
 	case Oracle:
 		conn, err = oracle.NewConnection(cfg, log)
 	default:
-		return nil, fmt.Errorf("unsupported database type: %q (supported: postgresql, oracle)", cfg.Type)
+		return nil, fmt.Errorf("unsupported database type: %q (supported: postgresql, oracle)", saferender.PlainToken(cfg.Type))
 	}
 
 	if err != nil {
@@ -69,7 +70,7 @@ func NewConnection(cfg *config.DatabaseConfig, log logger.Logger) (Interface, er
 func ValidateDatabaseType(dbType string) error {
 	supportedTypes := GetSupportedDatabaseTypes()
 	if !slices.Contains(supportedTypes, dbType) {
-		return fmt.Errorf("unsupported database type: %q (supported: %v)", dbType, supportedTypes)
+		return fmt.Errorf("unsupported database type: %q (supported: %v)", saferender.PlainToken(dbType), supportedTypes)
 	}
 	return nil
 }

@@ -299,7 +299,7 @@ func normalizeSource(cfg *SourceConfig) {
 // every mode (ADR-125).
 func validateSourceConfig(cfg *SourceConfig) error {
 	if cfg.Type != SourceTypeStatic && cfg.Type != SourceTypeDynamic {
-		return NewInvalidFieldError("source.type", fmt.Sprintf(errNotSupportedFmt, cfg.Type), []string{"static", "dynamic"})
+		return NewInvalidFieldError("source.type", notSupported(cfg.Type), []string{"static", "dynamic"})
 	}
 	return nil
 }

@@ -51,7 +51,7 @@ func checkMessaging(cfg *MessagingConfig, multitenant bool) error {
 
 	if cfg.Tenancy != TenancyPerTenant && cfg.Tenancy != TenancyShared {
 		return NewInvalidFieldError("messaging.tenancy",
-			fmt.Sprintf(errNotSupportedFmt, cfg.Tenancy),
+			notSupported(cfg.Tenancy),
 			[]string{TenancyPerTenant, TenancyShared})
 	}
 

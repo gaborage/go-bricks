@@ -59,7 +59,7 @@ func checkCache(cfg *CacheConfig) error {
 func checkCacheType(cfg *CacheConfig) error {
 	validTypes := []string{CacheTypeRedis}
 	if !slices.Contains(validTypes, cfg.Type) {
-		return NewInvalidFieldError("cache.type", fmt.Sprintf(errNotSupportedFmt, cfg.Type), validTypes)
+		return NewInvalidFieldError("cache.type", notSupported(cfg.Type), validTypes)
 	}
 	return nil
 }

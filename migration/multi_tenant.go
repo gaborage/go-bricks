@@ -11,6 +11,7 @@ import (
 
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database"
+	"github.com/gaborage/go-bricks/internal/saferender"
 	"github.com/gaborage/go-bricks/logger"
 )
 
@@ -51,7 +52,8 @@ type TenantLister interface {
 type TenantResult struct {
 	TenantID string
 	// Vendor is the vendor the tenant ran with: its type, or the runner's when that is
-	// empty. Empty when neither is set or the config could not be resolved.
+	// empty. Empty when neither is set or the config could not be resolved. A value that is
+	// not a plain identifier is withheld (saferender.PlainToken), never echoed.
 	Vendor   string
 	Err      error
 	Duration time.Duration
@@ -300,7 +302,7 @@ func duplicateTargetError(tenantID, owner string) error {
 
 func undeliverableIdentityError(tenantID, vendor string) error {
 	return fmt.Errorf("%w: tenant %q has type %q; set its type to %q or %q",
-		ErrMigratorIdentityUndeliverable, tenantID, vendor, config.PostgreSQL, config.Oracle)
+		ErrMigratorIdentityUndeliverable, tenantID, saferender.PlainToken(vendor), config.PostgreSQL, config.Oracle)
 }
 
 func validateMigratorIdentity(identity *MigratorIdentity) error {
@@ -510,7 +512,7 @@ func runOne(
 		return res
 	}
 	vendor := dbVendor(dbCfg, migrator.config.Database.Type)
-	res.Vendor = vendor
+	res.Vendor = saferender.PlainToken(vendor)
 	if identity := opts.MigratorIdentity; identity != nil {
 		if !deliversEnvironment(vendor) {
 			res.Err = undeliverableIdentityError(tenantID, vendor)

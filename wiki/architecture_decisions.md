@@ -2706,7 +2706,7 @@ exported builder loses six names that duplicated the Filter doors under weaker r
 
 ### [ADR-159: One Credential-URL Posture](adr_159_one_credential_url_posture.md)
 
-**Date:** 2026-10-28 (amended 2026-11-09, #2262) | **Status:** Accepted
+**Date:** 2026-10-28 (amended 2026-11-09, #2262; 2026-12-11) | **Status:** Accepted
 
 `internal/credurl` is the one credential-URL renderer, and `Redact` gives its posture: scheme,
 host, port and path kept, the password `xxxxx`, the username kept only beside a non-empty password
@@ -2721,7 +2721,9 @@ now runs to the last `@` after `://`, across the `#` url.Parse cut on the `*url.
 all after it masked when a `?` precedes it, and a rejected URL with no `@` is masked from its first
 `:` to the end of its authority. Input without a
 scheme separator renders `xxxxx`. Refusing a misparsed URL before the dial is left open. See
-[migrations.md](migrations.md) `[C73.18]`.
+[migrations.md](migrations.md) `[C73.18]`. Amended 2026-12-11: a value an enum-valued config key
+refuses (`database.type`, `cache.type`, …) is echoed only when it is a plain identifier,
+`[C75.21]`.
 
 Amended 2026-11-09 (#2274, #2272, #2271, #2273): a URL url.Parse rejects, or reads with no host,
 renders whole as `xxxxx` at every door, the error doors included, so the rejected-without-`@` rule

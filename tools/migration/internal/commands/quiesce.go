@@ -324,7 +324,7 @@ func resolveControlPlaneConfig(ctx context.Context, provider database.DBConfigPr
 		return nil, fmt.Errorf("resolve control-plane db config for %q: provider returned no configuration", tenant)
 	}
 	if dbCfg.Type != "" && dbCfg.Type != config.PostgreSQL {
-		return nil, fmt.Errorf("quiesce is PostgreSQL-only in v1; control-plane target is %q", dbCfg.Type)
+		return nil, errors.New("quiesce is PostgreSQL-only in v1; the control-plane target's type is not postgresql")
 	}
 	return dbCfg, nil
 }

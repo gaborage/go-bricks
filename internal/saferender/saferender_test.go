@@ -205,3 +205,54 @@ func TestJSONDecodeSummary(t *testing.T) {
 			JSONDecodeSummary(&json.UnmarshalTypeError{}, true))
 	})
 }
+
+func TestPlainToken(t *testing.T) {
+	const secret = "s3cr3t-marker"
+	dsn := "postgresql://user:" + secret + "@db.internal:5432/app"
+	atCap := strings.Repeat("a", plainTokenMaxLen)
+	tests := []struct {
+		name  string
+		input string
+		echo  bool
+	}{
+		{name: "empty", input: "", echo: true},
+		{name: "lowercase_alias", input: "postgres", echo: true},
+		{name: "mixed_case", input: "PostgreSQL", echo: true},
+		{name: "hyphenated", input: "aurora-postgresql", echo: true},
+		{name: "underscore_and_digits", input: "my_db_2", echo: true},
+		{name: "range_edges", input: "azAZ09-_", echo: true},
+		{name: "space_padded", input: " postgresql ", echo: true},
+		{name: "spaces_only", input: "  ", echo: true},
+		{name: "tab_padded", input: "\tpostgresql"},
+		{name: "newline_padded", input: "postgresql\n"},
+		{name: "carriage_return_padded", input: "postgresql\r"},
+		{name: "at_the_length_cap", input: atCap, echo: true},
+		{name: "one_past_the_length_cap", input: atCap + "a"},
+		{name: "padding_counts_toward_the_cap", input: " " + atCap},
+		{name: "inner_space", input: "postgres ql"},
+		{name: "colon", input: "a:b"},
+		{name: "slash", input: "a/b"},
+		{name: "at_sign", input: "a@b"},
+		{name: "equals", input: "a=b"},
+		{name: "dot", input: "a.b"},
+		{name: "below_digit_zero", input: "a/"},
+		{name: "above_digit_nine", input: "a:"},
+		{name: "below_upper_a", input: "a@"},
+		{name: "above_upper_z", input: "a["},
+		{name: "below_lower_a", input: "a`"},
+		{name: "above_lower_z", input: "a{"},
+		{name: "non_ascii", input: "postgré"},
+		{name: "url_dsn", input: dsn},
+		{name: "keyword_dsn", input: "host=db password=" + secret},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := PlainToken(tc.input)
+			if tc.echo {
+				assert.Equal(t, tc.input, got)
+				return
+			}
+			assert.Equal(t, fmt.Sprintf("<withheld: not a plain identifier, %d bytes>", len(tc.input)), got)
+		})
+	}
+}

@@ -519,3 +519,14 @@ func TestOpenControlPlaneDBRendersConnectFailureAsBefore(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveControlPlaneConfigDoesNotEchoTheRejectedType(t *testing.T) {
+	secret := fakePassword("type-echo")
+	provider := &stubProvider{cfg: &config.DatabaseConfig{Type: "postgresql://user:" + secret + "@db.internal:5432/app"}}
+
+	_, err := resolveControlPlaneConfig(t.Context(), provider, "")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "PostgreSQL-only in v1")
+	assert.NotContains(t, err.Error(), secret)
+}

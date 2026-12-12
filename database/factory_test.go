@@ -14,6 +14,7 @@ import (
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/logger"
+	testconsts "github.com/gaborage/go-bricks/testing"
 )
 
 const (
@@ -859,4 +860,17 @@ func TestNewConnectionHandlesEmptySchemaForPostgreSQL(t *testing.T) {
 	assert.IsType(t, &TrackedConnection{}, tracked)
 
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A connection string put under database.type carries the password, so no refusal may echo it.
+func TestRefusalsWithholdATypeThatIsNotAPlainIdentifier(t *testing.T) {
+	secret := testconsts.FakePassword("type-echo")
+	dsn := "postgresql://user:" + secret + "@db.internal:5432/app"
+	_, connErr := NewConnection(&config.DatabaseConfig{Type: dsn}, newTestLogger())
+
+	for name, err := range map[string]error{"validate": ValidateDatabaseType(dsn), "new_connection": connErr} {
+		require.Error(t, err, name)
+		assert.NotContains(t, err.Error(), secret, name)
+		assert.Contains(t, err.Error(), "withheld", name)
+	}
 }
