@@ -4,7 +4,7 @@ Repo-wide rules stay in the root [CLAUDE.md](../CLAUDE.md).
 
 ## Scheduler
 
-gocron-based job scheduling integrated with the module system. Lazy initialization, overlapping prevention, panic recovery, system APIs at `GET /_sys/job` and `POST /_sys/job/:jobId` (CIDR-restricted), OpenTelemetry instrumentation per job.
+gocron-based job scheduling integrated with the module system. Lazy initialization, overlapping prevention, panic recovery, system APIs at `GET /_sys/job` and `POST /_sys/job/:jobId` (CIDR-restricted; empty allowlist = exactly `127.0.0.1`/`::1`, and a loopback grant requires no relay marker, ADR-187), OpenTelemetry instrumentation per job.
 Jobs run in **UTC** by default; set `scheduler.timezone` (IANA name; `-` = host-local) to change the zone for all wall-clock schedules.
 
 Jobs implement `Executor` (`Execute(ctx JobContext) error` — JobContext gives JobID, TriggerType, Logger, DB, Messaging, Config) and register in `RegisterJobs(s app.JobRegistrar)` (full example in [llms.txt](../llms.txt)).

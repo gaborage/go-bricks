@@ -176,6 +176,66 @@ This is the opposite direction from the database pool rule in [Connection Pool I
 
 502s and 504s clustered in the minute a replica is removed have a different cause: the load balancer keeps routing to an instance that is shutting down. Endpoint removal or target deregistration takes it out of rotation; a `preStop` sleep keeps it serving until that update reaches the load balancer, and the deregistration delay drains the requests already in flight ([ADR-120](adr_120_internal_probe_listener_and_minimal_ready_body.md)).
 
+### 403 on `/_sys` behind a proxy or sidecar
+
+`/_sys/job` answers `403 Access denied: localhost-only` or `Access denied: IP not in allowlist`
+(the latter even when the address is in the list), or a debug endpoint answers `403 Access
+denied`, and the app logs:
+
+```text
+Loopback grant refused: request carries a relay marker
+  surface=scheduler  relay_marker=X-Forwarded-Proto  client_ip=127.0.0.1
+```
+
+(Message and fields only; the line's layout follows your log format.)
+
+**Cause:** the request reached the app from a loopback address through a proxy on the same host
+or pod, and carries a relay marker (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`,
+`X-Forwarded-Host`, `X-Forwarded-Proto` or `Via`). A loopback grant requires no relay marker
+([ADR-187](adr_187_loopback_grant_requires_no_relay_marker.md)). `relay_marker` names the first
+marker found, and `client_ip` is the address the allowlist
+granted. The line is written at most once a minute per surface, so a 403 without a fresh line can
+still be this. A debug refusal of this kind writes no `Debug endpoint access denied` line.
+
+A 403 `Access denied: localhost-only` with no such WARN and a `127.x` caller other than
+`127.0.0.1`, typically an Istio sidecar on IPv4 connecting from `127.0.0.6`, is the narrowed
+default instead: the empty `scheduler.security.cidrallowlist` admits exactly `127.0.0.1` and `::1`.
+
+**Fix**, per path (no key turns the check off):
+
+- List the real client range in `scheduler.security.cidrallowlist` or `debug.allowedips`, list the
+  proxy's address in `scheduler.security.trustedproxies` or `debug.trustedproxies`, and have the
+  proxy append `X-Forwarded-For`. The allowlist then judges the client, not the proxy. Trust only
+  a hop that itself appends the address it observed. The Istio inbound sidecar appends nothing,
+  so do not list `127.0.0.6`: under Istio REDIRECT on IPv4, reach `/_sys/job` from inside the pod
+  (below), and the debug endpoints with the bearer token.
+- For the debug endpoints, use `debug.bearertoken` and set `debug.allowedips: []` in YAML; with
+  both set, a request must pass both.
+- From the host or pod (`kubectl exec`, `kubectl port-forward`), call `127.0.0.1` directly and send
+  none of the six headers.
+
+`scheduler.security.cidrallowlist` takes CIDRs only (`127.0.0.1/32`, `::1/128`): a list of bare
+IPs fails startup with `no valid CIDR entries`, and bare entries in a mixed list are dropped with a
+WARN. An entry with host bits fails startup (next entry). See [migrations.md](migrations.md)
+`[C75.18]`, `[C75.19]`.
+
+### Startup fails: `has host bits set, which silently widens the allowed range`
+
+```text
+'127.0.0.1/8' has host bits set, which silently widens the allowed range to 127.0.0.0/8
+```
+
+**Cause:** an entry in `scheduler.security.cidrallowlist`, `scheduler.security.trustedproxies` or
+`debug.trustedproxies` whose address is not its prefix's network address. Go reads it as the whole
+network, so `127.0.0.1/8` (the form `ip addr` prints for loopback) allowlisted or trusted all of
+`127.0.0.0/8`, a mesh sidecar's `127.0.0.6` included. It fails whatever the other entries are, and
+whether or not the scheduler module or `debug.enabled` is in use.
+
+**Fix:** write what you meant: the single host with a full-length prefix (`127.0.0.1/32`,
+`::1/128`), or the network address (`127.0.0.0/8`). For a loopback range prefer the host; the
+whole range re-admits the sidecar ([ADR-187](adr_187_loopback_grant_requires_no_relay_marker.md),
+`[C75.20]`).
+
 ## Cache Issues
 
 ```bash

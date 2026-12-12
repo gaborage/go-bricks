@@ -29,7 +29,7 @@ log field, and to the migration run's `vendor` log field, `migration.vendor` aud
   (`database.tls.mode`, `server.tls.minversion`, `server.tls.clientauth`, the auth algorithm and
   the migration run's tenant TLS mode).
 
-See [migrations.md](migrations.md) `[C75.18]`.
+See [migrations.md](migrations.md) `[C75.21]`.
 
 ## Amendment (2026-11-09, #2274, #2272, #2271, #2273): a rejected or hostless URL renders whole as `xxxxx` at every door, and three more vendor echoes are masked
 

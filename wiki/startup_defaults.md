@@ -154,6 +154,17 @@ Under a tenant resolver that may read the path (`multitenant.resolver.type: path
 
 After `Start`, a consumer route, middleware-bearing group or family at or below a root panics at registration with an error matching `server.ErrDuplicateRoute` and `server.ErrRegistrationAfterStart`.
 
+## System Endpoint Access Defaults
+
+Both `/_sys` surfaces sit on the application listener and judge the address `server.ClientIP` returns:
+
+| Surface | Key | Default | Meaning |
+| --- | --- | --- | --- |
+| `/_sys/job` (scheduler) | `scheduler.security.cidrallowlist` | `[]` | localhost-only: exactly `127.0.0.1` and `::1`, not the rest of `127.0.0.0/8`; entries, when set, are CIDRs, and one with host bits (`127.0.0.1/8`) fails startup |
+| debug endpoints | `debug.allowedips` | `["127.0.0.1", "::1"]` | bare addresses or CIDRs without host bits; composes with `debug.bearertoken` when both are set |
+
+On both, a loopback grant requires no relay marker: a request granted on an address in `127.0.0.0/8` or `::1` that carries `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Host`, `X-Forwarded-Proto` or `Via` is refused with the surface's 403, and no key turns that off ([ADR-187](adr_187_loopback_grant_requires_no_relay_marker.md)). Behind a same-host proxy that appends `X-Forwarded-For`, allowlist the real client range and list the proxy in the matching `trustedproxies` key. `scheduler.security.trustedproxies` and `debug.trustedproxies` also refuse an entry with host bits at startup ([migrations.md](migrations.md) `[C75.20]`); see [scheduler.md](scheduler.md#system-api-access) and [troubleshooting.md](troubleshooting.md#403-on-_sys-behind-a-proxy-or-sidecar).
+
 ## Registration After Start
 
 `Server.Start` seals registration before anything else, whether or not it goes on to serve (a setup error, or a `Shutdown` before `Start`, count) ([ADR-179](adr_179_registration_sealed_at_start.md)). From then on a route (`Add`, `server.RegisterHandler` and the verb helpers), `Group` or `Use` (even with no middleware) on any registrar the server handed out, retained, fresh or inside a tenant-owned family, and a `RegisterGlobalMiddleware` that would install middleware, panic at the call site with an `error` matching `server.ErrRegistrationAfterStart` that names the call (`server: registration after Start: route GET /orders`, `... Group /admin`, `... Use /api`, `... RegisterGlobalMiddleware`), and change nothing: no route, descriptor, conflict, middleware or count. A late duplicate or reserved-method route panics too, instead of being recorded in `RouteConflicts()`. A registration racing `Start` lands whole before Start's duplicate and family checks or panics. `ModuleGroup()`, `RootGroup()`, `RegisterReadyHandler`, `RouteConflicts()` and an empty `RegisterGlobalMiddleware` stay callable. An `app`-built service registers everything before it starts.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gaborage/go-bricks/config"
+	"github.com/gaborage/go-bricks/internal/loopbackgrant"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/server"
 )
@@ -267,25 +268,26 @@ func (d *DebugHandlers) ipWhitelistMiddleware(trustedNets []*net.IPNet) server.M
 // engine's extractor trusts loopback, link-local and RFC1918 peers by default — correct for
 // throttling, too permissive for an allowlist an operator must opt into.
 func (d *DebugHandlers) createIPCheckHandler(whitelist *IPWhitelist, trustedNets []*net.IPNet) server.MiddlewareFunc {
+	guard := loopbackgrant.NewGuard(d.logger, "debug")
+
 	return func(c server.HandlerContext, next func() error) error {
 		clientIP := server.ClientIP(c.Request(), trustedNets)
-		if allowed, err := d.isIPAllowed(clientIP, whitelist); err != nil {
+		ip := net.ParseIP(clientIP)
+		if ip == nil {
 			return d.handleAccessDenied(clientIP, "invalid IP")
-		} else if !allowed {
+		}
+		if !whitelist.Contains(ip) {
 			return d.handleAccessDenied(clientIP, "IP not whitelisted")
+		}
+
+		// The guard writes its own rate-limited line, so this refusal skips
+		// handleAccessDenied and answers with the same body.
+		if guard.Refuses(c.Request(), ip) {
+			return server.NewForbiddenError("Access denied")
 		}
 
 		return next()
 	}
-}
-
-// isIPAllowed checks if a client IP string is allowed by the whitelist
-func (d *DebugHandlers) isIPAllowed(clientIP string, whitelist *IPWhitelist) (bool, error) {
-	ip := net.ParseIP(clientIP)
-	if ip == nil {
-		return false, fmt.Errorf("invalid IP format: %s", clientIP)
-	}
-	return whitelist.Contains(ip), nil
 }
 
 // handleAccessDenied logs the denial and returns a forbidden error

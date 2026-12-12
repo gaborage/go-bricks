@@ -81,6 +81,24 @@ func TestCIDRMiddlewareLocalhostOnly(t *testing.T) {
 			expectAllowed: true,
 		},
 		{
+			name:          "allows_ipv4_mapped_localhost",
+			remoteAddr:    "[::ffff:127.0.0.1]:12345",
+			expectAllowed: true,
+		},
+		{
+			// A mesh sidecar's source address, not a local caller (ADR-187).
+			name:          "blocks_loopback_range_address_other_than_localhost",
+			remoteAddr:    "127.0.0.6:12345",
+			expectAllowed: false,
+			expectMessage: msgAccessDeniedLocalhost,
+		},
+		{
+			name:          "blocks_top_of_loopback_range",
+			remoteAddr:    "127.255.255.254:12345",
+			expectAllowed: false,
+			expectMessage: msgAccessDeniedLocalhost,
+		},
+		{
 			name:          "blocks_external_ip",
 			remoteAddr:    "192.168.1.100:12345",
 			expectAllowed: false,
@@ -583,4 +601,76 @@ func captureStdout(t *testing.T, fn func()) string {
 	require.NoError(t, wp.Close())
 	require.NoError(t, <-readDone)
 	return string(data)
+}
+
+// TestCIDRMiddlewareLoopbackGrantRefusesRelayMarker verifies a loopback grant is refused when
+// the request carries a relay marker, and that every other grant is untouched (ADR-187).
+func TestCIDRMiddlewareLoopbackGrantRefusesRelayMarker(t *testing.T) {
+	const (
+		loopbackRange = "127.0.0.0/8"
+		sidecarAddr   = "127.0.0.6:12345"
+		xfp           = "X-Forwarded-Proto"
+	)
+	tests := []struct {
+		name           string
+		allowlist      []string
+		trustedProxies []string
+		remoteAddr     string
+		headers        map[string]string
+		expectAllowed  bool
+		expectMessage  string
+	}{
+		{name: "default_refuses_x_forwarded_proto", remoteAddr: testLocalhostAddr, headers: map[string]string{xfp: "https"}, expectMessage: msgAccessDeniedLocalhost},
+		{name: "default_refuses_marker_on_ipv6_localhost", remoteAddr: "[::1]:12345", headers: map[string]string{xfp: "https"}, expectMessage: msgAccessDeniedLocalhost},
+		{name: "default_refuses_marker_with_empty_value", remoteAddr: testLocalhostAddr, headers: map[string]string{"Via": ""}, expectMessage: msgAccessDeniedLocalhost},
+		{name: "default_allows_unrelated_header", remoteAddr: testLocalhostAddr, headers: map[string]string{"X-Request-Id": "abc"}, expectAllowed: true},
+		{name: "written_loopback_range_still_grants_without_marker", allowlist: []string{loopbackRange}, remoteAddr: sidecarAddr, expectAllowed: true},
+		{name: "written_loopback_range_refuses_marker", allowlist: []string{loopbackRange}, remoteAddr: sidecarAddr, headers: map[string]string{xfp: "http"}, expectMessage: msgAccessDeniedAllowlist},
+		{
+			name:          "whole_family_entry_refuses_marker_on_loopback_peer",
+			allowlist:     []string{"0.0.0.0/0"},
+			remoteAddr:    testLocalhostAddr,
+			headers:       map[string]string{"Via": "1.1 relay"},
+			expectMessage: msgAccessDeniedAllowlist,
+		},
+		{
+			name:           "trusted_loopback_proxy_naming_allowlisted_client_is_untouched",
+			allowlist:      []string{testAllowList},
+			trustedProxies: []string{"127.0.0.1/32"},
+			remoteAddr:     testLocalhostAddr,
+			headers:        map[string]string{"X-Forwarded-For": "10.2.3.4", xfp: "https"},
+			expectAllowed:  true,
+		},
+		{
+			name:           "trusted_loopback_proxy_whose_chain_resolves_to_the_peer_is_refused",
+			allowlist:      []string{loopbackRange, testAllowList},
+			trustedProxies: []string{"127.0.0.1/32"},
+			remoteAddr:     testLocalhostAddr,
+			headers:        map[string]string{"X-Forwarded-For": "127.0.0.1"},
+			expectMessage:  msgAccessDeniedAllowlist,
+		},
+		{
+			name:          "non_loopback_grant_ignores_markers_as_before",
+			allowlist:     []string{testAllowList},
+			remoteAddr:    testPrivateAddr,
+			headers:       map[string]string{"X-Forwarded-For": "203.0.113.7", "Via": "1.1 relay"},
+			expectAllowed: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := CIDRMiddleware(nil, tt.allowlist, tt.trustedProxies)
+
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/test", http.NoBody)
+			req.RemoteAddr = tt.remoteAddr
+			for k, v := range tt.headers {
+				req.Header.Set(k, v)
+			}
+
+			nextCalled, err := invokeCIDRMiddleware(mw, req)
+
+			assertCIDRDecision(t, nextCalled, err, tt.expectAllowed, tt.expectMessage)
+		})
+	}
 }

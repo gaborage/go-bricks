@@ -39,3 +39,10 @@ func TestValidateDebugTrustedProxiesAcceptsValidCases(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateDebugTrustedProxiesRejectsHostBits(t *testing.T) {
+	err := checkDebug(&DebugConfig{TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1/8"}})
+	assertValidationError(t, err, "debug.trustedproxies")
+	require.ErrorContains(t, err, "host bits set")
+	assert.ErrorContains(t, err, "127.0.0.0/8")
+}

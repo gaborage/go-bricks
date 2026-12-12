@@ -20,7 +20,7 @@ GOSEC_DIR := $(CURDIR)/.tools/gosec-$(GOSEC_VERSION)
 GOSEC_BIN := $(GOSEC_DIR)/gosec
 # Keep in sync with the other module's Makefile and CI (ci-v2.yml golangci-lint-action version).
 # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
-GOLANGCI_LINT_VERSION := v2.15.0
+GOLANGCI_LINT_VERSION := v2.16.0
 # renovate: datasource=go depName=github.com/go-gremlins/gremlins
 GREMLINS_VERSION := v0.8.0
 # renovate: datasource=npm depName=markdownlint-cli2

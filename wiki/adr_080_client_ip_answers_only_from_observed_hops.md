@@ -4,6 +4,18 @@
 - **Date**: 2026-08-21
 - **Related**: [ADR-057](adr_057_trusted_proxy_ip_extraction.md) (the decision this COMPLETES; its comparison table is retired in the amendment there) · [ADR-043](adr_043_forwarded_client_cert.md) (trust is never derived from source IP or `X-Forwarded-For`) · [ADR-049](adr_049_debug_endpoints_fail_closed.md) (the fail-closed debug gate this defect walked past — see "Why ADR-049 did not catch this") · [ADR-015](adr_015_echo_v5_migration.md) (recorded the surviving fallback without justifying it; corrected in this change)
 
+> **Amended (2026-12-11, by [ADR-187](adr_187_loopback_grant_requires_no_relay_marker.md)):** the
+> answer `server.ClientIP` gives is no longer the whole access decision when it is a loopback
+> address. The scheduler CIDR middleware and the `debug.allowedips` check refuse a loopback grant
+> whose request carries a relay marker (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`,
+> `X-Forwarded-Host`, `X-Forwarded-Proto`, `Via`), keyed on the granted address, so a chain this
+> ADR answers with a loopback peer is refused while a trusted loopback proxy naming a non-loopback
+> client is not. The scheduler's empty-allowlist default ("localhost-only" below) now means exactly
+> `127.0.0.1` and `::1`, not all of `127.0.0.0/8`. The lenient partial-invalid tolerance below no
+> longer covers an entry with host bits: in `debug.trustedproxies`,
+> `scheduler.security.trustedproxies` and `scheduler.security.cidrallowlist` it fails startup,
+> since `127.0.0.1/8` was read as `127.0.0.0/8` (`[C75.18]`, `[C75.19]`, `[C75.20]`).
+
 ## Context
 
 `server.ClientIP(r, trustedProxies)` derives the address used by the framework's two

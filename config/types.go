@@ -810,11 +810,13 @@ type DebugConfig struct {
 	PathPrefix string   `koanf:"pathprefix" json:"pathprefix" yaml:"pathprefix" toml:"pathprefix" mapstructure:"pathprefix"` // URL path prefix for debug endpoints
 	AllowedIPs []string `koanf:"allowedips" json:"allowedips" yaml:"allowedips" toml:"allowedips" mapstructure:"allowedips"` // List of allowed IP addresses/CIDRs
 	// TrustedProxies holds CIDR ranges of reverse proxies trusted to set X-Forwarded-For.
-	// X-Real-IP is never honored (ADR-057, completed by ADR-080), and a default route is
-	// rejected at startup.
+	// X-Real-IP is never honored (ADR-057, completed by ADR-080), and a default route or
+	// an entry with host bits (ADR-187) is rejected at startup.
 	// When empty (the default), proxy headers are IGNORED and the immediate peer
 	// IP is used for the AllowedIPs check — so the allowlist cannot be bypassed by spoofing
 	// X-Forwarded-For. Only set this to the CIDRs of proxies actually in front of the service.
+	// Ignored is not the same as harmless to carry: an AllowedIPs grant to a loopback
+	// address is refused when the request carries a relay marker (ADR-187).
 	TrustedProxies []string             `koanf:"trustedproxies" json:"trustedproxies" yaml:"trustedproxies" toml:"trustedproxies" mapstructure:"trustedproxies"`
 	BearerToken    string               `koanf:"bearertoken" json:"bearertoken" yaml:"bearertoken" toml:"bearertoken" mapstructure:"bearertoken"`
 	Endpoints      DebugEndpointsConfig `koanf:"endpoints" json:"endpoints" yaml:"endpoints" toml:"endpoints" mapstructure:"endpoints"` // Individual endpoint settings
@@ -1052,14 +1054,21 @@ type SchedulerConfig struct {
 // SchedulerSecurityConfig holds security settings for scheduler system APIs.
 type SchedulerSecurityConfig struct {
 	// CIDRAllowlist holds CIDR ranges allowed to access /_sys/job* endpoints.
-	// Empty list = localhost-only access (127.0.0.1, ::1).
-	// Non-empty list = restrict to matching IP ranges only.
+	// Empty list = localhost-only access: exactly 127.0.0.1 and ::1, not the rest of
+	// 127.0.0.0/8 (ADR-187).
+	// Non-empty list = restrict to matching IP ranges only. Entries are CIDRs; a bare
+	// IP is invalid here, and an entry with host bits (127.0.0.1/8) fails startup
+	// instead of widening to its network.
+	// Either way, a grant to a loopback address is refused when the request carries a
+	// relay marker (Forwarded, X-Forwarded-For, X-Real-IP, X-Forwarded-Host,
+	// X-Forwarded-Proto, Via).
 	CIDRAllowlist []string `koanf:"cidrallowlist" json:"cidrallowlist" yaml:"cidrallowlist" toml:"cidrallowlist" mapstructure:"cidrallowlist"`
 
 	// TrustedProxies holds CIDR ranges of trusted reverse proxies.
 	// X-Forwarded-For is ONLY honored if the immediate peer matches one of these CIDR
 	// ranges. Empty list = do not trust any proxy headers. X-Real-IP is never honored
-	// (ADR-057, completed by ADR-080). A default route is rejected at startup.
+	// (ADR-057, completed by ADR-080). A default route is rejected at startup, and so
+	// is an entry with host bits (ADR-187).
 	TrustedProxies []string `koanf:"trustedproxies" json:"trustedproxies" yaml:"trustedproxies" toml:"trustedproxies" mapstructure:"trustedproxies"`
 }
 
