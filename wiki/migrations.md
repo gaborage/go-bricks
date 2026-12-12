@@ -18395,13 +18395,16 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C75.21] A refused config value is quoted only when it is a plain identifier · silent-behavior · when: match
 
-- detect: `git grep -nE "is not supported|unsupported database type|db_type|PostgreSQL-only in v1" -- '*.go' '*.yaml' '*.yml' '*.json' '*.sh'`
-  over your own modules and your alerting, log-query and dashboard definitions, then keep only
-  hits that read the QUOTED VALUE out of one of these texts. Also
-  `git grep -nE '[.]Vendor([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])vendor([^A-Za-z0-9_]|$)' -- '*.go' '*.yaml' '*.yml' '*.json' '*.sh'`
-  for code, alerts and queries that read `TenantResult.Vendor`, the `migration.vendor` audit
-  attribute or the migration run's `vendor` log field (the lower-case alternative matches both
-  of the last two).
+- detect: `git grep -nE "is not supported|unsupported database type|db_type|PostgreSQL-only in v1"`
+  in every repository that holds your own modules or your alerting, log-query and dashboard
+  definitions. The command carries no pathspec on purpose: it reads every tracked file, whatever
+  its extension. Search the observability backend too for definitions kept outside a repository.
+  Keep only hits that read the QUOTED VALUE out of one of these texts. Also
+  `git grep -nE '[.]Vendor([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])vendor([^A-Za-z0-9_]|$)'`
+  in the same places, for code, alerts and queries that read `TenantResult.Vendor`, the
+  `migration.vendor` audit attribute or the migration run's `vendor` log field (the lower-case
+  alternative matches both of the last two); drop hits on an unrelated `vendor`, such as a Go
+  `vendor/` tree.
 - gate: match = a test, alert or log query expects one of those texts, `TenantResult.Vendor`,
   the `migration.vendor` attribute or the `vendor` log field to carry a value that is
   longer than 32 bytes or holds a character other than an ASCII letter, a digit, `-` or `_`
