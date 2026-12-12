@@ -588,31 +588,41 @@ func TestServerProbeStopOverrunClosesAndWarns(t *testing.T) {
 	ready, arrived, release := heldHandler(t)
 	srv.RegisterReadyHandler(ready)
 	srv.probes.stopBudget = 50 * time.Millisecond
-	entry := requireSideStopOverrunWarns(context.Background(), t, srv, log, srv.probes, testReadyRoute, arrived, release, probeStopOverrunMsg)
+	entry := requireSideStopOverrunWarns(context.Background(), t,
+		sideStopOverrun{srv, log, srv.probes, testReadyRoute, arrived, release, probeStopOverrunMsg})
 	assert.Contains(t, entry.fields, "budget", "the detached stop budget is on the line")
 }
 
-// requireSideStopOverrunWarns starts srv and holds a request to path on l, whose handler
-// signals arrived and returns once release runs. It fails unless Shutdown(shutdownCtx), whose
-// stop of l overruns, succeeds, logs overrunMsg as a WARN, cuts the held request off and
-// closes l's errs.
-func requireSideStopOverrunWarns(shutdownCtx context.Context, t *testing.T, srv *Server, log *testLogger, l *sideListener,
-	path string, arrived <-chan struct{}, release func(), overrunMsg string,
-) *testLogEntry {
-	t.Helper()
-	errCh := startServer(srv)
-	waitForServerReady(t, srv)
-	held := sendAsync(listenerURL(l.boundAddr(), path))
-	awaitArrival(t, arrived, held)
+// sideStopOverrun is one stop-overrun case: srv logs to log, and a request to path on l is held
+// by a handler that signals arrived and returns once release runs. overrunMsg is l's WARN.
+type sideStopOverrun struct {
+	srv        *Server
+	log        *testLogger
+	l          *sideListener
+	path       string
+	arrived    <-chan struct{}
+	release    func()
+	overrunMsg string
+}
 
-	require.NoError(t, srv.Shutdown(shutdownCtx), "a side listener overrunning its stop alone is not a Shutdown error")
-	entry := findLogEntry(log.logEntries(), overrunMsg)
+// requireSideStopOverrunWarns starts c.srv and holds a request on c.l. It fails unless
+// Shutdown(shutdownCtx), whose stop of c.l overruns, succeeds, logs c.overrunMsg as a WARN,
+// cuts the held request off and closes c.l's errs.
+func requireSideStopOverrunWarns(shutdownCtx context.Context, t *testing.T, c sideStopOverrun) *testLogEntry {
+	t.Helper()
+	errCh := startServer(c.srv)
+	waitForServerReady(t, c.srv)
+	held := sendAsync(listenerURL(c.l.boundAddr(), c.path))
+	awaitArrival(t, c.arrived, held)
+
+	require.NoError(t, c.srv.Shutdown(shutdownCtx), "a side listener overrunning its stop alone is not a Shutdown error")
+	entry := findLogEntry(c.log.logEntries(), c.overrunMsg)
 	require.NotNil(t, entry)
 	assert.Equal(t, "warn", entry.level)
 	require.Error(t, <-held, "Close cuts the held request off")
-	release()
+	c.release()
 	require.NoError(t, <-errCh)
-	requireErrorsClosed(t, l.errs, l.pathsListener)
+	requireErrorsClosed(t, c.l.errs, c.l.pathsListener)
 	return entry
 }
 

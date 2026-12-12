@@ -127,9 +127,7 @@ func (s *Server) startSideListeners() (closeAll func(), err error) {
 		}
 		closeNow, startErr := s.startSideListener(l)
 		if startErr != nil {
-			if !s.stopping.Load() {
-				closeAll()
-			}
+			s.closeUnlessStopping(closeAll)
 			for _, unserved := range sides[i:] {
 				unserved.closeErrs()
 			}
@@ -138,6 +136,18 @@ func (s *Server) startSideListeners() (closeAll func(), err error) {
 		closers = append(closers, closeNow)
 	}
 	return closeAll, nil
+}
+
+// closeUnlessStopping runs closeAll, which closes side listeners at once, unless a Shutdown has
+// latched stopping and so owns them. The read and the close share lifecycleMu with that latch:
+// a Shutdown that latched between an unlocked read and the close would have loaded listeners
+// it means to drain and found them closed underneath it.
+func (s *Server) closeUnlessStopping(closeAll func()) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if !s.stopping.Load() {
+		closeAll()
+	}
 }
 
 // startSideListener binds and serves l and returns what closes it at once. The caller closes
