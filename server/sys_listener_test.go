@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -685,48 +686,90 @@ func TestServerShutdownVetoingSysStoreLeavesProbeListenerToShutdown(t *testing.T
 	requireFreePort(t, srv.ProbeBoundAddr().String())
 }
 
-// TestServerStartRefusesSysListenerConfig pins the Start-time re-check for a Go-assembled config
-// that skipped validation: with server.sys.port set, a non-loopback bind host or a port another
-// listener of this server uses refuses Start before any bind, naming the key, and closes every
-// side listener's error channel. The sys rule runs before the probe checks, so it wins when both
-// would refuse.
+// TestServerStartRefusesSysListenerConfig pins the Start-time refusals for a Go-assembled config
+// that skipped validation: New judges the whole server.sys rule at every port, so a port outside
+// 0..65535, a set non-loopback host even at port 0, a non-loopback bind host or a port another
+// listener uses refuses Start before any bind with the error config validation gives, and a
+// server.port or server.probes.port changed onto the sys port after New is refused too. Every
+// side listener's error channel closes. The sys rule runs before the probe checks, so it wins
+// when both would refuse.
 func TestServerStartRefusesSysListenerConfig(t *testing.T) {
 	tests := []struct {
 		name      string
 		configure func(cfg *config.Config, port int)
+		afterNew  func(cfg *config.Config, port int)
 		field     string
+		message   string // {port} stands for the reserved port
 	}{
-		{name: "unspecified_host", field: "server.sys.host", configure: func(cfg *config.Config, port int) {
-			cfg.Server.Sys = config.SysConfig{Host: "0.0.0.0", Port: port}
-		}},
-		{name: "host_name", field: "server.sys.host", configure: func(cfg *config.Config, port int) {
-			cfg.Server.Sys = config.SysConfig{Host: "localhost", Port: port}
-		}},
-		{name: "server_port", field: "server.sys.port", configure: func(cfg *config.Config, port int) {
-			cfg.Server.Port = port
-			cfg.Server.Sys.Port = port
-		}},
-		{name: "probes_port", field: "server.sys.port", configure: func(cfg *config.Config, port int) {
-			cfg.Server.Probes = config.ProbesConfig{Host: "127.0.0.1", Port: port}
-			cfg.Server.Sys.Port = port
-		}},
-		{name: "sys_refusal_precedes_probe_collision", field: "server.sys.host", configure: func(cfg *config.Config, port int) {
-			cfg.Server.Port = port
-			cfg.Server.Probes.Port = port
-			cfg.Server.Sys = config.SysConfig{Host: "10.0.0.5", Port: port + 1}
-		}},
+		{
+			name: "unspecified_host", field: "server.sys.host", message: `"0.0.0.0" is not a loopback IP address`,
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys = config.SysConfig{Host: "0.0.0.0", Port: port} },
+		},
+		{
+			name: "host_name", field: "server.sys.host", message: "localhost is not a loopback IP address",
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys = config.SysConfig{Host: "localhost", Port: port} },
+		},
+		{
+			name: "unspecified_host_at_port_zero", field: "server.sys.host", message: `"0.0.0.0" is not a loopback IP address`,
+			configure: func(cfg *config.Config, _ int) { cfg.Server.Sys = config.SysConfig{Host: "0.0.0.0"} },
+		},
+		{
+			name: "negative_port", field: "server.sys.port", message: "invalid value: -1",
+			configure: func(cfg *config.Config, _ int) { cfg.Server.Sys.Port = -1 },
+		},
+		{
+			name: "port_above_range", field: "server.sys.port", message: "invalid value: 65536",
+			configure: func(cfg *config.Config, _ int) { cfg.Server.Sys.Port = 65536 },
+		},
+		{
+			name: "server_port", field: "server.sys.port", message: "{port} is also server.port",
+			configure: func(cfg *config.Config, port int) {
+				cfg.Server.Port = port
+				cfg.Server.Sys.Port = port
+			},
+		},
+		{
+			name: "probes_port", field: "server.sys.port", message: "{port} is also server.probes.port",
+			configure: func(cfg *config.Config, port int) {
+				cfg.Server.Probes = config.ProbesConfig{Host: "127.0.0.1", Port: port}
+				cfg.Server.Sys.Port = port
+			},
+		},
+		{
+			name: "server_port_moved_onto_it_after_new", field: "server.sys.port", message: "{port} is also server.port",
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys.Port = port },
+			afterNew:  func(cfg *config.Config, port int) { cfg.Server.Port = port },
+		},
+		{
+			name: "probes_port_moved_onto_it_after_new", field: "server.sys.port", message: "{port} is also server.probes.port",
+			configure: func(cfg *config.Config, port int) { cfg.Server.Sys.Port = port },
+			afterNew:  func(cfg *config.Config, port int) { cfg.Server.Probes.Port = port },
+		},
+		{
+			name: "sys_refusal_precedes_probe_collision", field: "server.sys.host", message: `"10.0.0.5" is not a loopback IP address`,
+			configure: func(cfg *config.Config, port int) {
+				cfg.Server.Port = port
+				cfg.Server.Probes.Port = port
+				cfg.Server.Sys = config.SysConfig{Host: "10.0.0.5", Port: port + 1}
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := newProbeTestConfig("")
-			tt.configure(cfg, testutil.ReserveFreePort(t))
+			port := testutil.ReserveFreePort(t)
+			tt.configure(cfg, port)
 			srv := New(cfg, &testLogger{})
+			if tt.afterNew != nil {
+				tt.afterNew(cfg, port)
+			}
 
 			err := requireStartRefusedBeforeBind(t, srv, "Start bound and served despite a refused sys listener config")
 			var cfgErr *config.ConfigError
 			require.ErrorAs(t, err, &cfgErr)
 			assert.Equal(t, tt.field, cfgErr.Field)
+			assert.Equal(t, strings.ReplaceAll(tt.message, "{port}", strconv.Itoa(port)), cfgErr.Message)
 			assert.Nil(t, srv.SysBoundAddr())
 			requireErrorsClosed(t, srv.SysErrors(), "SysErrors")
 		})

@@ -102,14 +102,14 @@ problem for the probes by moving them to their own listener.
 
 | Concern | Rule |
 | --- | --- |
-| Start-time refusals | Before any bind, `Start` refuses a sys listener that breaks decision 2 or 3, for a Go-assembled config that skipped `config.Validate`. The verdict is taken when the server is built, from the values its bind address is built from, so a config changed afterwards moves neither. |
+| Start-time refusals | Before any bind, `Start` applies the rule `config.Validate` applies, for a Go-assembled config that skipped it: a port outside 0..65535 and a set non-loopback host are refused even with the listener off, and an enabled listener that breaks decision 2 or 3 is refused. The host and port verdict is taken when the server is built, from the values its bind address is built from, so a config changed afterwards moves neither. The port the sys listener will bind is then compared with `server.port` and `server.probes.port` as they read at `Start`, since the application listener binds from the config at that moment. |
 | Bind order | The probe listener, then the sys listener, then the application listener. |
 | A side bind fails | `Start` returns the error; the side listeners already serving are closed and the application listener never binds. |
 | The application start fails | Both side listeners are closed before `Start` returns, unless a `Shutdown` vetoed the start: that `Shutdown` owns them and drains them. |
 | Registration after `Start` | Panics, as on every framework registrar. |
 | Error fan-in | `App.serve()` has one sender per listener: `Start`, and a forwarder for each side listener's error channel. A sys serve failure ends `Run` as a probe one does; a clean stop sends nothing. |
 | Shutdown | The sys listener drains beside the application listener, within the context `Shutdown` received, so both stop accepting at once and each has the caller's whole deadline. The probe listener stops last, on its detached one-second budget (ADR-120), so `/ready` answers 503 throughout. |
-| Stop overrun | A sys request still in flight when the caller's context ends is cut off; the listener is closed with the WARN `Sys listener did not drain within its stop budget; closing it`. The overrun is not a `Shutdown` error. |
+| Stop overrun | A sys request still in flight when the caller's context ends is cut off; the listener is closed with the WARN `Sys listener did not drain before the shutdown context ended; closing it`. The overrun is not a `Shutdown` error. |
 
 ## Limits
 

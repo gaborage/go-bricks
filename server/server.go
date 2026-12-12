@@ -74,8 +74,10 @@ type Server struct {
 	// routes registered through SysRootGroup and SysModuleGroup; nil when it is disabled.
 	sys *sideListener
 	// sysRefusal is config.ServerConfig.CheckSysListener's verdict on the values sys.addr was
-	// built from, judged once in newServer; Start refuses with it before any bind.
+	// built from, judged once in newServer whatever the port; Start refuses with it before any
+	// bind. sysPort is the sys port captured there, 0 when the config leaves the listener off.
 	sysRefusal error
+	sysPort    int
 
 	// opts carries the programmatic extensions NewWithOptions received.
 	opts Options
@@ -275,10 +277,11 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 	if cfg.Server.Probes.Port > 0 {
 		s.probes.addr = hostPort(cfg.Server.EffectiveProbeHost(), cfg.Server.Probes.Port)
 	}
+	// Judged with the address, so a later change to cfg moves neither the bind nor the verdict.
+	s.sysRefusal = cfg.Server.CheckSysListener()
 	if cfg.Server.Sys.Port > 0 {
-		s.sys.addr = hostPort(cfg.Server.EffectiveSysHost(), cfg.Server.Sys.Port)
-		// Judged with the address, so a later change to cfg moves neither the bind nor the verdict.
-		s.sysRefusal = cfg.Server.CheckSysListener()
+		s.sysPort = cfg.Server.Sys.Port
+		s.sys.addr = hostPort(cfg.Server.EffectiveSysHost(), s.sysPort)
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -637,8 +640,9 @@ func (s *Server) Start() error {
 
 // sealAndCheck seals registration and runs every Start refusal that precedes a bind, in
 // order: a Shutdown that already latched, a construction-time error, a refused route
-// registration, global middleware beside a tenant-owned family, the sys listener's bind rule
-// as newServer judged it, and the TLS config, which it returns.
+// registration, global middleware beside a tenant-owned family, the sys listener's rule as
+// newServer judged it, the captured sys port against the live server.port and
+// server.probes.port, and the TLS config, which it returns.
 func (s *Server) sealAndCheck() (*tls.Config, error) {
 	sealed := s.admission.seal()
 	if s.stopping.Load() {
@@ -655,6 +659,9 @@ func (s *Server) sealAndCheck() (*tls.Config, error) {
 	}
 	if s.sysRefusal != nil {
 		return nil, s.sysRefusal
+	}
+	if err := s.cfg.Server.CheckSysPortCollision(s.sysPort); err != nil {
+		return nil, err
 	}
 	return s.serverTLSConfig()
 }
