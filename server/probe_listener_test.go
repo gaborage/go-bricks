@@ -212,7 +212,7 @@ func TestServerProbeListenerServesUnprefixedProbes(t *testing.T) {
 	waitForServerReady(t, srv)
 	require.NotNil(t, srv.ProbeBoundAddr())
 	assert.NotEqual(t, srv.BoundAddr().String(), srv.ProbeBoundAddr().String())
-	probe := srv.probe.Load()
+	probe := srv.probes.serving.Load()
 	require.NotNil(t, probe)
 	probeSrv := probe.srv
 	assert.Equal(t, 5*time.Second, probeSrv.ReadTimeout)
@@ -307,19 +307,19 @@ func TestServerProbeReadyGatesInProcess(t *testing.T) {
 	})
 
 	for _, method := range probeMethods {
-		assert.Equal(t, http.StatusServiceUnavailable, serveEngine(srv.probeEcho, method, testReadyRoute).Code)
+		assert.Equal(t, http.StatusServiceUnavailable, serveEngine(srv.probes.echo, method, testReadyRoute).Code)
 	}
-	assert.JSONEq(t, probeTestNotReadyBody, serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute).Body.String())
+	assert.JSONEq(t, probeTestNotReadyBody, serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute).Body.String())
 	assert.Zero(t, calls, "the override must not run before ReadyCh closes")
 
 	markProbeReadyInProcess(t, srv)
-	ready := serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+	ready := serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 	assert.Equal(t, http.StatusOK, ready.Code)
 	assert.JSONEq(t, `{"status":"custom"}`, ready.Body.String())
 	require.Equal(t, 1, calls)
 
 	require.NoError(t, srv.Shutdown(context.Background()))
-	stopping := serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+	stopping := serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 	assert.Equal(t, http.StatusServiceUnavailable, stopping.Code)
 	assert.JSONEq(t, probeTestNotReadyBody, stopping.Body.String())
 	assert.Equal(t, 1, calls, "the override must not run while stopping")
@@ -374,7 +374,7 @@ func TestServerReservedProbePathStillConflicts(t *testing.T) {
 // from New, no probe address, and the application engine serves the probes as before.
 func TestServerProbeListenerDisabledByDefault(t *testing.T) {
 	srv := New(newProbeTestConfig(probeTestBase), &testLogger{})
-	assert.Nil(t, srv.probeEcho)
+	assert.Nil(t, srv.probes.echo)
 	requireProbeErrorsClosed(t, srv)
 
 	assertHealthEndpoints(t, srv, probeTestBase+healthRoute, probeTestBase+testReadyRoute)
@@ -383,7 +383,7 @@ func TestServerProbeListenerDisabledByDefault(t *testing.T) {
 	waitForServerReady(t, srv)
 	assert.Nil(t, srv.ProbeBoundAddr())
 	shutdownAndDrain(t, srv, errCh)
-	assert.Nil(t, srv.probe.Load())
+	assert.Nil(t, srv.probes.serving.Load())
 }
 
 // TestServerNewDerivesProbeAddressFromEffectiveHost pins that New binds the address
@@ -392,14 +392,14 @@ func TestServerNewDerivesProbeAddressFromEffectiveHost(t *testing.T) {
 	cfg := newProbeTestConfig("")
 	cfg.Server.Host = "127.0.0.1"
 	cfg.Server.Probes.Port = 9091
-	assert.Equal(t, "127.0.0.1:9091", New(cfg, &testLogger{}).probeAddr)
+	assert.Equal(t, "127.0.0.1:9091", New(cfg, &testLogger{}).probes.addr)
 
 	cfg.Server.Probes.Host = "localhost"
-	assert.Equal(t, "localhost:9091", New(cfg, &testLogger{}).probeAddr)
+	assert.Equal(t, "localhost:9091", New(cfg, &testLogger{}).probes.addr)
 
 	for _, host := range []string{"::1", "[::1]"} {
 		cfg.Server.Probes.Host = host
-		assert.Equal(t, "[::1]:9091", New(cfg, &testLogger{}).probeAddr, "IPv6 host %q", host)
+		assert.Equal(t, "[::1]:9091", New(cfg, &testLogger{}).probes.addr, "IPv6 host %q", host)
 	}
 }
 
@@ -496,7 +496,7 @@ func TestServerProbeStoreVetoedByLatch(t *testing.T) {
 
 	require.ErrorIs(t, err, http.ErrServerClosed)
 	assert.Nil(t, closeProbes)
-	assert.Nil(t, srv.probe.Load())
+	assert.Nil(t, srv.probes.serving.Load())
 	assert.Nil(t, srv.ProbeBoundAddr())
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", cfg.Server.Probes.Port))
 	require.NoError(t, err, "a vetoed store must close the listener it bound")
@@ -511,7 +511,7 @@ func TestServerShutdownReleasesAnUntrackedProbeListener(t *testing.T) {
 	srv := newProbeTestServer(newProbeTestConfig(""), &testLogger{})
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	srv.probe.Store(&probeListener{srv: &http.Server{ReadHeaderTimeout: time.Second}, ln: ln})
+	srv.probes.serving.Store(&sideServer{srv: &http.Server{ReadHeaderTimeout: time.Second}, ln: ln})
 
 	require.NoError(t, srv.Shutdown(context.Background()))
 
@@ -568,7 +568,7 @@ func TestServerShutdownStopsProbeListenerLast(t *testing.T) {
 func TestServerProbeStopOverrunClosesAndWarns(t *testing.T) {
 	log := &testLogger{}
 	srv := newProbeTestServer(newProbeTestConfig(""), log)
-	srv.probeStopBudget = 50 * time.Millisecond
+	srv.probes.stopBudget = 50 * time.Millisecond
 	ready, arrived, release := heldHandler(t)
 	srv.RegisterReadyHandler(ready)
 
@@ -601,7 +601,7 @@ func (failingListener) Addr() net.Addr            { return &net.TCPAddr{IP: net.
 func TestServerProbeServeErrorReachesProbeErrors(t *testing.T) {
 	srv := newProbeTestServer(newProbeTestConfig(""), &testLogger{})
 
-	srv.serveProbes(&http.Server{ReadHeaderTimeout: time.Second}, failingListener{})
+	srv.probes.serve(&http.Server{ReadHeaderTimeout: time.Second}, failingListener{})
 
 	require.ErrorIs(t, <-srv.ProbeErrors(), errAcceptFailed)
 	requireProbeErrorsClosed(t, srv)
@@ -621,7 +621,7 @@ func TestServerProbeEngineChain(t *testing.T) {
 	const burst = 20
 	appLimited := 0
 	for i := range burst {
-		probe := serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+		probe := serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 		require.Equal(t, http.StatusOK, probe.Code, "probe request %d", i)
 		if serveEngine(srv.echo, http.MethodGet, probeTestBase+testReadyRoute).Code == http.StatusTooManyRequests {
 			appLimited++
@@ -629,7 +629,7 @@ func TestServerProbeEngineChain(t *testing.T) {
 	}
 	assert.Positive(t, appLimited, "control: the same burst must trip the application engine's limiter")
 
-	probe := serveEngine(srv.probeEcho, http.MethodGet, healthRoute)
+	probe := serveEngine(srv.probes.echo, http.MethodGet, healthRoute)
 	assert.Equal(t, "nosniff", probe.Header().Get(echo.HeaderXContentTypeOptions))
 	assert.Equal(t, "SAMEORIGIN", probe.Header().Get(echo.HeaderXFrameOptions))
 	assert.NotEmpty(t, probe.Header().Get(echo.HeaderXRequestID))
@@ -668,7 +668,7 @@ func TestServerShutdownStopsProbeListenerWhenTheDrainFails(t *testing.T) {
 func TestServerProbeStopIsDetachedFromShutdownContext(t *testing.T) {
 	log := &testLogger{}
 	srv := newProbeTestServer(newProbeTestConfig(""), log)
-	assert.Equal(t, time.Second, srv.probeStopBudget)
+	assert.Equal(t, time.Second, srv.probes.stopBudget)
 	ready, arrived, release := heldHandler(t)
 	srv.RegisterReadyHandler(ready)
 	appConns := trackAppConns(srv)
@@ -721,8 +721,8 @@ func TestServerShutdownReturnsANonDeadlineProbeStopError(t *testing.T) {
 	srv := newProbeTestServer(newProbeTestConfig(""), &testLogger{})
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	probeSrv := &http.Server{Handler: srv.probeEcho, ReadHeaderTimeout: time.Second}
-	srv.probe.Store(&probeListener{srv: probeSrv, ln: ln})
+	probeSrv := &http.Server{Handler: srv.probes.echo, ReadHeaderTimeout: time.Second}
+	srv.probes.serving.Store(&sideServer{srv: probeSrv, ln: ln})
 	go func() { _ = probeSrv.Serve(closeErrListener{ln}) }()
 	// One served request proves Serve has tracked the listener.
 	res, err := doRequest(t.Context(), noKeepAliveClient(), http.MethodGet, "http://"+ln.Addr().String()+healthRoute)
@@ -743,7 +743,7 @@ func TestServerProbeEnginePanicIsRecoveredByTypeOnly(t *testing.T) {
 	markProbeReadyInProcess(t, srv)
 	srv.RegisterReadyHandler(func(HandlerContext) error { panic(recoverProbeSecret) })
 
-	rec := serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+	rec := serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"error"`, "the framework envelope, not echo's default body")
@@ -780,7 +780,7 @@ func TestServerProbeEngineOutermostRecoverCatchesPreRecoverPanic(t *testing.T) {
 	log.armed.Store(true)
 
 	var rec *httptest.ResponseRecorder
-	require.NotPanics(t, func() { rec = serveEngine(srv.probeEcho, http.MethodGet, "/not-a-probe") })
+	require.NotPanics(t, func() { rec = serveEngine(srv.probes.echo, http.MethodGet, "/not-a-probe") })
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	entry := findLogEntry(log.logEntries(), "Panic recovered")
@@ -801,7 +801,7 @@ func TestServerProbeEngineAppliesMiddlewareTimeout(t *testing.T) {
 		return c.String(http.StatusOK, "")
 	})
 
-	serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+	serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 
 	assert.True(t, hasDeadline, "server.timeout.middleware bounds a probe request")
 }
@@ -813,9 +813,9 @@ func TestServerProbeEngineRequestLoggerSkipsOnlyItsProbePaths(t *testing.T) {
 	log := &testLogger{}
 	srv := newProbeTestServer(newProbeTestConfig(probeTestBase), log)
 
-	serveEngine(srv.probeEcho, http.MethodGet, healthRoute)
-	serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute) // 503 before ReadyCh: a WARN if it were logged
-	serveEngine(srv.probeEcho, http.MethodGet, probeTestBase+testReadyRoute)
+	serveEngine(srv.probes.echo, http.MethodGet, healthRoute)
+	serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute) // 503 before ReadyCh: a WARN if it were logged
+	serveEngine(srv.probes.echo, http.MethodGet, probeTestBase+testReadyRoute)
 
 	// The base-prefixed spelling is no route on the probe engine: a 404, logged with the bare
 	// mask token because no template matched (#2212).
@@ -833,7 +833,7 @@ func TestServerProbeEngineSharesTheClientIPExtractor(t *testing.T) {
 	req.RemoteAddr = "192.0.2.1:1234"
 	req.Header.Set(echo.HeaderXForwardedFor, "203.0.113.9")
 
-	srv.probeEcho.ServeHTTP(httptest.NewRecorder(), req)
+	srv.probes.echo.ServeHTTP(httptest.NewRecorder(), req)
 
 	assert.Equal(t, []string{"203.0.113.9"}, actionLogValues(log, "client.address"))
 }
@@ -859,7 +859,7 @@ func TestServerProbeEngineSharesTheSchemeExtractor(t *testing.T) {
 			req.Header.Set(echo.HeaderXForwardedProto, schemeHTTPS)
 			rec := httptest.NewRecorder()
 
-			srv.probeEcho.ServeHTTP(rec, req)
+			srv.probes.echo.ServeHTTP(rec, req)
 
 			require.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, tc.wantHSTS, rec.Header().Get(echo.HeaderStrictTransportSecurity) != "")
@@ -873,7 +873,7 @@ func TestServerProbeEngineSharesTheSchemeExtractor(t *testing.T) {
 // encoded spelling still routes to the module route and keeps its global middleware.
 func TestProbeListenerStubRoutesKeepGlobalMiddleware(t *testing.T) {
 	srv := newServer(newProbeTestConfig(probeSkipBase), &testLogger{}, withEphemeralProbeListener())
-	require.NotNil(t, srv.probeEcho, "precondition: the probe listener engine is wired")
+	require.NotNil(t, srv.probes.echo, "precondition: the probe listener engine is wired")
 	srv.echo.GET(probeSkipModuleRoute, okEchoHandler)
 	srv.RegisterGlobalMiddleware(blockUnlessAuthorized)
 
@@ -884,8 +884,8 @@ func TestProbeListenerStubRoutesKeepGlobalMiddleware(t *testing.T) {
 	// The probe listener serves the probes at their unprefixed paths and knows nothing of the
 	// encoded spelling. /health is asserted here because /ready gates on a live application
 	// listener (ADR-120) and this server was never started.
-	assertServeCode(t, srv.probeEcho, http.MethodGet, healthRoute, http.StatusOK)
-	assertServeCode(t, srv.probeEcho, http.MethodGet, "/%68ealth", http.StatusNotFound)
+	assertServeCode(t, srv.probes.echo, http.MethodGet, healthRoute, http.StatusOK)
+	assertServeCode(t, srv.probes.echo, http.MethodGet, "/%68ealth", http.StatusNotFound)
 }
 
 // TestServerReadyBodiesAreVerdictOnlyOnEitherListener pins ADR-120's two bodies end to end on
@@ -916,7 +916,7 @@ func TestServerReadyBodiesAreVerdictOnlyOnEitherListener(t *testing.T) {
 				return srv
 			},
 			serve: func(_ *testing.T, srv *Server) *httptest.ResponseRecorder {
-				return serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+				return serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 			},
 		},
 	}
