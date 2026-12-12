@@ -97,6 +97,8 @@ type ServerConfig struct {
 
 	Probes ProbesConfig `koanf:"probes" json:"probes" yaml:"probes" toml:"probes" mapstructure:"probes"`
 
+	Sys SysConfig `koanf:"sys" json:"sys" yaml:"sys" toml:"sys" mapstructure:"sys"`
+
 	ForwardedClientCert ForwardedClientCertConfig `koanf:"forwardedclientcert" json:"forwardedclientcert" yaml:"forwardedclientcert" toml:"forwardedclientcert" mapstructure:"forwardedclientcert"`
 
 	// TrustedProxies holds CIDR ranges of reverse proxies whose
@@ -159,6 +161,23 @@ type ProbesConfig struct {
 	// Host is the probe listener's bind host; unset takes server.host (see
 	// ServerConfig.EffectiveProbeHost). A delivered-empty value fails configuration
 	// resolution rather than widening a loopback bind. Env: SERVER_PROBES_HOST.
+	Host string `koanf:"host" json:"host" yaml:"host" toml:"host" mapstructure:"host"`
+}
+
+// SysConfig opts the /_sys endpoints (the debug endpoints and the scheduler job API) onto an
+// internal plain-HTTP listener bound to loopback, on the probe listener's pattern (ADR-120).
+// They are served there without server.path.base, and the application listener answers 404
+// at the paths they would have had.
+type SysConfig struct {
+	// Port is the sys listener's port. 0, the default, disables the listener and keeps the
+	// /_sys endpoints on the application listener. It may equal neither server.port nor
+	// server.probes.port. A harness that calls app.ModuleRegistry.RegisterRoutes itself keeps
+	// it 0: with the port set that call panics, because only App has the listener to place
+	// the system routes on. Env: SERVER_SYS_PORT.
+	Port int `koanf:"port" json:"port" yaml:"port" toml:"port" mapstructure:"port"`
+	// Host is the sys listener's bind host: a loopback IP literal (127.0.0.0/8 or ::1).
+	// Unset or empty takes 127.0.0.1 (see ServerConfig.EffectiveSysHost), never server.host.
+	// Env: SERVER_SYS_HOST.
 	Host string `koanf:"host" json:"host" yaml:"host" toml:"host" mapstructure:"host"`
 }
 

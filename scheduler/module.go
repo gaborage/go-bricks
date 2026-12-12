@@ -19,6 +19,7 @@ import (
 	"github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/internal/leasescope"
 	"github.com/gaborage/go-bricks/internal/pathutil"
+	"github.com/gaborage/go-bricks/internal/sysroute"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging"
 	"github.com/gaborage/go-bricks/multitenant"
@@ -45,6 +46,9 @@ const (
 	logLevelDebug    = "debug"
 	logLevelInfo     = "info"
 	logLevelError    = "error"
+
+	// errUnmintedSystemRouteToken is RegisterSystemRoutes' panic for a caller outside the framework.
+	errUnmintedSystemRouteToken = "scheduler: RegisterSystemRoutes is the framework's call; register the module through app.RegisterModule"
 
 	// Error message for job type validation
 	errJobInterfaceMsg = "must implement scheduler.Executor interface, got %T"
@@ -173,9 +177,17 @@ func (m *Module) Init(deps *app.ModuleDeps) error {
 	return nil
 }
 
-// RegisterRoutes implements app.Module
-// Registers system API routes for job listing and manual triggering
-func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+// RegisterSystemRoutes registers the job API, GET /_sys/job and POST /_sys/job/:jobId, behind
+// the CIDR middleware. The app calls it through its system-route seam, not app.RouteRegisterer:
+// r is the sys listener's module registrar when server.sys.port is set, so the API is served
+// there at /_sys/job alone, and otherwise the module registrar, which serves it at
+// <server.path.base>/_sys/job on the application listener. The sysroute.Token parameter keeps
+// the call inside this module: it panics on a token the framework did not mint, the zero value
+// included, so no caller outside it can place these routes on a registrar of its choosing.
+func (m *Module) RegisterSystemRoutes(tok sysroute.Token, hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	if !tok.Minted() {
+		panic(errUnmintedSystemRouteToken)
+	}
 	// Skip route registration if parameters are nil. Load-bearing rather than
 	// cosmetic: it returns before the config reads below, so a module that never
 	// ran Init can still be called this way (as tests do).

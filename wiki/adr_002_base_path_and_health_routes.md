@@ -11,6 +11,10 @@
 > struct shape differ. Examples in this document reflect the current nested
 > layout.
 >
+> **Amended (2026-12-12, by [ADR-188](adr_188_sys_loopback_listener.md)):** with
+> `server.sys.port` set, the scheduler's `/_sys/job` routes are served on the internal sys
+> listener without `server.path.base`, as the probes are on the probe listener (ADR-120).
+>
 > **Amendment (2026-09-26):** with `server.probes.port` set, the health and
 > ready routes move to the probe listener and are served without
 > `server.path.base` ([ADR-120](adr_120_internal_probe_listener_and_minimal_ready_body.md));

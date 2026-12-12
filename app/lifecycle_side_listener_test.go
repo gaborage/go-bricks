@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gaborage/go-bricks/internal/sysroute"
 	"github.com/gaborage/go-bricks/server"
 )
 
@@ -387,14 +388,18 @@ func emptyOK(c server.HandlerContext) error { return c.String(http.StatusOK, "")
 
 // systemRouteModule implements only systemRouteRegisterer and adds one route per call.
 type systemRouteModule struct {
-	name  string
-	calls []routeCall
+	name     string
+	calls    []routeCall
+	unminted int // system-route calls that carried a token sysroute.Mint did not make
 }
 
 func (m *systemRouteModule) Name() string             { return m.name }
 func (m *systemRouteModule) Init(_ *ModuleDeps) error { return nil }
 func (m *systemRouteModule) Shutdown() error          { return nil }
-func (m *systemRouteModule) RegisterSystemRoutes(_ *server.HandlerRegistry, r server.RouteRegistrar) {
+func (m *systemRouteModule) RegisterSystemRoutes(tok sysroute.Token, _ *server.HandlerRegistry, r server.RouteRegistrar) {
+	if !tok.Minted() {
+		m.unminted++
+	}
 	m.calls = append(m.calls, routeCall{method: callSystemRoutes, registrar: r})
 	r.Add(http.MethodGet, sysModuleRoutePath, emptyOK)
 }
@@ -405,6 +410,18 @@ type dualRouteModule struct{ systemRouteModule }
 func (m *dualRouteModule) RegisterRoutes(_ *server.HandlerRegistry, r server.RouteRegistrar) {
 	m.calls = append(m.calls, routeCall{method: callRoutes, registrar: r})
 	r.Add(http.MethodGet, appModuleRoutePath, emptyOK)
+}
+
+// routeSeen is the part of a RouteDescriptor the sys listener tests compare.
+type routeSeen struct{ path, listener, module string }
+
+// seenRoutes flattens descriptors to routeSeen values, in order.
+func seenRoutes(routes []server.RouteDescriptor) []routeSeen {
+	out := make([]routeSeen, 0, len(routes))
+	for i := range routes {
+		out = append(out, routeSeen{path: routes[i].Path, listener: routes[i].Listener, module: routes[i].ModuleName})
+	}
+	return out
 }
 
 // routeLines flattens the route log to module/path/listener triples.
@@ -458,6 +475,7 @@ func TestRegisterRoutesHandsSystemRoutesTheirRegistrar(t *testing.T) {
 				{method: callRoutes, registrar: appReg},
 				{method: callSystemRoutes, registrar: tc.wantSys},
 			}, m.calls)
+			assert.Zero(t, m.unminted, "the registry mints the token the seam carries")
 			assert.Equal(t, []routeSpan{{module: sysModuleName, start: 0}, {start: 2}}, reg.routeSpans,
 				"both calls fall in the module's one span")
 			assert.Equal(t, [][3]string{
@@ -492,10 +510,74 @@ func TestRegisterRoutesAttributesSystemOnlyModule(t *testing.T) {
 	}, routeLines(rec))
 }
 
+// untokenedSystemRouteModule has the two-parameter RegisterSystemRoutes a consumer module can
+// declare, beside RegisterRoutes; both add the same route, so a call to the first would refuse
+// the second as a duplicate.
+type untokenedSystemRouteModule struct{ systemRouteModule }
+
+func (m *untokenedSystemRouteModule) RegisterRoutes(_ *server.HandlerRegistry, r server.RouteRegistrar) {
+	m.calls = append(m.calls, routeCall{method: callRoutes, registrar: r})
+	r.Add(http.MethodGet, appModuleRoutePath, emptyOK)
+}
+
+// RegisterSystemRoutes shadows the promoted token-taking method with the untokened shape.
+func (m *untokenedSystemRouteModule) RegisterSystemRoutes(_ *server.HandlerRegistry, r server.RouteRegistrar) {
+	m.calls = append(m.calls, routeCall{method: callSystemRoutes, registrar: r})
+	r.Add(http.MethodGet, appModuleRoutePath, emptyOK)
+}
+
+// TestRegisterRoutesIgnoresUntokenedSystemRoutes pins that the system-route seam is closed to
+// modules outside this module: a RegisterSystemRoutes without the sysroute.Token is an ordinary
+// method, never called, so its module gets RegisterRoutes once and nothing on the sys registrar.
+func TestRegisterRoutesIgnoresUntokenedSystemRoutes(t *testing.T) {
+	m := &untokenedSystemRouteModule{systemRouteModule{name: "orders"}}
+	reg, rec := newRouteLogRegistry(t, "development", nil, m)
+	appReg := &stampingRegistrar{}
+
+	reg.registerRoutes(appReg, &stampingRegistrar{listener: server.ListenerSys}, nil)
+
+	assert.Equal(t, []routeCall{{method: callRoutes, registrar: appReg}}, m.calls)
+	assert.Equal(t, [][3]string{{"orders", appModuleRoutePath, applicationListenerLabel}}, routeLines(rec))
+}
+
+// TestExportedRegisterRoutesRefusesSystemRoutesWithSysPort pins that ModuleRegistry.RegisterRoutes,
+// which has no sys registrar, panics before registering anything when server.sys.port is set and
+// a module has system routes, and registers as before otherwise.
+func TestExportedRegisterRoutesRefusesSystemRoutesWithSysPort(t *testing.T) {
+	tests := []struct {
+		name      string
+		sysPort   int
+		module    Module
+		wantPanic bool
+	}{
+		{name: "sys_port_with_system_routes_panics", sysPort: 9191, module: &systemRouteModule{name: sysModuleName}, wantPanic: true},
+		{name: "sys_port_without_system_routes_registers", sysPort: 9191, module: &routeTableModule{name: "orders"}},
+		{name: "unset_port_with_system_routes_registers", module: &systemRouteModule{name: sysModuleName}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, _ := newRouteLogRegistry(t, "development", nil, tc.module)
+			reg.deps.Config.Server.Sys.Port = tc.sysPort
+
+			register := func() { reg.RegisterRoutes(&stampingRegistrar{}) }
+
+			if !tc.wantPanic {
+				require.NotPanics(t, register)
+				assert.NotZero(t, server.DefaultRouteRegistry.Count())
+				return
+			}
+			require.PanicsWithValue(t, "app: ModuleRegistry.RegisterRoutes cannot place system routes while "+
+				"server.sys.port is set (9191); register through App", register)
+			assert.Zero(t, server.DefaultRouteRegistry.Count(), "nothing registers before the refusal")
+		})
+	}
+}
+
 // TestPrepareRuntimeHandsSysDescriptorsToHookAndRouteLog pins that, with the sys listener
 // enabled, the debug routes and a module's system routes reach PostRegisterRoutes with
-// Listener sys and print listener=sys in the route log. A real server cannot enable the sys
-// listener from this package, so the sys registrars are stamping fakes.
+// Listener sys and print listener=sys in the route log. The sys registrars are stamping fakes;
+// TestRunServesDebugOnRealSysListener drives the real server.
 func TestPrepareRuntimeHandsSysDescriptorsToHookAndRouteLog(t *testing.T) {
 	server.DefaultRouteRegistry.Clear()
 	t.Cleanup(server.DefaultRouteRegistry.Clear)
@@ -516,15 +598,10 @@ func TestPrepareRuntimeHandsSysDescriptorsToHookAndRouteLog(t *testing.T) {
 
 	require.NoError(t, a.prepareRuntime(context.Background()))
 
-	type seen struct{ path, listener, module string }
-	hooked := make([]seen, 0, len(got))
-	for _, d := range got {
-		hooked = append(hooked, seen{path: d.Path, listener: d.Listener, module: d.ModuleName})
-	}
-	assert.Equal(t, []seen{
+	assert.Equal(t, []routeSeen{
 		{path: debugHealthPath, listener: server.ListenerSys},
 		{path: sysModuleRoutePath, listener: server.ListenerSys, module: sysModuleName},
-	}, hooked)
+	}, seenRoutes(got))
 	assert.Equal(t, [][3]string{
 		{frameworkRouteAttribution, debugHealthPath, server.ListenerSys},
 		{sysModuleName, sysModuleRoutePath, server.ListenerSys},

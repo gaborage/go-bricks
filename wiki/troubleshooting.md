@@ -176,6 +176,20 @@ This is the opposite direction from the database pool rule in [Connection Pool I
 
 502s and 504s clustered in the minute a replica is removed have a different cause: the load balancer keeps routing to an instance that is shutting down. Endpoint removal or target deregistration takes it out of rotation; a `preStop` sleep keeps it serving until that update reaches the load balancer, and the deregistration delay drains the requests already in flight ([ADR-120](adr_120_internal_probe_listener_and_minimal_ready_body.md)).
 
+### 404 on `/_sys` after setting `server.sys.port`
+
+`GET <base>/_sys/job`, or a debug endpoint, answers `404 NOT_FOUND` on the application port, and
+the startup log has `Starting sys listener...`.
+
+**Cause:** `server.sys.port` moved both `/_sys` surfaces to the internal sys listener
+([ADR-188](adr_188_sys_loopback_listener.md)). There is no dual-serve: the application listener
+answers 404 at the paths they had, for every method.
+
+**Fix:** call the sys port on loopback, at the path without `server.path.base`
+(`curl http://127.0.0.1:<server.sys.port>/_sys/job`), from inside the pod or host or through
+`kubectl port-forward`. See
+[startup_defaults.md](startup_defaults.md#internal-sys-listener).
+
 ### 403 on `/_sys` behind a proxy or sidecar
 
 `/_sys/job` answers `403 Access denied: localhost-only` or `Access denied: IP not in allowlist`
