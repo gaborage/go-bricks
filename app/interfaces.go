@@ -71,6 +71,18 @@ type probeRunner interface {
 	ProbeBoundAddr() net.Addr
 }
 
+// sysRunner is the optional seam through which App reaches the internal sys listener, on the
+// probe listener's pattern (ADR-120). Implementations keep *server.Server's contract: SysErrors
+// is non-nil, carries at most one serve error (never http.ErrServerClosed) and closes exactly
+// once, since serve holds its error channel open until it closes. SysRootGroup and
+// SysModuleGroup return nil when the listener is disabled, and otherwise a fresh registrar on
+// every call, so a caller obtains each once per registration.
+type sysRunner interface {
+	SysErrors() <-chan error
+	SysRootGroup() server.RouteRegistrar
+	SysModuleGroup() server.RouteRegistrar
+}
+
 // declarationSetter is an internal interface for setting messaging declarations
 type declarationSetter interface {
 	SetDeclarations(*messaging.Declarations)

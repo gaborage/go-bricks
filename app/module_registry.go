@@ -165,12 +165,16 @@ func (r *ModuleRegistry) checkDatabaseRequirement(module Module) error {
 // meter from deps are also threaded into the registry so JOSE failures get audit-grade
 // structured logs and OTEL telemetry. Routes without jose tags are unaffected.
 func (r *ModuleRegistry) RegisterRoutes(registrar server.RouteRegistrar) {
-	r.registerRoutes(registrar, nil)
+	r.registerRoutes(registrar, nil, nil)
 }
 
-// registerRoutes is RegisterRoutes; each span also records how many tenant-owned families
-// `families` had built when it began (0 when `families` is nil).
-func (r *ModuleRegistry) registerRoutes(registrar server.RouteRegistrar, families tenantFamilyLister) {
+// registerRoutes is RegisterRoutes with module system routes registered on sysRegistrar, or
+// on registrar when sysRegistrar is nil; each span also records how many tenant-owned
+// families `families` had built when it began (0 when `families` is nil).
+func (r *ModuleRegistry) registerRoutes(registrar, sysRegistrar server.RouteRegistrar, families tenantFamilyLister) {
+	if sysRegistrar == nil {
+		sysRegistrar = registrar
+	}
 	opts := []server.HandlerRegistryOption{}
 	if r.deps.KeyStore != nil {
 		opts = append(opts, server.WithJOSEResolver(jose.NewKeyStoreResolver(r.deps.KeyStore)))
@@ -195,8 +199,7 @@ func (r *ModuleRegistry) registerRoutes(registrar server.RouteRegistrar, familie
 	// probes and debug/_sys routes (single-app-per-process assumed).
 	spans := []routeSpan{{module: frameworkRouteAttribution, start: 0}}
 	for _, module := range r.modules {
-		rr, ok := module.(RouteRegisterer)
-		if !ok {
+		if !registersRoutes(module) {
 			continue
 		}
 		r.logger.Info().
@@ -204,7 +207,7 @@ func (r *ModuleRegistry) registerRoutes(registrar server.RouteRegistrar, familie
 			Msg("Registering module routes")
 
 		spans = append(spans, routeSpan{module: module.Name(), start: server.DefaultRouteRegistry.Count(), families: familyCount(families)})
-		rr.RegisterRoutes(handlerRegistry, registrar)
+		registerModuleRoutes(module, handlerRegistry, registrar, sysRegistrar)
 	}
 	// A closing span with no module ends the last module's range where this loop ended.
 	spans = append(spans, routeSpan{start: server.DefaultRouteRegistry.Count(), families: familyCount(families)})
@@ -219,6 +222,24 @@ func (r *ModuleRegistry) registerRoutes(registrar server.RouteRegistrar, familie
 				Str("listener", routeListenerLabel(e.listener)).
 				Msg("Route registered")
 		}
+	}
+}
+
+// registersRoutes reports whether module implements RouteRegisterer or systemRouteRegisterer.
+func registersRoutes(module Module) bool {
+	_, routes := module.(RouteRegisterer)
+	_, system := module.(systemRouteRegisterer)
+	return routes || system
+}
+
+// registerModuleRoutes calls module's RegisterRoutes with registrar, then its
+// RegisterSystemRoutes with sysRegistrar, each only when module implements it.
+func registerModuleRoutes(module Module, hr *server.HandlerRegistry, registrar, sysRegistrar server.RouteRegistrar) {
+	if rr, ok := module.(RouteRegisterer); ok {
+		rr.RegisterRoutes(hr, registrar)
+	}
+	if sr, ok := module.(systemRouteRegisterer); ok {
+		sr.RegisterSystemRoutes(hr, sysRegistrar)
 	}
 }
 
