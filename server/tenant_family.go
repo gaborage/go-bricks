@@ -97,7 +97,8 @@ func (n *familyNode) appendChain(chain []echo.MiddlewareFunc) []echo.MiddlewareF
 // registration, so they reach only routes registered after the call.
 //
 // It panics at the call site when:
-//   - r is not a registrar the framework built, or r is already inside a family;
+//   - r is not a registrar the framework built, r serves the sys listener (SysRootGroup,
+//     SysModuleGroup), which has no tenant seat, or r is already inside a family;
 //   - p.Tenant is nil;
 //   - multitenant is disabled, or the Server installed no tenant seat because its
 //     tenant resolver could not be built;
@@ -122,6 +123,9 @@ func TenantOwnedGroup(r RouteRegistrar, prefix string, p TenantPolicy) RouteRegi
 	}
 	relative := pathutil.NormalizePrefix(prefix)
 	full := rg.combinePrefix(relative)
+	if rg.sys != nil {
+		panic(tenantFamilyRefusal(full, "the registrar serves the sys listener, which has no tenant seat"))
+	}
 	if rg.family != nil {
 		panic(tenantFamilyRefusal(full, "already inside a tenant-owned family at "+strconv.Quote(rg.family.prefix)))
 	}

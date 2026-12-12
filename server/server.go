@@ -52,6 +52,10 @@ type Server struct {
 	// Only the lifecycle test sets it, to park a commit and prove Shutdown cannot
 	// return while one is in flight.
 	testHookReadyCommit func()
+	// testHookListenerBound runs once the application listener binds, before the readiness
+	// commit and outside lifecycleMu. Only the lifecycle test sets it, to land a Shutdown
+	// between the bind and the commit.
+	testHookListenerBound func()
 
 	// probes is the probe listener (ADR-120). Its engine serves /health and /ready; it is
 	// nil when the listener is disabled and the application engine serves the probes itself.
@@ -62,6 +66,10 @@ type Server struct {
 	// appCheckFlight shares one in-flight application-listener check across concurrent
 	// probe /ready requests (ADR-120).
 	appCheckFlight singleflight.Group
+
+	// sys is the sys listener, on the probe listener's pattern (ADR-120). Its engine serves the
+	// routes registered through SysRootGroup and SysModuleGroup; nil when it is disabled.
+	sys *sideListener
 
 	// opts carries the programmatic extensions NewWithOptions received.
 	opts Options
@@ -78,6 +86,12 @@ type serverOption func(*Server)
 // only: a consumer test that wants a probe listener binds a real free port.
 func withEphemeralProbeListener() serverOption {
 	return func(s *Server) { s.probes.addr = "127.0.0.1:0" }
+}
+
+// withEphemeralSysListener enables the sys listener on 127.0.0.1:0. Tests only: no config key
+// enables it.
+func withEphemeralSysListener() serverOption {
+	return func(s *Server) { s.sys.addr = "127.0.0.1:0" }
 }
 
 // hostPort joins a listener's bind address. It trims brackets first, so "::" and "[::]",
@@ -243,7 +257,10 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 		admission:    newRouteAdmission(),
 		ready:        make(chan struct{}),
 		probes: newSideListener(ListenerProbes, "Starting probe listener...",
-			"Probe listener did not drain within its stop budget; closing it"),
+			"Probe listener did not drain within its stop budget; closing it", sideStopTimeout),
+		// Drained with the caller's Shutdown ctx: a sys request does real work.
+		sys: newSideListener(ListenerSys, "Starting sys listener...",
+			"Sys listener did not drain within its stop budget; closing it", 0),
 	}
 	s.admission.engine = e
 	s.admission.log = log
@@ -284,11 +301,8 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 		s.pathChecker = s.opts.TenantChecker
 	}
 
-	if s.probes.addr != "" {
-		s.probes.echo = newProbeEngine(e, cfg, log, healthRoute, readyRoute)
-	} else {
-		s.probes.closeErrs()
-	}
+	s.probes.build(func() *echo.Echo { return newProbeEngine(e, cfg, log, healthRoute, readyRoute) })
+	s.sys.build(func() *echo.Echo { return newSysEngine(e, cfg, log) })
 
 	s.RegisterReadyHandler(nil)
 	s.registerProbeRoutes(healthPath, readyPath)
@@ -328,12 +342,28 @@ func httpErrorHandler(cfg *config.Config, log logger.Logger) echo.HTTPErrorHandl
 // client.address by the same trusted-proxy walk, and its scheme extractor so the probe
 // chain's HSTS header trusts the same proxies; it gets its own minimal chain.
 func newProbeEngine(app *echo.Echo, cfg *config.Config, log logger.Logger, healthRoute, readyRoute string) *echo.Echo {
-	pe := newEngine()
-	pe.HTTPErrorHandler = app.HTTPErrorHandler
-	pe.IPExtractor = app.IPExtractor
-	pe.SchemeExtractor = app.SchemeExtractor
+	pe := newSideEngine(app)
 	setupProbeMiddlewares(pe, log, cfg, healthRoute, readyRoute)
 	return pe
+}
+
+// newSysEngine builds the sys listener's engine: newSideEngine's sharing, plus the application
+// engine's validator, which its typed handlers call, and its own chain (setupSysMiddlewares).
+func newSysEngine(app *echo.Echo, cfg *config.Config, log logger.Logger) *echo.Echo {
+	se := newSideEngine(app)
+	se.Validator = app.Validator
+	setupSysMiddlewares(se, log, cfg)
+	return se
+}
+
+// newSideEngine builds a side listener's engine sharing the application engine's error handler,
+// client-IP extractor and scheme extractor.
+func newSideEngine(app *echo.Echo) *echo.Echo {
+	se := newEngine()
+	se.HTTPErrorHandler = app.HTTPErrorHandler
+	se.IPExtractor = app.IPExtractor
+	se.SchemeExtractor = app.SchemeExtractor
+	return se
 }
 
 // registerProbeRoutes wires /health and /ready. They register directly on the engine
@@ -364,7 +394,7 @@ func (s *Server) registerProbeRoutes(healthPath, readyPath string) {
 			} else {
 				route.Descriptor = probeListenerDescriptor(method, p.route, reg)
 				add = func() {
-					s.echo.Add(method, p.path, reservedProbeRoute)
+					s.echo.Add(method, p.path, reservedRoute)
 					s.probes.echo.Add(method, p.route, p.probeHandler)
 				}
 			}
@@ -373,10 +403,12 @@ func (s *Server) registerProbeRoutes(healthPath, readyPath string) {
 	}
 }
 
-// reservedProbeRoute holds a probe's <base><path> on the application engine while the
-// probe listener serves it. Echo matches a static route ahead of a param or wildcard
-// route, so a module's /:id or /* under the base never serves the reserved path.
-func reservedProbeRoute(*echo.Context) error {
+// reservedRoute holds, on the application engine, a path a side listener serves: a probe's
+// <base><path> for each probe method, or a sys route's application-listener path for every
+// method no route registers there (routeGroup.addAdmitted). It answers 404 through the error
+// handler. Echo matches the more specific route node first, so a module's /:id or /* under
+// the base never serves a reserved path, static or holding a parameter.
+func reservedRoute(*echo.Context) error {
 	return echo.ErrNotFound
 }
 
@@ -395,6 +427,44 @@ func (s *Server) ModuleGroup() RouteRegistrar {
 // former Echo() accessor for that internal need without exposing the engine.
 func (s *Server) RootGroup() RouteRegistrar {
 	return newAdmittingRouteGroup(s.echo.Group(""), "", s.cfg, s.admission)
+}
+
+// SysRootGroup returns the sys listener's counterpart of RootGroup: a registrar rooted at the
+// sys engine with no base path applied. A route registered at path P through it, or a Group
+// below it, is served at P on the sys listener only, with the group's middleware; the
+// application listener answers 404 at P for every method no route claims there, without the
+// middleware of an application group covering P (routeGroup.addAdmitted), and P is admitted
+// exactly as RootGroup would admit it.
+// It returns nil when the sys listener is disabled.
+func (s *Server) SysRootGroup() RouteRegistrar {
+	return s.sysRegistrar("")
+}
+
+// SysModuleGroup returns the sys listener's counterpart of ModuleGroup: a registrar rooted at
+// the sys engine with no base path applied. A route registered at path P through it, or a Group
+// below it, is served at P on the sys listener only, with the group's middleware; the
+// application listener answers 404 at <base>P for every method no route claims there, without
+// the middleware of an application group covering it (routeGroup.addAdmitted), and <base>P is
+// admitted exactly as ModuleGroup would admit it. It returns nil when the sys listener is disabled.
+func (s *Server) SysModuleGroup() RouteRegistrar {
+	return s.sysRegistrar(s.basePath)
+}
+
+// sysRegistrar returns a registrar on the sys engine whose routes reserve their path under base
+// on the application engine (sysScope), or nil when the sys listener is disabled.
+//
+// Both sys registrars mount at the sys engine's root, so two middleware-bearing groups at one
+// sys prefix (the debug endpoints and the scheduler API, both /_sys by default) register echo's
+// group catch-alls on one node: a matched route runs its own group's middleware, while an
+// unmatched path under that prefix runs the later group's and answers 404. The same holds on the
+// application engine today when the base path is empty.
+func (s *Server) sysRegistrar(base string) RouteRegistrar {
+	if s.sys.echo == nil {
+		return nil
+	}
+	rg := newAdmittingRouteGroup(s.sys.echo.Group(""), base, s.cfg, s.admission)
+	rg.sys = &sysScope{base: rg.prefix}
+	return rg
 }
 
 // RouteConflicts returns every registration this server's registrars refused (RouteConflict.Reason
@@ -473,9 +543,10 @@ var ErrServerAlreadyStarted = goerrors.New("server: Start called more than once"
 // BoundAddr nor ReadyCh. Shutdown called before the first Start makes that
 // Start return http.ErrServerClosed without binding or serving.
 //
-// With the probe listener enabled it binds and serves first; a probe bind failure
-// returns before the application listener binds, and any later failure closes the
-// probe listener before Start returns. A TLS leaf the probe listener's
+// With the probe listener enabled it binds and serves first, then the sys listener when that
+// is enabled; a side listener's bind failure returns before the application listener binds,
+// closing any side listener already serving, and a failure to start the application listener
+// closes both before Start returns, unless Shutdown vetoed that start: Shutdown then stops them. A TLS leaf the probe listener's
 // application-listener check cannot pin (no SAN) or verify against that pin (no serverAuth
 // use, outside its validity period) refuses Start before either bind.
 //
@@ -495,14 +566,18 @@ func (s *Server) Start() error {
 		return ErrServerAlreadyStarted
 	}
 	tlsCfg, err := s.sealAndCheck()
+	if err == nil && s.probes.echo != nil {
+		// Every probe check runs before any listener binds (ADR-120).
+		err = s.vetProbeStart(tlsCfg)
+	}
 	if err != nil {
-		// No listener bound, so no Serve goroutine will close the channel.
-		s.probes.closeErrs()
+		// No listener bound, so no Serve goroutine will close the channels.
+		s.closeSideErrs()
 		return err
 	}
 	addr := hostPort(s.cfg.Server.Host, s.cfg.Server.Port)
 
-	closeProbes, err := s.startProbeListener(tlsCfg)
+	closeSides, err := s.startSideListeners()
 	if err != nil {
 		return err
 	}
@@ -527,10 +602,16 @@ func (s *Server) Start() error {
 		BeforeServeFunc:  s.onBeforeServe,
 	}
 
-	// Echo returns nil only after a graceful Shutdown, which owns the probe listener's
-	// stop from then on: it runs last, after the application drain.
+	// Echo returns nil only after a graceful Shutdown, which owns the side listeners'
+	// stop from then on.
 	if err := sc.Start(context.Background(), s.echo); err != nil {
-		closeProbes()
+		// A latched Shutdown owns the side listeners: the lifecycleMu section that latched
+		// stopping loaded every one startSideListener stored, all of them stored before this
+		// start, and a store after the latch was vetoed there, so none is left serving. Closing
+		// them here would sever a sys request that Shutdown is draining.
+		if !s.stopping.Load() {
+			closeSides()
+		}
 		return err
 	}
 	return nil
@@ -600,38 +681,24 @@ func (s *Server) buildAppListenerCheck(tlsCfg *tls.Config) error {
 	return nil
 }
 
-// startProbeListener builds the application-listener check from tlsCfg, the application
-// listener's TLS config, then binds and serves the probe listener ahead of the application
-// bind (ADR-120) and returns what closes it at once; a no-op when the listener is
-// disabled. Every refusal closes ProbeErrors, since no Serve goroutine will. The check is
-// stored before the Serve goroutine starts, which publishes it to probe handlers.
-func (s *Server) startProbeListener(tlsCfg *tls.Config) (closeProbes func(), err error) {
-	if s.probes.echo == nil {
-		return func() {
-			// No probe listener was bound, so there is nothing to close.
-		}, nil
-	}
-	defer func() {
-		if err != nil {
-			s.probes.closeErrs()
-		}
-	}()
+// vetProbeStart runs the probe listener's Start checks from tlsCfg, the application listener's
+// TLS config: the collision re-check, the require-verify refusal and building the
+// application-listener check. Start runs it before any bind; the check is stored before the
+// probe Serve goroutine starts, which publishes it to probe handlers.
+func (s *Server) vetProbeStart(tlsCfg *tls.Config) error {
 	if collision := s.cfg.Server.CheckProbeCollision(); collision != nil {
-		return nil, collision
+		return collision
 	}
 	// The check presents no client certificate: under require-verify it could never
 	// pass, while verify lets its certless handshake complete (ADR-130).
 	if tlsCfg != nil && tlsCfg.ClientAuth == tls.RequireAndVerifyClientCert {
-		return nil, config.ProbesRequireVerifyError()
+		return config.ProbesRequireVerifyError()
 	}
-	if checkErr := s.buildAppListenerCheck(tlsCfg); checkErr != nil {
-		return nil, checkErr
-	}
-	return s.startSideListener(s.probes)
+	return s.buildAppListenerCheck(tlsCfg)
 }
 
 // listenerApplication names the application listener on the [server.paths] line; the probe
-// listener is ListenerProbes, the name every other startup line uses.
+// and sys listeners are ListenerProbes and ListenerSys, the names every other startup line uses.
 const listenerApplication = "application"
 
 // pathRenderingRule names the inbound-path rule of ADR-167 on the [server.paths] line.
@@ -706,6 +773,9 @@ func heldTenantCount(store *config.TenantStore) int {
 
 func (s *Server) onListenerBound(addr net.Addr) {
 	s.boundAddr.Store(&addr)
+	if s.testHookListenerBound != nil {
+		s.testHookListenerBound()
+	}
 }
 
 // onBeforeServe applies the timeouts StartConfig lacks and stores srv before
@@ -758,30 +828,56 @@ func applyServerTimeouts(srv *http.Server, t config.TimeoutConfig) {
 // returns while a readiness commit is in flight and ReadyCh never closes after
 // Shutdown returned.
 //
-// The probe listener stops last, after the application drain, so /ready answers 503
-// rather than refusing connections throughout it (ADR-120). It gets its own budget,
-// detached from ctx; a probe listener that overruns it is closed with a WARN, and that
-// alone is not an error.
+// The sys listener drains within ctx concurrently with the application listener, so both stop
+// accepting at once and each gets the whole deadline. The probe listener stops last, after both
+// and whatever the application drain returned, so /ready answers 503 rather than refusing
+// connections throughout (ADR-120); it gets its own budget, detached from ctx. A side listener
+// that overruns is closed with a WARN, and that alone is not an error. No goroutine Shutdown
+// starts outlives it.
 func (s *Server) Shutdown(ctx context.Context) error {
+	sides := s.sideListeners()
+	serving := make([]*sideServer, len(sides))
 	s.lifecycleMu.Lock()
 	s.stopping.Store(true)
 	srv := s.httpServer.Load()
-	probe := s.probes.serving.Load()
+	for i, l := range sides {
+		serving[i] = l.serving.Load()
+	}
 	s.lifecycleMu.Unlock()
 
-	// In v5, Echo no longer has a Shutdown method. Shut down the http.Server directly.
-	// The drain runs outside lifecycleMu: it blocks until connections finish, and
-	// holding the lock there would stall a concurrent serve callback for its duration.
-	var err error
-	if srv != nil {
-		if drainErr := srv.Shutdown(ctx); drainErr != nil && !goerrors.Is(drainErr, http.ErrServerClosed) {
-			err = drainErr
+	// The drains run outside lifecycleMu: they block until connections finish, and holding
+	// the lock there would stall a concurrent serve callback for their duration.
+	sideErrs := make([]error, len(sides))
+	var wg sync.WaitGroup
+	for i, l := range sides {
+		if l.drainsWithCaller() {
+			wg.Go(func() { sideErrs[i] = s.stopSideListener(ctx, l, serving[i]) })
 		}
 	}
-	if probeErr := s.stopSideListener(ctx, s.probes, probe); probeErr != nil {
-		return goerrors.Join(err, probeErr)
+	err := drainApplication(ctx, srv)
+	wg.Wait()
+	for i := len(sides) - 1; i >= 0; i-- {
+		if !sides[i].drainsWithCaller() {
+			sideErrs[i] = s.stopSideListener(ctx, sides[i], serving[i])
+		}
+		if sideErrs[i] != nil {
+			err = goerrors.Join(err, sideErrs[i])
+		}
 	}
 	return err
+}
+
+// drainApplication shuts srv, the application listener's stored server, down within ctx; nil
+// when it never served. In v5 Echo has no Shutdown method, so the http.Server is shut down
+// directly.
+func drainApplication(ctx context.Context, srv *http.Server) error {
+	if srv == nil {
+		return nil
+	}
+	if err := srv.Shutdown(ctx); err != nil && !goerrors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 // BoundAddr returns the address Start's listener bound (the port the OS picked
@@ -806,6 +902,19 @@ func (s *Server) ProbeBoundAddr() net.Addr {
 // exits.
 func (s *Server) ProbeErrors() <-chan error {
 	return s.probes.errs
+}
+
+// SysBoundAddr returns the address the sys listener bound, or nil before it binds or when it
+// is disabled. It never blocks.
+func (s *Server) SysBoundAddr() net.Addr {
+	return s.sys.boundAddr()
+}
+
+// SysErrors reports the sys listener's serve error: at most one, never http.ErrServerClosed.
+// It is non-nil from New and closed exactly once — at New when the listener is disabled, when
+// Start returns without binding it, or when its Serve goroutine exits.
+func (s *Server) SysErrors() <-chan error {
+	return s.sys.errs
 }
 
 // ReadyCh returns a channel closed once Start first serves. It closes after the

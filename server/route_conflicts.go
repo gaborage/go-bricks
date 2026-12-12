@@ -173,10 +173,12 @@ func duplicateRouteError(conflicts []RouteConflict) error {
 
 // admittedRoute is one registration offered to routeAdmission. Path is the full template on the
 // application listener, the spelling the conflict key is built from; it can differ from
-// Descriptor.Path (a probe-listener route).
+// Descriptor.Path (a probe- or sys-listener route). SysPath is the route's path on the sys
+// listener, set only by a sys registrar; a RouteOption cannot write it.
 type admittedRoute struct {
 	Method     string
 	Path       string
+	SysPath    string
 	Descriptor *RouteDescriptor
 }
 
@@ -192,7 +194,7 @@ type routeAdmission struct {
 	// DefaultRouteRegistry's lock, a family's catch-all lock and the echo engine; no consumer
 	// code runs under it.
 	mu             sync.Mutex
-	seen           map[string]seenRoute // key: routeNodeKey(method, fullPath)
+	seen           map[string]seenRoute // key: each of nodeKeys(route)
 	conflicts      []RouteConflict
 	engine         *echo.Echo                // the application engine; written once by New, before any registrar exists
 	log            logger.Logger             // the Server's logger; written once by New, before any registrar exists
@@ -268,18 +270,43 @@ func (a *routeAdmission) claimLocked(r admittedRoute) bool {
 	if !r.Descriptor.TenantOwned && a.refuseTrespassLocked(&c) {
 		return false
 	}
-	key := routeNodeKey(r.Method, r.Path)
-	if first, dup := a.seen[key]; dup {
-		a.refuseLocked(&RouteConflict{
-			Method: r.Method, Path: r.Path, FirstPath: first.path, First: first.reg, Duplicate: reg,
-			Reason: RouteConflictReasonDuplicate,
-		})
+	keys := nodeKeys(r)
+	if a.refuseDuplicateLocked(r, reg, keys) {
 		return false
 	}
 	a.refuseAfterStartLocked("route " + r.Method + " " + r.Path)
-	a.seen[key] = seenRoute{reg: reg, path: r.Path}
+	for _, key := range keys {
+		a.seen[key] = seenRoute{reg: reg, path: r.Path}
+	}
 	a.registered = append(a.registered, c)
 	return true
+}
+
+// nodeKeys returns the echo route nodes r claims: its node on the application engine and, for a
+// sys-listener route, its node on the sys engine too. SysRootGroup and SysModuleGroup routes at
+// one sys path hold distinct application paths under a base path, yet echo would let the second
+// overwrite the first on the sys engine.
+func nodeKeys(r admittedRoute) []string {
+	key := routeNodeKey(r.Method, r.Path)
+	if r.SysPath == "" {
+		return []string{key}
+	}
+	return []string{key, ListenerSys + " " + routeNodeKey(r.Method, r.SysPath)}
+}
+
+// refuseDuplicateLocked records r as a duplicate of the first registration holding any of keys,
+// reporting whether one did. a.mu is held.
+func (a *routeAdmission) refuseDuplicateLocked(r admittedRoute, reg RouteRegistrant, keys []string) bool {
+	for _, key := range keys {
+		if first, dup := a.seen[key]; dup {
+			a.refuseLocked(&RouteConflict{
+				Method: r.Method, Path: r.Path, FirstPath: first.path, First: first.reg, Duplicate: reg,
+				Reason: RouteConflictReasonDuplicate,
+			})
+			return true
+		}
+	}
+	return false
 }
 
 // locked runs fn under a.mu, or bare on a nil admission.
