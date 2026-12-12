@@ -642,3 +642,43 @@ func TestServerShutdownVetoingStartLeavesSideListenersToShutdown(t *testing.T) {
 	requireFreePort(t, sysAddr)
 	requireFreePort(t, probeAddr)
 }
+
+// TestServerShutdownVetoingSysStoreLeavesProbeListenerToShutdown pins a Shutdown that latches
+// between the probe listener's store and the sys listener's: the sys store is vetoed and Start
+// returns http.ErrServerClosed without hard-closing the probe listener, so a probe request in
+// flight completes under Shutdown's graceful stop.
+func TestServerShutdownVetoingSysStoreLeavesProbeListenerToShutdown(t *testing.T) {
+	srv := newServer(newProbeTestConfig(""), &testLogger{}, withEphemeralProbeListener(), withEphemeralSysListener())
+	handler, arrived, release := heldHandler(t)
+	srv.probes.echo.Add(http.MethodGet, "/held", adaptHandler(handler, srv.cfg, srv.logger))
+	stored, proceed := make(chan struct{}), make(chan struct{})
+	srv.testHookSideServing = func(l *sideListener) {
+		if l == srv.probes {
+			close(stored)
+			<-proceed
+		}
+	}
+
+	errCh := startServer(srv)
+	<-stored
+	held := sendAsync(probeURL(srv, "/held"))
+	awaitArrival(t, arrived, held)
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- srv.Shutdown(context.Background()) }()
+	require.Eventually(t, srv.stopping.Load, 2*time.Second, time.Millisecond)
+	close(proceed)
+
+	require.ErrorIs(t, <-errCh, http.ErrServerClosed)
+	assert.Nil(t, srv.SysBoundAddr(), "the sys store is vetoed")
+	select {
+	case err := <-held:
+		t.Fatalf("the vetoed Start severed the probe request Shutdown was draining: %v", err)
+	default:
+	}
+	release()
+	require.NoError(t, <-held, "the probe request in flight completes with a status")
+	require.NoError(t, <-shutdownDone)
+	requireErrorsClosed(t, srv.SysErrors(), "SysErrors")
+	requireProbeErrorsClosed(t, srv)
+	requireFreePort(t, srv.ProbeBoundAddr().String())
+}

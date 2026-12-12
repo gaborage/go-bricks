@@ -110,7 +110,9 @@ func (s *Server) closeSideErrs() {
 // startSideListeners binds and serves every enabled side listener in bind order and returns what
 // closes every one it started. When one fails, those already serving are closed at once, their
 // Serve goroutines closing their errs, and the errs of the failed one and of those never reached
-// are closed here, since no Serve goroutine will.
+// are closed here, since no Serve goroutine will. A Shutdown that latched stopping owns those
+// already serving instead: each was stored before that latch, which a later store would have
+// seen, so the lifecycleMu section that set it loaded them all and stops them.
 func (s *Server) startSideListeners() (closeAll func(), err error) {
 	sides := s.sideListeners()
 	closers := make([]func(), 0, len(sides))
@@ -125,7 +127,9 @@ func (s *Server) startSideListeners() (closeAll func(), err error) {
 		}
 		closeNow, startErr := s.startSideListener(l)
 		if startErr != nil {
-			closeAll()
+			if !s.stopping.Load() {
+				closeAll()
+			}
 			for _, unserved := range sides[i:] {
 				unserved.closeErrs()
 			}
@@ -175,6 +179,9 @@ func (s *Server) startSideListener(l *sideListener) (closeNow func(), err error)
 		Str("address", boundAddr.String()).
 		Msg(l.startMsg)
 	go l.serve(ss.srv, ln)
+	if s.testHookSideServing != nil {
+		s.testHookSideServing(l)
+	}
 	return ss.close, nil
 }
 
