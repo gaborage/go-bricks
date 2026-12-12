@@ -251,9 +251,9 @@ func TestServerNewInitializesEchoAndRoutes(t *testing.T) {
 func TestServerEnginesUseMaskingRouter(t *testing.T) {
 	srv := newProbeTestServer(newProbeTestConfig(""), &testLogger{})
 
-	require.NotNil(t, srv.probeEcho)
+	require.NotNil(t, srv.probes.echo)
 	assert.IsType(t, &maskingRouter{}, srv.echo.Router(), "application engine")
-	assert.IsType(t, &maskingRouter{}, srv.probeEcho.Router(), "probe engine")
+	assert.IsType(t, &maskingRouter{}, srv.probes.echo.Router(), "probe engine")
 }
 
 // A module route under the base path renders masked on the application engine, and an

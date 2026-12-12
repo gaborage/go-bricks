@@ -95,7 +95,7 @@ func (f *checkFlightFixture) probe(ctx context.Context) <-chan *httptest.Respons
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rec := httptest.NewRecorder()
-		f.srv.probeEcho.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, testReadyRoute, http.NoBody))
+		f.srv.probes.echo.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, testReadyRoute, http.NoBody))
 		done <- rec
 	}()
 	return done
@@ -156,7 +156,7 @@ func TestServerProbeReadyCoalescesConcurrentChecks(t *testing.T) {
 	assert.Equal(t, int32(1), f.heads.Load(), "one HEAD reaches the application listener")
 	assert.Equal(t, int32(probes), f.handlerCalls.Load(), "the ready override is not coalesced")
 
-	assert.Equal(t, http.StatusOK, serveEngine(f.srv.probeEcho, http.MethodGet, testReadyRoute).Code)
+	assert.Equal(t, http.StatusOK, serveEngine(f.srv.probes.echo, http.MethodGet, testReadyRoute).Code)
 	assert.Equal(t, int32(2), f.heads.Load(), "a finished check is never reused")
 	assert.Nil(t, findLogEntry(f.log.logEntries(), appListenerUnresponsiveMsg))
 }
@@ -205,7 +205,7 @@ func TestServerProbeReadyCheckKeepsTheLeaderValues(t *testing.T) {
 
 	ctx := context.WithValue(t.Context(), flightValueKey{}, "leader")
 	rec := httptest.NewRecorder()
-	srv.probeEcho.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, testReadyRoute, http.NoBody))
+	srv.probes.echo.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, testReadyRoute, http.NoBody))
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "leader", seen)
@@ -285,7 +285,7 @@ func TestServerProbeReadyContainsACheckPanic(t *testing.T) {
 	markProbeReadyInProcess(t, srv)
 	srv.appCheck.client.Transport = panickingTransport{}
 
-	rec := serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+	rec := serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.JSONEq(t, probeTestNotReadyBody, rec.Body.String())
 	requireAppListenerWarn(t, log)

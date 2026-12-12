@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	goerrors "errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"reflect"
@@ -15,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
@@ -55,44 +53,19 @@ type Server struct {
 	// return while one is in flight.
 	testHookReadyCommit func()
 
-	// probeEcho serves /health and /ready on the probe listener (ADR-120); nil when the
-	// listener is disabled and the application engine serves the probes itself.
-	probeEcho      *echo.Echo
-	probeAddr      string
-	probe          atomic.Pointer[probeListener]
-	probeBoundAddr atomic.Pointer[net.Addr]
-	probeErrs      chan error
-	closeProbeErrs func()
+	// probes is the probe listener (ADR-120). Its engine serves /health and /ready; it is
+	// nil when the listener is disabled and the application engine serves the probes itself.
+	probes *sideListener
 	// appCheck is the probe listener's application-listener check, built in Start before
 	// either bind; nil when the probe listener is disabled.
 	appCheck *appListenerCheck
 	// appCheckFlight shares one in-flight application-listener check across concurrent
 	// probe /ready requests (ADR-120).
 	appCheckFlight singleflight.Group
-	// probeStopBudget bounds the probe listener's graceful stop; only a test shortens it.
-	probeStopBudget time.Duration
 
 	// opts carries the programmatic extensions NewWithOptions received.
 	opts Options
 }
-
-// probeListener is the probe listener's server and the socket it serves, stored together
-// so a stop releases the socket even before Serve has tracked it.
-type probeListener struct {
-	srv *http.Server
-	ln  net.Listener
-}
-
-// close stops the probe listener at once. Closing ln as well releases the port even when
-// Serve has not yet tracked the listener, which srv.Close alone would miss.
-func (p *probeListener) close() {
-	_ = p.srv.Close()
-	_ = p.ln.Close()
-}
-
-// probeStopTimeout is the probe listener's graceful-stop budget, detached from the
-// caller's Shutdown context so a probe in flight at that deadline cannot fail a clean exit.
-const probeStopTimeout = time.Second
 
 // probeMethods are the methods each probe answers.
 var probeMethods = []string{http.MethodGet, http.MethodHead}
@@ -104,7 +77,7 @@ type serverOption func(*Server)
 // server.probes.port stays 0, so the Start-time collision rule does not judge it. Tests
 // only: a consumer test that wants a probe listener binds a real free port.
 func withEphemeralProbeListener() serverOption {
-	return func(s *Server) { s.probeAddr = "127.0.0.1:0" }
+	return func(s *Server) { s.probes.addr = "127.0.0.1:0" }
 }
 
 // hostPort joins a listener's bind address. It trims brackets first, so "::" and "[::]",
@@ -260,23 +233,22 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 	readyRoute := normalizeRoutePath(cfg.Server.Path.Ready, "/ready")
 
 	s := &Server{
-		echo:            e,
-		cfg:             cfg,
-		logger:          log,
-		basePath:        basePath,
-		healthRoute:     healthRoute,
-		readyRoute:      readyRoute,
-		readyHandler:    nil,
-		admission:       newRouteAdmission(),
-		ready:           make(chan struct{}),
-		probeErrs:       make(chan error, 1),
-		probeStopBudget: probeStopTimeout,
+		echo:         e,
+		cfg:          cfg,
+		logger:       log,
+		basePath:     basePath,
+		healthRoute:  healthRoute,
+		readyRoute:   readyRoute,
+		readyHandler: nil,
+		admission:    newRouteAdmission(),
+		ready:        make(chan struct{}),
+		probes: newSideListener(ListenerProbes, "Starting probe listener...",
+			"Probe listener did not drain within its stop budget; closing it"),
 	}
 	s.admission.engine = e
 	s.admission.log = log
-	s.closeProbeErrs = sync.OnceFunc(func() { close(s.probeErrs) })
 	if cfg.Server.Probes.Port > 0 {
-		s.probeAddr = hostPort(cfg.Server.EffectiveProbeHost(), cfg.Server.Probes.Port)
+		s.probes.addr = hostPort(cfg.Server.EffectiveProbeHost(), cfg.Server.Probes.Port)
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -312,10 +284,10 @@ func newServer(cfg *config.Config, log logger.Logger, opts ...serverOption) *Ser
 		s.pathChecker = s.opts.TenantChecker
 	}
 
-	if s.probeAddr != "" {
-		s.probeEcho = newProbeEngine(e, cfg, log, healthRoute, readyRoute)
+	if s.probes.addr != "" {
+		s.probes.echo = newProbeEngine(e, cfg, log, healthRoute, readyRoute)
 	} else {
-		s.closeProbeErrs()
+		s.probes.closeErrs()
 	}
 
 	s.RegisterReadyHandler(nil)
@@ -386,14 +358,14 @@ func (s *Server) registerProbeRoutes(healthPath, readyPath string) {
 		for _, method := range probeMethods {
 			route := admittedRoute{Method: method, Path: p.path}
 			var add func()
-			if s.probeEcho == nil {
+			if s.probes.echo == nil {
 				route.Descriptor = modellessDescriptor(method, p.path, reg)
 				add = func() { s.echo.Add(method, p.path, p.handler) }
 			} else {
 				route.Descriptor = probeListenerDescriptor(method, p.route, reg)
 				add = func() {
 					s.echo.Add(method, p.path, reservedProbeRoute)
-					s.probeEcho.Add(method, p.route, p.probeHandler)
+					s.probes.echo.Add(method, p.route, p.probeHandler)
 				}
 			}
 			s.admission.admit(route, add)
@@ -522,30 +494,13 @@ func (s *Server) Start() error {
 	if !s.started.CompareAndSwap(false, true) {
 		return ErrServerAlreadyStarted
 	}
-	sealed := s.admission.seal()
-	if s.stopping.Load() {
-		s.closeProbeErrs()
-		return http.ErrServerClosed
-	}
-	if s.setupErr != nil {
-		s.closeProbeErrs()
-		return s.setupErr
-	}
-	if err := duplicateRouteError(sealed.conflicts); err != nil {
-		s.closeProbeErrs()
-		return err
-	}
-	if err := tenantFamilyGlobalMiddlewareError(sealed); err != nil {
-		s.closeProbeErrs()
+	tlsCfg, err := s.sealAndCheck()
+	if err != nil {
+		// No listener bound, so no Serve goroutine will close the channel.
+		s.probes.closeErrs()
 		return err
 	}
 	addr := hostPort(s.cfg.Server.Host, s.cfg.Server.Port)
-
-	tlsCfg, err := s.serverTLSConfig()
-	if err != nil {
-		s.closeProbeErrs()
-		return err
-	}
 
 	closeProbes, err := s.startProbeListener(tlsCfg)
 	if err != nil {
@@ -579,6 +534,27 @@ func (s *Server) Start() error {
 		return err
 	}
 	return nil
+}
+
+// sealAndCheck seals registration and runs every Start refusal that precedes a bind, in
+// order: a Shutdown that already latched, a construction-time error, a refused route
+// registration, global middleware beside a tenant-owned family, and the TLS config, which
+// it returns.
+func (s *Server) sealAndCheck() (*tls.Config, error) {
+	sealed := s.admission.seal()
+	if s.stopping.Load() {
+		return nil, http.ErrServerClosed
+	}
+	if s.setupErr != nil {
+		return nil, s.setupErr
+	}
+	if err := duplicateRouteError(sealed.conflicts); err != nil {
+		return nil, err
+	}
+	if err := tenantFamilyGlobalMiddlewareError(sealed); err != nil {
+		return nil, err
+	}
+	return s.serverTLSConfig()
 }
 
 // serverTLSConfig builds the application listener's TLS config, or nil when TLS is off.
@@ -628,19 +604,16 @@ func (s *Server) buildAppListenerCheck(tlsCfg *tls.Config) error {
 // listener's TLS config, then binds and serves the probe listener ahead of the application
 // bind (ADR-120) and returns what closes it at once; a no-op when the listener is
 // disabled. Every refusal closes ProbeErrors, since no Serve goroutine will. The check is
-// stored before the Serve goroutine starts, which publishes it to probe handlers. The
-// store shares a lifecycleMu critical section with the stopping read, as onBeforeServe's
-// commit does, so a Shutdown that already latched vetoes it and one that latches later
-// finds the listener to stop.
+// stored before the Serve goroutine starts, which publishes it to probe handlers.
 func (s *Server) startProbeListener(tlsCfg *tls.Config) (closeProbes func(), err error) {
-	if s.probeEcho == nil {
+	if s.probes.echo == nil {
 		return func() {
 			// No probe listener was bound, so there is nothing to close.
 		}, nil
 	}
 	defer func() {
 		if err != nil {
-			s.closeProbeErrs()
+			s.probes.closeErrs()
 		}
 	}()
 	if collision := s.cfg.Server.CheckProbeCollision(); collision != nil {
@@ -654,40 +627,7 @@ func (s *Server) startProbeListener(tlsCfg *tls.Config) (closeProbes func(), err
 	if checkErr := s.buildAppListenerCheck(tlsCfg); checkErr != nil {
 		return nil, checkErr
 	}
-	lc := net.ListenConfig{}
-	ln, err := lc.Listen(context.Background(), "tcp", s.probeAddr)
-	if err != nil {
-		return nil, err
-	}
-	p := &probeListener{
-		srv: &http.Server{
-			Handler:           s.probeEcho,
-			ErrorLog:          slog.NewLogLogger(s.probeEcho.Logger.Handler(), slog.LevelError),
-			ReadHeaderTimeout: s.cfg.Server.Timeout.Read, // in the literal for gosec G112
-		},
-		ln: ln,
-	}
-	applyServerTimeouts(p.srv, s.cfg.Server.Timeout)
-
-	s.lifecycleMu.Lock()
-	vetoed := s.stopping.Load()
-	if !vetoed {
-		s.probe.Store(p)
-	}
-	s.lifecycleMu.Unlock()
-	if vetoed {
-		_ = ln.Close()
-		return nil, http.ErrServerClosed
-	}
-
-	boundAddr := ln.Addr()
-	s.probeBoundAddr.Store(&boundAddr)
-	logPathRendering(s.logger, ListenerProbes)
-	s.logger.Info().
-		Str("address", boundAddr.String()).
-		Msg("Starting probe listener...")
-	go s.serveProbes(p.srv, ln)
-	return p.close, nil
+	return s.startSideListener(s.probes)
 }
 
 // listenerApplication names the application listener on the [server.paths] line; the probe
@@ -764,15 +704,6 @@ func heldTenantCount(store *config.TenantStore) int {
 	return n
 }
 
-// serveProbes runs the probe listener until it stops, sends any serve error other than
-// http.ErrServerClosed on ProbeErrors, and then closes it.
-func (s *Server) serveProbes(srv *http.Server, ln net.Listener) {
-	defer s.closeProbeErrs()
-	if err := srv.Serve(ln); err != nil && !goerrors.Is(err, http.ErrServerClosed) {
-		s.probeErrs <- err
-	}
-}
-
 func (s *Server) onListenerBound(addr net.Addr) {
 	s.boundAddr.Store(&addr)
 }
@@ -835,7 +766,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.lifecycleMu.Lock()
 	s.stopping.Store(true)
 	srv := s.httpServer.Load()
-	probe := s.probe.Load()
+	probe := s.probes.serving.Load()
 	s.lifecycleMu.Unlock()
 
 	// In v5, Echo no longer has a Shutdown method. Shut down the http.Server directly.
@@ -847,31 +778,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			err = drainErr
 		}
 	}
-	if probeErr := s.stopProbeListener(ctx, probe); probeErr != nil {
+	if probeErr := s.stopSideListener(ctx, s.probes, probe); probeErr != nil {
 		return goerrors.Join(err, probeErr)
 	}
 	return err
-}
-
-// stopProbeListener stops the probe listener within probeStopBudget, detached from the
-// caller's ctx, and closes it on expiry. The deadline is logged, not returned.
-func (s *Server) stopProbeListener(ctx context.Context, p *probeListener) error {
-	if p == nil {
-		return nil
-	}
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.probeStopBudget)
-	defer cancel()
-	err := p.srv.Shutdown(stopCtx)
-	// Shutdown closes only a listener Serve has tracked; one stored before then is still bound.
-	_ = p.ln.Close()
-	if !goerrors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	s.logger.Warn().
-		Dur("budget", s.probeStopBudget).
-		Msg("Probe listener did not drain within its stop budget; closing it")
-	_ = p.srv.Close()
-	return nil
 }
 
 // BoundAddr returns the address Start's listener bound (the port the OS picked
@@ -887,10 +797,7 @@ func (s *Server) BoundAddr() net.Addr {
 // ProbeBoundAddr returns the address the probe listener bound, or nil before it binds
 // or when it is disabled. It never blocks.
 func (s *Server) ProbeBoundAddr() net.Addr {
-	if addr := s.probeBoundAddr.Load(); addr != nil {
-		return *addr
-	}
-	return nil
+	return s.probes.boundAddr()
 }
 
 // ProbeErrors reports the probe listener's serve error: at most one, never
@@ -898,7 +805,7 @@ func (s *Server) ProbeBoundAddr() net.Addr {
 // listener is disabled, when Start returns without binding it, or when its Serve goroutine
 // exits.
 func (s *Server) ProbeErrors() <-chan error {
-	return s.probeErrs
+	return s.probes.errs
 }
 
 // ReadyCh returns a channel closed once Start first serves. It closes after the
