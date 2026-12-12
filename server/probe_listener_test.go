@@ -77,7 +77,12 @@ func doRequest(ctx context.Context, client *http.Client, method, url string) (pr
 }
 
 func probeURL(srv *Server, path string) string {
-	return "http://" + srv.ProbeBoundAddr().String() + path
+	return listenerURL(srv.ProbeBoundAddr(), path)
+}
+
+// listenerURL is the plain-HTTP URL of path on the listener bound at addr.
+func listenerURL(addr net.Addr, path string) string {
+	return "http://" + addr.String() + path
 }
 
 // serveEngine runs one in-process request through e.
@@ -142,17 +147,35 @@ func actionLogValues(log *testLogger, key string) []string {
 // requireProbeErrorsClosed fails unless ProbeErrors closes without carrying an error.
 func requireProbeErrorsClosed(t *testing.T, srv *Server) {
 	t.Helper()
+	requireErrorsClosed(t, srv.ProbeErrors(), "ProbeErrors")
+}
+
+// requireErrorsClosed fails unless errs, a side listener's error channel named name, closes
+// without carrying an error.
+func requireErrorsClosed(t *testing.T, errs <-chan error, name string) {
+	t.Helper()
 	select {
-	case err, open := <-srv.ProbeErrors():
-		require.False(t, open, "ProbeErrors carried %v instead of closing", err)
+	case err, open := <-errs:
+		require.False(t, open, "%s carried %v instead of closing", name, err)
 	case <-time.After(2 * time.Second):
-		t.Fatal("ProbeErrors was not closed")
+		t.Fatalf("%s was not closed", name)
 	}
 }
 
 // requireStartRefusedBeforeBind runs Start and fails unless it returns an error having
 // bound neither listener and closed ProbeErrors; it returns that refusal.
 func requireStartRefusedBeforeBind(t *testing.T, srv *Server, fatalMsg string) error {
+	t.Helper()
+	err := requireStartFails(t, srv, fatalMsg)
+	assert.Nil(t, srv.BoundAddr())
+	assert.Nil(t, srv.ProbeBoundAddr())
+	requireProbeErrorsClosed(t, srv)
+	return err
+}
+
+// requireStartFails runs Start and fails, naming fatalMsg, unless it returns an error within two
+// seconds rather than serving; it returns that error.
+func requireStartFails(t *testing.T, srv *Server, fatalMsg string) error {
 	t.Helper()
 	var err error
 	select {
@@ -161,10 +184,15 @@ func requireStartRefusedBeforeBind(t *testing.T, srv *Server, fatalMsg string) e
 		t.Fatal(fatalMsg)
 	}
 	require.Error(t, err)
-	assert.Nil(t, srv.BoundAddr())
-	assert.Nil(t, srv.ProbeBoundAddr())
-	requireProbeErrorsClosed(t, srv)
 	return err
+}
+
+// requireFreePort fails unless addr can be bound again, so the listener that held it released it.
+func requireFreePort(t *testing.T, addr string) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
+	require.NoError(t, err, "%s must be free", addr)
+	require.NoError(t, ln.Close())
 }
 
 // trackAppConns counts the application listener's open connections. It sets ConnState in
@@ -411,12 +439,7 @@ func TestServerProbeBindFailureStopsStart(t *testing.T) {
 	cfg.Server.Probes.Port = occupyPort(t)
 	srv := New(cfg, &testLogger{})
 
-	select {
-	case err := <-startServer(srv):
-		require.Error(t, err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("Start served despite the probe bind failing")
-	}
+	requireStartFails(t, srv, "Start served despite the probe bind failing")
 	assert.Nil(t, srv.BoundAddr(), "the application listener must not bind after the probe bind failed")
 	assert.Nil(t, srv.ProbeBoundAddr())
 	assert.False(t, isClosed(srv.ReadyCh()))
@@ -436,9 +459,7 @@ func TestServerApplicationBindFailureClosesProbeListener(t *testing.T) {
 	require.NotNil(t, probeAddr, "the probe listener binds before the application listener")
 	assert.False(t, isClosed(srv.ReadyCh()))
 
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", probeAddr.String())
-	require.NoError(t, err, "the probe port must be free once Start returns")
-	require.NoError(t, ln.Close())
+	requireFreePort(t, probeAddr.String())
 	requireProbeErrorsClosed(t, srv)
 }
 
@@ -492,15 +513,13 @@ func TestServerProbeStoreVetoedByLatch(t *testing.T) {
 	srv := New(cfg, &testLogger{})
 	srv.stopping.Store(true)
 
-	closeProbes, err := srv.startProbeListener(nil)
+	closeProbes, err := srv.startSideListeners()
 
 	require.ErrorIs(t, err, http.ErrServerClosed)
 	assert.Nil(t, closeProbes)
 	assert.Nil(t, srv.probes.serving.Load())
 	assert.Nil(t, srv.ProbeBoundAddr())
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", cfg.Server.Probes.Port))
-	require.NoError(t, err, "a vetoed store must close the listener it bound")
-	require.NoError(t, ln.Close())
+	requireFreePort(t, fmt.Sprintf("127.0.0.1:%d", cfg.Server.Probes.Port))
 	requireProbeErrorsClosed(t, srv)
 }
 
@@ -515,9 +534,7 @@ func TestServerShutdownReleasesAnUntrackedProbeListener(t *testing.T) {
 
 	require.NoError(t, srv.Shutdown(context.Background()))
 
-	rebound, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ln.Addr().String())
-	require.NoError(t, err, "Shutdown must release a probe socket Serve never tracked")
-	require.NoError(t, rebound.Close())
+	requireFreePort(t, ln.Addr().String())
 }
 
 // TestServerShutdownStopsProbeListenerLast pins the shutdown order: while the application
@@ -568,23 +585,46 @@ func TestServerShutdownStopsProbeListenerLast(t *testing.T) {
 func TestServerProbeStopOverrunClosesAndWarns(t *testing.T) {
 	log := &testLogger{}
 	srv := newProbeTestServer(newProbeTestConfig(""), log)
-	srv.probes.stopBudget = 50 * time.Millisecond
 	ready, arrived, release := heldHandler(t)
 	srv.RegisterReadyHandler(ready)
+	srv.probes.stopBudget = 50 * time.Millisecond
+	requireSideStopOverrunWarns(context.Background(), t, srv, log, srv.probes, testReadyRoute, arrived, release, probeStopOverrunMsg)
+}
 
+// requireSideStopOverrunWarns starts srv and holds a request to path on l, whose handler
+// signals arrived and returns once release runs. It fails unless Shutdown(shutdownCtx), whose
+// stop of l overruns, succeeds, logs overrunMsg as a WARN, cuts the held request off and
+// closes l's errs.
+func requireSideStopOverrunWarns(shutdownCtx context.Context, t *testing.T, srv *Server, log *testLogger, l *sideListener,
+	path string, arrived <-chan struct{}, release func(), overrunMsg string,
+) {
+	t.Helper()
 	errCh := startServer(srv)
 	waitForServerReady(t, srv)
-	held := sendAsync(probeURL(srv, testReadyRoute))
+	held := sendAsync(listenerURL(l.boundAddr(), path))
 	awaitArrival(t, arrived, held)
 
-	require.NoError(t, srv.Shutdown(context.Background()), "a probe overrunning its budget alone is not a Shutdown error")
-	entry := findLogEntry(log.logEntries(), probeStopOverrunMsg)
+	require.NoError(t, srv.Shutdown(shutdownCtx), "a side listener overrunning its stop alone is not a Shutdown error")
+	entry := findLogEntry(log.logEntries(), overrunMsg)
 	require.NotNil(t, entry)
 	assert.Equal(t, "warn", entry.level)
-	require.Error(t, <-held, "Close cuts the held probe off")
+	require.Error(t, <-held, "Close cuts the held request off")
 	release()
 	require.NoError(t, <-errCh)
-	requireProbeErrorsClosed(t, srv)
+	requireErrorsClosed(t, l.errs, l.pathsListener)
+}
+
+// awaitSocketClosed waits until nothing accepts a connection at addr.
+func awaitSocketClosed(t *testing.T, addr string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		conn, err := (&net.Dialer{Timeout: 100 * time.Millisecond}).DialContext(t.Context(), "tcp", addr)
+		if err != nil {
+			return true
+		}
+		_ = conn.Close()
+		return false
+	}, 2*time.Second, 5*time.Millisecond)
 }
 
 // failingListener is a net.Listener whose Accept fails permanently.
@@ -688,14 +728,7 @@ func TestServerProbeStopIsDetachedFromShutdownContext(t *testing.T) {
 	go func() { shutdownDone <- srv.Shutdown(canceled) }()
 	// Release only once the probe socket is closed, so the probe is in flight when the stop
 	// consults its own ctx.
-	require.Eventually(t, func() bool {
-		conn, err := (&net.Dialer{Timeout: 100 * time.Millisecond}).DialContext(t.Context(), "tcp", probeAddr)
-		if err != nil {
-			return true
-		}
-		_ = conn.Close()
-		return false
-	}, 2*time.Second, 5*time.Millisecond)
+	awaitSocketClosed(t, probeAddr)
 	release()
 
 	require.NoError(t, <-shutdownDone, "the probe stop runs on its own budget, not the caller's canceled ctx")

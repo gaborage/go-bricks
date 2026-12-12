@@ -13,17 +13,19 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-// sideStopTimeout is a side listener's graceful-stop budget, detached from the caller's
-// Shutdown context so a request in flight at that deadline cannot fail a clean exit.
+// sideStopTimeout is the probe listener's graceful-stop budget, detached from the caller's
+// Shutdown context: a probe in flight at that deadline cannot fail a clean exit, and probes
+// answer 503 throughout the drain, so none needs longer.
 const sideStopTimeout = time.Second
 
-// sideListener is an HTTP listener Start binds and serves beside the application listener,
-// such as the probe listener (ADR-120). Shutdown stops it after the application drain.
+// sideListener is an HTTP listener Start binds and serves beside the application listener: the
+// probe listener (ADR-120) and the sys listener. Shutdown drains one that drains with the
+// caller's ctx (drainsWithCaller) beside the application listener, and stops the others after.
 type sideListener struct {
 	// pathsListener names it on the [server.paths] line.
 	pathsListener string
 	// startMsg and overrunMsg are its two log lines: the INFO as it starts serving and the
-	// WARN when a stop overruns stopBudget.
+	// WARN when its graceful stop overruns.
 	startMsg, overrunMsg string
 	// echo is its engine; nil when the listener is disabled.
 	echo    *echo.Echo
@@ -34,20 +36,38 @@ type sideListener struct {
 	// closes it exactly once.
 	errs      chan error
 	closeErrs func()
-	// stopBudget bounds its graceful stop; only a test shortens it.
+	// stopBudget bounds its graceful stop, detached from the caller's Shutdown ctx; zero drains
+	// it with that ctx instead, for a listener whose requests do real work (the sys listener).
+	// Only a test shortens it.
 	stopBudget time.Duration
 }
 
-func newSideListener(pathsListener, startMsg, overrunMsg string) *sideListener {
+func newSideListener(pathsListener, startMsg, overrunMsg string, stopBudget time.Duration) *sideListener {
 	l := &sideListener{
 		pathsListener: pathsListener,
 		startMsg:      startMsg,
 		overrunMsg:    overrunMsg,
 		errs:          make(chan error, 1),
-		stopBudget:    sideStopTimeout,
+		stopBudget:    stopBudget,
 	}
 	l.closeErrs = sync.OnceFunc(func() { close(l.errs) })
 	return l
+}
+
+// drainsWithCaller reports whether l drains with the caller's Shutdown ctx, beside the
+// application listener, rather than on its own detached budget after it.
+func (l *sideListener) drainsWithCaller() bool {
+	return l.stopBudget == 0
+}
+
+// build builds l's engine with newEngine when l has an address, and otherwise closes l.errs,
+// since a disabled listener never serves.
+func (l *sideListener) build(newEngine func() *echo.Echo) {
+	if l.addr == "" {
+		l.closeErrs()
+		return
+	}
+	l.echo = newEngine()
 }
 
 // sideServer is a side listener's server and the socket it serves, stored together so a
@@ -73,8 +93,51 @@ func (l *sideListener) boundAddr() net.Addr {
 	return nil
 }
 
-// startSideListener binds and serves l and returns what closes it at once. The caller
-// closes l.errs on a refusal, since no Serve goroutine will. The store shares a
+// sideListeners returns the side listeners in bind order: the probe listener first, so it
+// answers throughout every later step, then the sys listener. Shutdown drains the sys listener
+// beside the application listener and stops the probe listener last.
+func (s *Server) sideListeners() []*sideListener {
+	return []*sideListener{s.probes, s.sys}
+}
+
+// closeSideErrs closes every side listener's errs, for a Start that returns before any binds.
+func (s *Server) closeSideErrs() {
+	for _, l := range s.sideListeners() {
+		l.closeErrs()
+	}
+}
+
+// startSideListeners binds and serves every enabled side listener in bind order and returns what
+// closes every one it started. When one fails, those already serving are closed at once, their
+// Serve goroutines closing their errs, and the errs of the failed one and of those never reached
+// are closed here, since no Serve goroutine will.
+func (s *Server) startSideListeners() (closeAll func(), err error) {
+	sides := s.sideListeners()
+	closers := make([]func(), 0, len(sides))
+	closeAll = func() {
+		for _, closeNow := range closers {
+			closeNow()
+		}
+	}
+	for i, l := range sides {
+		if l.echo == nil {
+			continue
+		}
+		closeNow, startErr := s.startSideListener(l)
+		if startErr != nil {
+			closeAll()
+			for _, unserved := range sides[i:] {
+				unserved.closeErrs()
+			}
+			return nil, startErr
+		}
+		closers = append(closers, closeNow)
+	}
+	return closeAll, nil
+}
+
+// startSideListener binds and serves l and returns what closes it at once. The caller closes
+// l.errs on a refusal, since no Serve goroutine will. The store shares a
 // lifecycleMu critical section with the stopping read, as onBeforeServe's commit does, so
 // a Shutdown that already latched vetoes it and one that latches later finds the listener
 // to stop.
@@ -124,23 +187,30 @@ func (l *sideListener) serve(srv *http.Server, ln net.Listener) {
 	}
 }
 
-// stopSideListener stops ss, l's stored server, within l.stopBudget, detached from the
-// caller's ctx, and closes it on expiry. The deadline is logged, not returned.
+// stopSideListener stops ss, l's stored server, within l.stopBudget detached from the caller's
+// ctx, or within ctx itself when l has no budget, and closes it once that ends. The overrun is
+// logged, not returned: a request still in flight must not fail a clean exit.
 func (s *Server) stopSideListener(ctx context.Context, l *sideListener, ss *sideServer) error {
 	if ss == nil {
 		return nil
 	}
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.stopBudget)
-	defer cancel()
+	stopCtx := ctx
+	if l.stopBudget > 0 {
+		var cancel context.CancelFunc
+		stopCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), l.stopBudget)
+		defer cancel()
+	}
 	err := ss.srv.Shutdown(stopCtx)
 	// Shutdown closes only a listener Serve has tracked; one stored before then is still bound.
 	_ = ss.ln.Close()
-	if !goerrors.Is(err, context.DeadlineExceeded) {
+	if !goerrors.Is(err, context.DeadlineExceeded) && !goerrors.Is(err, context.Canceled) {
 		return err
 	}
-	s.logger.Warn().
-		Dur("budget", l.stopBudget).
-		Msg(l.overrunMsg)
+	warn := s.logger.Warn()
+	if l.stopBudget > 0 {
+		warn = warn.Dur("budget", l.stopBudget)
+	}
+	warn.Msg(l.overrunMsg)
 	_ = ss.srv.Close()
 	return nil
 }

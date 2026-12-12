@@ -15,10 +15,14 @@ import (
 // InboundJOSE, and OutboundJOSE are nil, and ModuleName is empty, because a raw handler exposes
 // no request/response models. Consumers iterating the registry must nil-check those fields.
 type RouteDescriptor struct {
-	Method       string       // HTTP method (GET, POST, etc.)
-	Path         string       // Route path pattern (/users/:id)
-	Listener     string       // Serving listener: empty for the application listener, ListenerProbes for the probe listener
-	HandlerID    string       // Unique across listeners: formatHandlerID on the application listener, "probes:"-prefixed on the probe listener
+	Method string // HTTP method (GET, POST, etc.)
+	Path   string // Route path pattern (/users/:id)
+	// Listener is the serving listener: empty for the application listener, else ListenerProbes
+	// or ListenerSys. On a registrar the framework built (ModuleGroup, RootGroup, SysRootGroup,
+	// SysModuleGroup or a Group below them), the framework stamps it after every RouteOption; a
+	// registrar the framework did not build, passed to RegisterHandler, is outside that guarantee.
+	Listener     string
+	HandlerID    string       // Unique across listeners: formatHandlerID on the application listener, prefixed with Listener and ":" on any other
 	HandlerName  string       // Function name (e.g., "getUser")
 	ModuleName   string       // Module that registered this route (empty for raw routes)
 	Package      string       // Go package path
@@ -43,17 +47,21 @@ type RouteDescriptor struct {
 // (server.probes.port, ADR-120).
 const ListenerProbes = "probes"
 
+// ListenerSys is RouteDescriptor.Listener for a route served on the sys listener, which serves
+// the routes registered through SysRootGroup and SysModuleGroup.
+const ListenerSys = "sys"
+
 // formatHandlerID builds the canonical HandlerID for an application-listener route
 // ("METHOD:/full/path"). Both the typed registration path (RegisterHandler) and the raw path
 // (RouteRegistrar.Add) use it so the identifiers stay identical across paths — consumers keying
-// inventories by HandlerID depend on it. HandlerID is unique across listeners: a probe-listener
-// route's ID comes from formatListenerHandlerID instead.
+// inventories by HandlerID depend on it. HandlerID is unique across listeners: a probe- or
+// sys-listener route's ID comes from formatListenerHandlerID instead.
 func formatHandlerID(method, fullPath string) string {
 	return method + ":" + fullPath
 }
 
 // formatListenerHandlerID builds the HandlerID for a route served on a non-application listener
-// ("probes:GET:/ready"). The listener prefix keeps it distinct from an application-listener route
+// ("probes:GET:/ready", "sys:GET:/_sys/job"). The listener prefix keeps it distinct from an application-listener route
 // at the same path (a RootGroup GET /ready under base /api), and it never equals an admission key,
 // which begins with the HTTP method.
 func formatListenerHandlerID(listener, method, path string) string {
