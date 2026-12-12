@@ -811,9 +811,7 @@ func TestServerSysHostSpellings(t *testing.T) {
 
 				err := checkServer(&cfg)
 
-				if port > 0 {
-					assert.Equal(t, tt.wantErr, cfg.CheckSysListener() != nil, "validation and server.Start must apply one rule")
-				}
+				assert.Equal(t, tt.wantErr, cfg.CheckSysListener() != nil, "validation and server.New must apply one rule")
 				if !tt.wantErr {
 					require.NoError(t, err)
 					continue

@@ -18452,7 +18452,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   - a direct call: `git grep -nE '\.RegisterRoutes\(' -- '*.go'`, keeping hits whose receiver is
     a `*scheduler.Module` (the value `scheduler.NewModule()` returns). `go build ./...` names
     each one in non-test code and `go vet ./...` in `_test.go` files too.
-  - an interface use: `git grep -nE 'app\.RouteRegisterer' -- '*.go'`, keeping an assertion,
+  - an interface use: `git grep -nE 'RouteRegisterer' -- '*.go'` (unqualified, so an aliased
+    import of the app package is found too), keeping an assertion,
     conversion, assignment or slice that holds the scheduler module. A checked assertion
     (`rr, ok := m.(app.RouteRegisterer)`) still compiles and reports `ok == false`; an
     assignment or conversion stops compiling.

@@ -159,23 +159,35 @@ func (c *ServerConfig) EffectiveSysHost() string {
 	return defaultSysHost
 }
 
-// CheckSysListener refuses an enabled sys listener (server.sys.port > 0) whose effective host
-// is not a loopback IP literal, or whose port is server.port or server.probes.port, whatever
-// the hosts. server.New applies it to the values it builds the sys address from, and Start
-// refuses with that verdict before any bind, because a Go-assembled config skips validation.
+// CheckSysListener is the whole server.sys rule, in order: a port outside 0..65535 (0 disables
+// the listener); a server.sys.host that is set but is not a loopback IP literal, at any port,
+// so a typo fails fast instead of waiting inert (unset, the effective host is 127.0.0.1); then
+// CheckSysPortCollision. Validation applies it, and server.New applies it to the values it
+// builds the sys address from, so a Go-assembled config that skipped validation is refused by
+// Start before any bind.
 func (c *ServerConfig) CheckSysListener() error {
-	if c.Sys.Port <= 0 {
+	if err := validateSideListenerPort(fieldServerSysPort, c.Sys.Port); err != nil {
+		return err
+	}
+	if c.Sys.Host != "" && !isLoopbackIPLiteral(c.Sys.Host) {
+		return sysHostError(c.Sys.Host)
+	}
+	return c.CheckSysPortCollision(c.Sys.Port)
+}
+
+// CheckSysPortCollision refuses sysPort when it is server.port or server.probes.port, whatever
+// the hosts. A sysPort of 0 or less is a disabled listener and never collides. server.Start
+// applies it to the sys port captured at New and the live ports, so a server.port or
+// server.probes.port changed after New cannot land on the sys port.
+func (c *ServerConfig) CheckSysPortCollision(sysPort int) error {
+	if sysPort <= 0 {
 		return nil
 	}
-	if host := c.EffectiveSysHost(); !isLoopbackIPLiteral(host) {
-		return sysHostError(host)
-	}
-	// Sys.Port is positive here, so an equal port is never a disabled listener's 0.
-	switch c.Sys.Port {
+	switch sysPort {
 	case c.Port:
-		return sysPortError(c.Sys.Port, fieldServerPort)
+		return sysPortError(sysPort, fieldServerPort)
 	case c.Probes.Port:
-		return sysPortError(c.Sys.Port, fieldServerProbesPort)
+		return sysPortError(sysPort, fieldServerProbesPort)
 	}
 	return nil
 }
@@ -215,16 +227,8 @@ func sysPortError(port int, otherField string) error {
 	}
 }
 
-// validateServerSys rejects a sys port outside 0..65535 (0 disables the listener), a
-// server.sys.host that is set but is not a loopback IP literal, even while the port is 0, so a
-// typo fails fast instead of waiting inert, and whatever CheckSysListener refuses.
+// validateServerSys applies the server.sys rule (CheckSysListener) on the validation path.
 func validateServerSys(cfg *ServerConfig) error {
-	if err := validateSideListenerPort(fieldServerSysPort, cfg.Sys.Port); err != nil {
-		return err
-	}
-	if cfg.Sys.Host != "" && !isLoopbackIPLiteral(cfg.Sys.Host) {
-		return sysHostError(cfg.Sys.Host)
-	}
 	return cfg.CheckSysListener()
 }
 
