@@ -1,5 +1,65 @@
 # Changelog
 
+## [0.75.0](https://github.com/gaborage/go-bricks/compare/v0.74.0...v0.75.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **scheduler:** admit only localhost on /_sys/job by default
+* **jose:** refuse non-canonical base64url in compact pre-checks ([#2510](https://github.com/gaborage/go-bricks/issues/2510))
+* **server:** refuse a JOSE policy a route option planted ([#2507](https://github.com/gaborage/go-bricks/issues/2507))
+* **migration:** refuse an unsupported tenant database type ([#2508](https://github.com/gaborage/go-bricks/issues/2508))
+* **server:** refuse to start on an unbuildable tenant resolver ([#2512](https://github.com/gaborage/go-bricks/issues/2512))
+* **observability:** fail startup on a config Validate rejects ([#2497](https://github.com/gaborage/go-bricks/issues/2497))
+* **observability:** bound the observability shutdown by its own key ([#2496](https://github.com/gaborage/go-bricks/issues/2496))
+* **observability:** bound OTLP/gRPC exports by export.timeout ([#2485](https://github.com/gaborage/go-bricks/issues/2485))
+* **observability:** land opentelemetry-go v1.48.0 ([#2478](https://github.com/gaborage/go-bricks/issues/2478))
+* **outbox:** refuse a table name outside the store vendor's charset ([#2452](https://github.com/gaborage/go-bricks/issues/2452))
+
+### Added
+
+* **config:** add ValidateResolver for unvalidated resolver configs ([#2511](https://github.com/gaborage/go-bricks/issues/2511)) ([ea6c457](https://github.com/gaborage/go-bricks/commit/ea6c4570f192a825bd38d7279bc2124aff8cb21f))
+
+
+### Fixed
+
+* **config:** echo a refused value only when it is a plain identifier ([#2515](https://github.com/gaborage/go-bricks/issues/2515)) ([5d00746](https://github.com/gaborage/go-bricks/commit/5d0074679f57669ca76a03ef002d929bd315cc82))
+* **deps:** bump golang.org/x/net to v0.64.0 ([#2506](https://github.com/gaborage/go-bricks/issues/2506)) ([bcdb469](https://github.com/gaborage/go-bricks/commit/bcdb4698ed9ab53fde834b5fee008b978302ce0e))
+* **deps:** update aws-sdk-go-v2 monorepo ([#2445](https://github.com/gaborage/go-bricks/issues/2445)) ([ea81b9b](https://github.com/gaborage/go-bricks/commit/ea81b9b89d35da2ab7465be80949af4198a3706b))
+* **deps:** update aws-sdk-go-v2 monorepo ([#2461](https://github.com/gaborage/go-bricks/issues/2461)) ([ca0809b](https://github.com/gaborage/go-bricks/commit/ca0809b51c4dfe407d53344cdaf40c885506381f))
+* **deps:** update module github.com/redis/go-redis/v9 to v9.24.1 ([#2443](https://github.com/gaborage/go-bricks/issues/2443)) ([5661e97](https://github.com/gaborage/go-bricks/commit/5661e971424f514ce12e6d29daeaf774531e84dc))
+* **deps:** update module golang.org/x/term to v0.49.0 ([#2491](https://github.com/gaborage/go-bricks/issues/2491)) ([9cb3158](https://github.com/gaborage/go-bricks/commit/9cb31589351db19cbf590e3f1134430eac79af58))
+* **deps:** update module software.sslmate.com/src/go-pkcs12 to v0.8.0 ([#2460](https://github.com/gaborage/go-bricks/issues/2460)) ([c2fae75](https://github.com/gaborage/go-bricks/commit/c2fae75d973353659d415a7e262d04342cee8eed))
+* **jose:** refuse non-canonical base64url in compact pre-checks ([#2510](https://github.com/gaborage/go-bricks/issues/2510)) ([664c4b5](https://github.com/gaborage/go-bricks/commit/664c4b57251a1627159c896bdf478c83513e36aa))
+* **migration:** refuse an unsupported tenant database type ([#2508](https://github.com/gaborage/go-bricks/issues/2508)) ([9314592](https://github.com/gaborage/go-bricks/commit/9314592d3330369bdce22e233ccba92fb3cf6ba7))
+* **mutatediff:** close the review follow-ups on the gate's checks ([#2470](https://github.com/gaborage/go-bricks/issues/2470)) ([2b64544](https://github.com/gaborage/go-bricks/commit/2b645449117ae29567fe60dfa994fdd9055ebd44))
+* **mutatediff:** count undecided mutants in the nightly baseline ([#2471](https://github.com/gaborage/go-bricks/issues/2471)) ([cf87844](https://github.com/gaborage/go-bricks/commit/cf87844803f5165d57c1d7015168cc52da2da028))
+* **mutatediff:** fail a run whose working tree moves under the engine ([#2465](https://github.com/gaborage/go-bricks/issues/2465)) ([fc3b21b](https://github.com/gaborage/go-bricks/commit/fc3b21be3e9a39a88eaabdc74889cb06987fcc02))
+* **mutatediff:** judge errored mutants and no-verdict engine exits ([#2462](https://github.com/gaborage/go-bricks/issues/2462)) ([94ee162](https://github.com/gaborage/go-bricks/commit/94ee1625e28a619e9c772451a1a7508690eaa7f9))
+* **mutatediff:** judge the gate's own code like any other package ([#2472](https://github.com/gaborage/go-bricks/issues/2472)) ([aaee315](https://github.com/gaborage/go-bricks/commit/aaee315cedb047a0afdf83bb6325b698724724e2))
+* **mutatediff:** pin the engine's environment, config file and report names ([#2466](https://github.com/gaborage/go-bricks/issues/2466)) ([7d7ae55](https://github.com/gaborage/go-bricks/commit/7d7ae5534461b473977ada83bbcb429a0e2ed0ea))
+* **mutatediff:** quote the names in the gate's fingerprint records ([#2473](https://github.com/gaborage/go-bricks/issues/2473)) ([7cb9b7b](https://github.com/gaborage/go-bricks/commit/7cb9b7bf947a53122d1ac60ea419926cd422f746))
+* **mutatediff:** refuse to judge a working tree that is not HEAD ([#2468](https://github.com/gaborage/go-bricks/issues/2468)) ([ae0bc5e](https://github.com/gaborage/go-bricks/commit/ae0bc5ee993f5a113799997b261f4336a44c57bf))
+* **mutatediff:** run the engine as a direct child so a cancel reaches it ([#2467](https://github.com/gaborage/go-bricks/issues/2467)) ([f3b35e1](https://github.com/gaborage/go-bricks/commit/f3b35e1d3ddc8f8103388c04c666e53eef4d70ac))
+* **observability:** bound OTLP/gRPC exports by export.timeout ([#2485](https://github.com/gaborage/go-bricks/issues/2485)) ([1e16312](https://github.com/gaborage/go-bricks/commit/1e163124f44d464b2011cf99d91ac0b6663cacdf))
+* **observability:** bound the observability shutdown by its own key ([#2496](https://github.com/gaborage/go-bricks/issues/2496)) ([7b6b97a](https://github.com/gaborage/go-bricks/commit/7b6b97ab96b71168a80a8cb978050be15b5de975))
+* **observability:** fail startup on a config Validate rejects ([#2497](https://github.com/gaborage/go-bricks/issues/2497)) ([14e7e54](https://github.com/gaborage/go-bricks/commit/14e7e54e3149f06e0a8a5848bb16af83f8eb78bc))
+* **observability:** flush and shut down the signals concurrently ([#2483](https://github.com/gaborage/go-bricks/issues/2483)) ([4f56c55](https://github.com/gaborage/go-bricks/commit/4f56c55ee064dd329b994cec7b4612d11197ef38))
+* **observability:** keep the trace-routed log tail on shutdown ([#2495](https://github.com/gaborage/go-bricks/issues/2495)) ([0ff1921](https://github.com/gaborage/go-bricks/commit/0ff1921146a4e986f53b3bbe5bccfb5b69d8b8dd))
+* **observability:** land opentelemetry-go v1.48.0 ([#2478](https://github.com/gaborage/go-bricks/issues/2478)) ([353b436](https://github.com/gaborage/go-bricks/commit/353b43636e6c9f1ea68803cd75f4cfd0497d31d8))
+* **outbox:** refuse a table name outside the store vendor's charset ([#2452](https://github.com/gaborage/go-bricks/issues/2452)) ([bf19c37](https://github.com/gaborage/go-bricks/commit/bf19c370d4f039f2bd66df6379d701712d187d8b))
+* **scheduler:** admit only localhost on /_sys/job by default ([6d33481](https://github.com/gaborage/go-bricks/commit/6d3348111cefc44594d63ffb2f2fb1012239a2cd))
+* **server:** record a handler error on the server span by type ([#2509](https://github.com/gaborage/go-bricks/issues/2509)) ([6ea55db](https://github.com/gaborage/go-bricks/commit/6ea55db2319f1d73fa2822f84e9e82e7436aa52f))
+* **server:** refuse a JOSE policy a route option planted ([#2507](https://github.com/gaborage/go-bricks/issues/2507)) ([d045a02](https://github.com/gaborage/go-bricks/commit/d045a02b09d8da45ab75e9fb00f2d5d6201d3bd4))
+* **server:** refuse to start on an unbuildable tenant resolver ([#2512](https://github.com/gaborage/go-bricks/issues/2512)) ([973a9b1](https://github.com/gaborage/go-bricks/commit/973a9b1fc88a880def67a696d309b2ed75735346))
+
+
+### Changed
+
+* **database:** return identifier segments as sub-slices of the input ([#2446](https://github.com/gaborage/go-bricks/issues/2446)) ([005af3d](https://github.com/gaborage/go-bricks/commit/005af3da52cd2f45cc6eca79cd57173c482c4584))
+* **mutatediff:** narrow the engine to the changed lines with --diff ([#2469](https://github.com/gaborage/go-bricks/issues/2469)) ([e585ac5](https://github.com/gaborage/go-bricks/commit/e585ac5b042594ed66c827e68d9b9d05d92fcb6e))
+* **observability:** move semconv imports to v1.45.0 ([#2501](https://github.com/gaborage/go-bricks/issues/2501)) ([8489725](https://github.com/gaborage/go-bricks/commit/8489725877a11d604ae90d23ec05a9c95cdc960f))
+
 ## [0.74.0](https://github.com/gaborage/go-bricks/compare/v0.73.0...v0.74.0) (2026-11-26)
 
 
