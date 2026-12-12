@@ -56,6 +56,9 @@ type Server struct {
 	// commit and outside lifecycleMu. Only the lifecycle test sets it, to land a Shutdown
 	// between the bind and the commit.
 	testHookListenerBound func()
+	// testHookSideServing runs once a side listener is stored and serving, outside lifecycleMu.
+	// Only the lifecycle test sets it, to land a Shutdown between two side listeners' stores.
+	testHookSideServing func(l *sideListener)
 
 	// probes is the probe listener (ADR-120). Its engine serves /health and /ready; it is
 	// nil when the listener is disabled and the application engine serves the probes itself.
