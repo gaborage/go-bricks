@@ -145,8 +145,8 @@ input: judging never consults it, and it is only as fresh as the last judgment.
 _Avoid_: cached readiness, current status
 
 **Application listener**:
-The listener that serves module routes, and the probes too unless a probe
-listener is configured.
+The listener that serves module routes, the probes too unless a probe
+listener is configured, and the system endpoints too unless a sys listener is.
 _Avoid_: main server, public port
 
 **Probe listener**:
@@ -154,6 +154,12 @@ The optional second listener that serves only the liveness and readiness
 probes, so they are never reachable where module routes are. Say "probe port"
 only for its port number.
 _Avoid_: health server, management port, internal port
+
+**Sys listener**:
+The optional loopback-only listener that serves only the system endpoints (the
+scheduler's job API and the debug endpoints), so they are never reachable
+where module routes are. Say "sys port" only for its port number.
+_Avoid_: admin server, management port, internal port
 
 ### Messaging
 

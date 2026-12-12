@@ -266,6 +266,13 @@ const (
 	fieldServerProbesPort = "server.probes.port"
 	fieldServerProbesHost = "server.probes.host"
 
+	fieldServerSysPort = "server.sys.port"
+	fieldServerSysHost = "server.sys.host"
+	// defaultSysHost is the sys listener's bind host when server.sys.host is unset.
+	defaultSysHost = "127.0.0.1"
+	// actionSysPort is the remedy for a sys port that another listener of this server uses.
+	actionSysPort = "give server.sys.port a port of its own, distinct from server.port and server.probes.port"
+
 	// The probe listener's application-listener check presents no client
 	// certificate, so under require-verify it could never pass (ADR-130).
 	errProbesRequireVerify    = "cannot be set while server.tls.clientauth is require-verify: the probe listener's application-listener check presents no client certificate, so /ready would never pass"

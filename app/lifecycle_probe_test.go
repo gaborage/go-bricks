@@ -564,8 +564,8 @@ func TestReadyAnswersNotReadyDuringTheApplicationDrain(t *testing.T) {
 	}
 	held := make(chan heldAnswer, 1)
 	go func() {
-		slowCode, _, slowErr := fetch(client, "http://"+srv.BoundAddr().String()+"/slow")
-		held <- heldAnswer{code: slowCode, err: slowErr}
+		slow, slowErr := fetch(client, http.MethodGet, "http://"+srv.BoundAddr().String()+"/slow")
+		held <- heldAnswer{code: slow.code, err: slowErr}
 	}()
 	<-arrived
 
@@ -578,13 +578,13 @@ func TestReadyAnswersNotReadyDuringTheApplicationDrain(t *testing.T) {
 	var judgedDuring int32
 	require.Eventually(t, func() bool {
 		before := judged.Load()
-		drainingCode, drainingBody, drainingErr := fetch(client, probeURL)
+		ans, drainingErr := fetch(client, http.MethodGet, probeURL)
 		if drainingErr != nil {
 			return false
 		}
-		draining = drainingBody
+		draining = ans.body
 		judgedDuring = judged.Load() - before
-		return drainingCode == http.StatusServiceUnavailable
+		return ans.code == http.StatusServiceUnavailable
 	}, probeRunDeadline, 10*time.Millisecond, "the probe listener must answer 503 while the application drains")
 	assert.JSONEq(t, notReadyBodyJSON, draining)
 	assert.Zero(t, judgedDuring, "the stopping latch answers ahead of the App's handler")
@@ -597,28 +597,43 @@ func TestReadyAnswersNotReadyDuringTheApplicationDrain(t *testing.T) {
 	require.NoError(t, awaitRun(t, errCh))
 }
 
-// fetch issues one GET and reports its failure to the caller rather than to t, so it is safe
-// from an Eventually condition and from a background goroutine, where require would abort a
-// goroutine that is not the test's.
-func fetch(client *http.Client, url string) (code int, body string, err error) {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, http.NoBody)
+// httpAnswer is one response off the wire.
+type httpAnswer struct {
+	code   int
+	body   string
+	header http.Header
+}
+
+// fetch issues one request and reports its failure to the caller rather than to t, so it is
+// safe from an Eventually condition and from a background goroutine, where require would abort
+// a goroutine that is not the test's.
+func fetch(client *http.Client, method, url string) (ans httpAnswer, err error) {
+	req, err := http.NewRequestWithContext(context.Background(), method, url, http.NoBody)
 	if err != nil {
-		return 0, "", err
+		return httpAnswer{}, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", err
+		return httpAnswer{}, err
 	}
 	defer func() { err = errors.Join(err, resp.Body.Close()) }()
 	raw, readErr := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(raw), readErr
+	return httpAnswer{code: resp.StatusCode, body: string(raw), header: resp.Header}, readErr
 }
 
-// getOverHTTP is fetch for a call on the test goroutine: a failed request fails the test.
+// sendOverHTTP is fetch for a call on the test goroutine: a failed request fails the test.
+func sendOverHTTP(t *testing.T, client *http.Client, method, url string) httpAnswer {
+	t.Helper()
+
+	ans, err := fetch(client, method, url)
+	require.NoError(t, err)
+	return ans
+}
+
+// getOverHTTP is sendOverHTTP for a GET that needs only the status and body.
 func getOverHTTP(t *testing.T, client *http.Client, url string) (code int, body string) {
 	t.Helper()
 
-	code, body, err := fetch(client, url)
-	require.NoError(t, err)
-	return code, body
+	ans := sendOverHTTP(t, client, http.MethodGet, url)
+	return ans.code, ans.body
 }

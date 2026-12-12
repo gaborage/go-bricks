@@ -42,6 +42,10 @@ func (a *App) prepareRuntime(ctx context.Context) error {
 		return err
 	}
 
+	if err := a.requireSysSeam(); err != nil {
+		return err
+	}
+
 	if err := a.buildMessagingDeclarations(); err != nil {
 		return err
 	}
@@ -236,6 +240,26 @@ func (a *App) requireProbeSeam() error {
 	}
 	return fmt.Errorf("server.probes.port is set (%d) but the configured server does not support the probe listener",
 		a.cfg.Server.Probes.Port)
+}
+
+// requireSysSeam fails closed when server.sys.port is set but the configured server cannot
+// serve the sys listener: it lacks the sys seam (an injected Options.Server may), or its sys
+// registrars are nil, as on a *server.Server built from a config without the key. Either way
+// the key would otherwise be silently ignored and /_sys would stay on the application
+// listener.
+func (a *App) requireSysSeam() error {
+	if a.cfg == nil || a.cfg.Server.Sys.Port <= 0 {
+		return nil
+	}
+	port := a.cfg.Server.Sys.Port
+	sys, ok := a.server.(sysRunner)
+	if !ok {
+		return fmt.Errorf("server.sys.port is set (%d) but the configured server does not support the sys listener", port)
+	}
+	if sys.SysRootGroup() == nil || sys.SysModuleGroup() == nil {
+		return fmt.Errorf("server.sys.port is set (%d) but the configured server has no sys listener enabled", port)
+	}
+	return nil
 }
 
 var (

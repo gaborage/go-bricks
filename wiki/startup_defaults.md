@@ -103,7 +103,7 @@ It is a **tri-state** flag: an explicit `server.logroutes` value always wins; wh
 
 Attribution is by **registration order** (`module.Name()`), covering both typed (`server.GET/POST`) and raw (`RouteRegistrar.Add`) routes — the log ignores `RouteDescriptor.ModuleName` and derives the module from the registration span. Routes registered before the module loop — the `health`/`ready` probes (one line per method, GET and HEAD) and debug / `_sys` — are attributed to `framework`.
 
-Every line carries `listener`: `application`, or `probes` for the probes when `server.probes.port` is set, which then log their unprefixed paths (`path=/ready`) and no line for the application listener's `404` reservation at `<base><path>` ([ADR-120](adr_120_internal_probe_listener_and_minimal_ready_body.md)).
+Every line carries `listener`: `application`, or `probes` for the probes when `server.probes.port` is set, which then log their unprefixed paths (`path=/ready`) and no line for the application listener's `404` reservation at `<base><path>` ([ADR-120](adr_120_internal_probe_listener_and_minimal_ready_body.md)). With `server.sys.port` set, the scheduler's job API and the debug endpoints log `listener=sys` and their sys-listener paths (`path=/_sys/job`), again with no line for the reservation ([ADR-188](adr_188_sys_loopback_listener.md)).
 
 ## Duplicate Route Detection
 
@@ -156,7 +156,7 @@ After `Start`, a consumer route, middleware-bearing group or family at or below 
 
 ## System Endpoint Access Defaults
 
-Both `/_sys` surfaces sit on the application listener and judge the address `server.ClientIP` returns:
+Both `/_sys` surfaces sit on the application listener, unless `server.sys.port` moves them to the [internal sys listener](#internal-sys-listener), and on either they judge the address `server.ClientIP` returns:
 
 | Surface | Key | Default | Meaning |
 | --- | --- | --- | --- |
@@ -179,7 +179,7 @@ The slice holds every route this `App` registered and, as long as `App`s start o
 - debug `/_sys/*` endpoints;
 - the `health`/`ready` probes, **one descriptor per method** (GET and HEAD, so four), with `Package` set to `github.com/gaborage/go-bricks/server` and nil `RequestType`/`ResponseType`. At `server.probes.port: 0` they are base-path-qualified with an empty `Listener`; with the port set they carry `Listener: server.ListenerProbes` (`"probes"`), the unprefixed path and a `HandlerID` carrying the `probes:` prefix (`probes:GET:/ready`), so it stays unique across listeners — a `RootGroup` route at the same unprefixed path keeps `GET:/ready` — and the application listener's `404` reservation at `<base><path>` has no descriptor ([ADR-120](adr_120_internal_probe_listener_and_minimal_ready_body.md)). With an injected `app.Options.Server`, the slice carries no probe descriptors.
 
-`ModuleName` on this slice is the registering module's `Name()`, taken from the registration span, unless the route set its own with `server.WithModule`; routes the framework registers itself (probes, debug) carry an empty `ModuleName`. `Listener` is empty for every route but the probe listener's. The descriptors in `server.DefaultRouteRegistry` are not changed.
+`ModuleName` on this slice is the registering module's `Name()`, taken from the registration span, unless the route set its own with `server.WithModule`; routes the framework registers itself (probes, debug) carry an empty `ModuleName`. `Listener` is empty for every route but the probe listener's and, with `server.sys.port` set, the sys listener's: the scheduler's job API and the debug endpoints then carry `Listener: server.ListenerSys` (`"sys"`), their sys-listener path and a `HandlerID` with the `sys:` prefix (`sys:GET:/_sys/job`). The framework stamps `Listener` after every route option, so an option cannot claim or clear it. The descriptors in `server.DefaultRouteRegistry` are not changed.
 
 ## Internal Probe Listener
 
@@ -213,6 +213,29 @@ The check is a `HEAD` of the reserved `<base><ready path>` on the application li
 - **Load-balancer cutover.** A target group health-checks one port for every target, so during a rolling deploy old targets (no probe port) and new ones (no probes on the traffic port) cannot both pass. Cut over with blue/green or weighted target groups, or relax the unhealthy threshold for the rollout window. Kubelet probes are per-pod and need no cutover. ECS bridge mode with dynamic host ports is unsupported, since the health-check port override is fixed; use `awsvpc` or a static host port.
 - **Network posture is the deployment's.** The framework binds the probe port; it does not restrict who reaches it, and `server.probes.host` defaults to `server.host`, typically `0.0.0.0`. Expose the port in the container but not on the public Service or Ingress, and restrict it with a NetworkPolicy, security groups admitting only the load balancer's subnets, or a host firewall; `docker -P`, NodePort and `hostNetwork` publish it unless excluded. Under a mesh that rewrites probes, check that the rewritten probe targets the probe port.
 - **Plain HTTP, and a body that discloses nothing.** The probe listener carries no TLS ([server_tls.md](server_tls.md#d-the-probe-listener-stays-plain-http)), so its traffic is unencrypted — but since ADR-120 Part 2 that traffic is the verdict alone: `/ready` answers `{"status":"ready"}` or `{"status":"not ready"}` and `/health` `{"status":"ok"}`. The service name, version, backend kinds and pool statistics the old body carried are off the wire entirely; that detail now lives behind the access-controlled debug endpoints ([ADR-049](adr_049_debug_endpoints_fail_closed.md)).
+
+## Internal Sys Listener
+
+`server.sys.*` ([ADR-188](adr_188_sys_loopback_listener.md)) serves both `/_sys` surfaces, the scheduler's job API and the debug endpoints, on a second, plain-HTTP **sys listener** bound to loopback, so they are never reachable where module routes are. The default posture is **disabled**:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `server.sys.port` | `0` (off) | Sys port, `1..65535`; `0` keeps both surfaces on the application listener |
+| `server.sys.host` | `127.0.0.1` | Bind host; a loopback IP literal only |
+
+The env vars are `SERVER_SYS_PORT` and `SERVER_SYS_HOST`. Startup fails, at config validation and again in `Start` before any bind for a Go-assembled config (judged on the values the server was built with), when:
+
+- `server.sys.host` is not a loopback IP literal (`server.sys.host "0.0.0.0" is not a loopback IP address`; a refused value that is neither an IP literal nor a plain identifier is rendered as `<withheld: not a plain identifier, N bytes>`). `127.0.0.0/8` and `::1` are accepted, bracketed or not, and `::ffff:127.0.0.1` counts as `127.0.0.1`; `0.0.0.0`, `::` and every host name are refused, `localhost` included, because a name is resolved at bind time. A set host is judged even at port `0`. The default never falls back to `server.host`, and a delivered-empty value (`SERVER_SYS_HOST=`) resolves to `127.0.0.1`.
+- `server.sys.port` equals `server.port` or a set `server.probes.port`, whatever the hosts (`server.sys.port <n> is also server.port`).
+- `server.sys.port` is set and a server injected through `app.Options.Server` cannot serve the listener (`server.sys.port is set (<n>) but the configured server does not support the sys listener`).
+
+**What moves.** One key moves both surfaces; there is no dual-serve mode. The sys listener serves them at their own paths **without** `server.path.base`: `<base>/_sys/job` becomes `/_sys/job`, and the debug endpoints stay under `debug.pathprefix`. The application listener keeps the path each route would have had reserved and answers its ordinary `404` there for every method no application route claims, with no `Allow` header. The controls on the routes stay: `scheduler.security.*`, `debug.allowedips`, `debug.trustedproxies`, `debug.bearertoken` and the relay-marker guard ([System Endpoint Access Defaults](#system-endpoint-access-defaults)) run on the sys listener as they do on the application listener.
+
+The sys listener runs recover, request ID, the access logger (which records the socket peer, not a forwarding header), panic recovery, Secure headers, the `server.timeout.middleware` deadline and the body limit: no rate limiter or IP pre-guard, tenant resolution, forwarded client certificate, CORS, gzip, OTel HTTP instrumentation or module global middleware, and no TLS. A global middleware that authorized or observed `/_sys` on the application listener does not run there; check for one before setting the key.
+
+**Lifecycle.** The sys listener binds after the probe listener and before the application listener, and logs `Starting sys listener...` with its address; a failed bind fails `Start`. `Shutdown` drains it beside the application listener within the caller's context, so it stops accepting when the application listener does; a request still in flight when that context ends is cut off with the WARN `Sys listener did not drain within its stop budget; closing it`, which is not a shutdown error. A serve failure on it ends `App.Run`, as one on the probe listener does.
+
+**Reaching it.** The listener isolates by address, not by caller: anything that can open a loopback socket in the pod or host reaches it, and nothing else does. Operate it from inside (`kubectl exec`, a sidecar container) or through `kubectl port-forward`. Under Istio's default inbound mode the mesh cannot reach a `127.0.0.1` bind; a mesh or `Sidecar` configured to deliver inbound traffic to localhost can, and the allowlists and the relay-marker guard are then what remains ([ADR-188](adr_188_sys_loopback_listener.md#limits)).
 
 ## Probe Endpoints and Rate Limiting
 
