@@ -34,6 +34,14 @@ type RouteRegisterer interface {
 	RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar)
 }
 
+// systemRouteRegisterer is the framework seam through which a framework module registers its
+// system routes. RegisterSystemRoutes receives the sys listener's module registrar when the
+// server has that listener enabled, else the registrar RegisterRoutes receives. It runs right
+// after the module's RegisterRoutes, inside the same route-attribution span.
+type systemRouteRegisterer interface {
+	RegisterSystemRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar)
+}
+
 // MessagingDeclarer is an optional interface that modules can implement to declare
 // AMQP exchanges, queues, bindings, publishers, and consumers.
 // Modules that implement this interface will have DeclareMessaging called automatically

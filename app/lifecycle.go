@@ -72,7 +72,7 @@ func (a *App) prepareRuntime(ctx context.Context) error {
 	}
 
 	lister, _ := a.server.(tenantFamilyLister)
-	a.registry.registerRoutes(a.server.ModuleGroup(), lister)
+	a.registry.registerRoutes(a.server.ModuleGroup(), a.sysModuleRegistrar(), lister)
 	if err := a.checkRouteConflicts(); err != nil {
 		return err
 	}
@@ -238,7 +238,10 @@ func (a *App) requireProbeSeam() error {
 		a.cfg.Server.Probes.Port)
 }
 
-var _ probeRunner = (*server.Server)(nil)
+var (
+	_ probeRunner = (*server.Server)(nil)
+	_ sysRunner   = (*server.Server)(nil)
+)
 
 // assertMessagingConfiguredIfDeclared fails fast when a module has declared messaging
 // infrastructure but the messaging row of the Resource plan is unavailable — without this check
@@ -268,15 +271,36 @@ func (a *App) registerDebugHandlers() error {
 		return nil
 	}
 	debugHandlers := NewDebugHandlers(a, &a.cfg.Debug, a.logger)
-	return debugHandlers.RegisterDebugEndpoints(a.server.RootGroup())
+	return debugHandlers.RegisterDebugEndpoints(a.debugRegistrar())
 }
 
-// serve starts the HTTP server in a goroutine and returns the channel both listeners report
-// on (ADR-120): Start's result, and the probe listener's serve error when the server has
-// one. Each of the two senders sends at most once, so the two-slot buffer never blocks a
-// send, and the channel closes only after both have finished.
+// debugRegistrar returns the sys listener's root registrar when the server has that listener
+// enabled, so the debug endpoints are served there alone, else the application root registrar.
+func (a *App) debugRegistrar() server.RouteRegistrar {
+	if sys, ok := a.server.(sysRunner); ok {
+		if r := sys.SysRootGroup(); r != nil {
+			return r
+		}
+	}
+	return a.server.RootGroup()
+}
+
+// sysModuleRegistrar returns the sys listener's module registrar, or nil when the server lacks
+// the seam or has the listener disabled.
+func (a *App) sysModuleRegistrar() server.RouteRegistrar {
+	if sys, ok := a.server.(sysRunner); ok {
+		return sys.SysModuleGroup()
+	}
+	return nil
+}
+
+// serve starts the HTTP server in a goroutine and returns the channel every listener reports
+// on (ADR-120): Start's result, and the serve error of each side listener the server has.
+// Each sender sends at most once and the buffer holds one value per sender, so no send
+// blocks, and the channel closes only after every sender has finished.
 func (a *App) serve() <-chan error {
-	errCh := make(chan error, 2)
+	sideErrs := a.sideListenerErrors()
+	errCh := make(chan error, 1+len(sideErrs))
 	var senders sync.WaitGroup
 
 	senders.Go(func() {
@@ -287,11 +311,8 @@ func (a *App) serve() <-chan error {
 		// nil after a graceful shutdown, which Start may report only once its drain ends.
 		errCh <- err
 	})
-	// A nil ProbeErrors breaks the seam's contract; ranging over it would park the forwarder,
-	// and with it the close, for good.
-	if probes, ok := a.server.(probeRunner); ok && probes.ProbeErrors() != nil {
-		probeErrs := probes.ProbeErrors()
-		senders.Go(func() { forwardProbeError(probeErrs, errCh) })
+	for _, listenerErrs := range sideErrs {
+		senders.Go(func() { forwardServeFailure(listenerErrs, errCh) })
 	}
 	go func() {
 		senders.Wait()
@@ -301,13 +322,27 @@ func (a *App) serve() <-chan error {
 	return errCh
 }
 
-// forwardProbeError relays the probe listener's first serve failure onto errCh and returns
-// once ProbeErrors closes. A clean stop sends nothing, so the probe listener stopping never
-// ends Run; sending at most once keeps serve's buffer from blocking on a runner that breaks
-// the ProbeErrors contract.
-func forwardProbeError(probeErrs <-chan error, errCh chan<- error) {
+// sideListenerErrors returns the error channel of each side listener the server exposes, the
+// probe listener's then the sys listener's. A nil channel breaks its seam's contract; ranging
+// over it would park the forwarder, and with it serve's close, for good, so it is left out.
+func (a *App) sideListenerErrors() []<-chan error {
+	var chans []<-chan error
+	if probes, ok := a.server.(probeRunner); ok {
+		chans = append(chans, probes.ProbeErrors())
+	}
+	if sys, ok := a.server.(sysRunner); ok {
+		chans = append(chans, sys.SysErrors())
+	}
+	return slices.DeleteFunc(chans, func(ch <-chan error) bool { return ch == nil })
+}
+
+// forwardServeFailure relays a side listener's first serve failure onto errCh and returns once
+// listenerErrs closes. A clean stop sends nothing, so a side listener stopping never ends Run;
+// sending at most once keeps serve's buffer from blocking on a runner that breaks its seam's
+// error-channel contract.
+func forwardServeFailure(listenerErrs <-chan error, errCh chan<- error) {
 	sent := false
-	for err := range probeErrs {
+	for err := range listenerErrs {
 		if isServeFailure(err) && !sent {
 			errCh <- err
 			sent = true
@@ -364,7 +399,7 @@ func (a *App) shutdownTimeouts() (inner, outer time.Duration) {
 }
 
 // drainServerError reads the server error channel until it closes, bounded by the outer
-// shutdown timeout, and returns every serve failure either listener reported, joined
+// shutdown timeout, and returns every serve failure any listener reported, joined
 // (ADR-120). Clean stops (nil, http.ErrServerClosed) are dropped value by value, so a
 // joined result never hides a failure behind the sentinel.
 func (a *App) drainServerError(ch <-chan error) error {
@@ -457,9 +492,9 @@ func (a *App) Run() error {
 }
 
 // runResult joins what Run reports once shutdown has completed: the serve error that woke
-// it, whatever either listener still reports while the channel drains, and the shutdown
-// error. The drain runs on the server-error path too, so a probe listener failure that
-// follows an application one is joined rather than lost (ADR-120).
+// it, whatever any listener still reports while the channel drains, and the shutdown
+// error. The drain runs on the server-error path too, so a side listener failure that
+// follows another listener's is joined rather than lost (ADR-120).
 func (a *App) runResult(serverErr error, serverErrCh <-chan error, shutdownErr error) error {
 	var errs []error
 	if isServeFailure(serverErr) {
