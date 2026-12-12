@@ -594,7 +594,7 @@ func TestServerProbeListenerHealthEqualsReady(t *testing.T) {
 	srv := newProbeTestServer(sharedProbePath(newProbeTestConfig("")), &testLogger{})
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 
-	rec := serveEngine(srv.probeEcho, http.MethodGet, "/probe")
+	rec := serveEngine(srv.probes.echo, http.MethodGet, "/probe")
 	assert.Equal(t, http.StatusOK, rec.Code, "readiness (503 before Start) must not replace health")
 	assert.Contains(t, rec.Body.String(), `"status":"ok"`)
 	require.Len(t, srv.RouteConflicts(), len(probeMethods))

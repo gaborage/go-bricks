@@ -103,7 +103,7 @@ func TestServerProbeReadyChGatesTheCheck(t *testing.T) {
 	}))
 
 	for _, method := range probeMethods {
-		assert.Equal(t, http.StatusServiceUnavailable, serveEngine(srv.probeEcho, method, testReadyRoute).Code, method)
+		assert.Equal(t, http.StatusServiceUnavailable, serveEngine(srv.probes.echo, method, testReadyRoute).Code, method)
 	}
 	assert.Zero(t, heads.Load(), "the check must not run before ReadyCh closes")
 	assert.Nil(t, findLogEntry(log.logEntries(), appListenerUnresponsiveMsg))
@@ -123,7 +123,7 @@ func TestServerProbeReadyLatchedMidCheckLogsNoWarn(t *testing.T) {
 		return nil, errDialRefused
 	}
 
-	rec := serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+	rec := serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.JSONEq(t, probeTestNotReadyBody, rec.Body.String())
 	assert.Nil(t, findLogEntry(log.logEntries(), appListenerUnresponsiveMsg))
@@ -148,7 +148,7 @@ func TestServerProbeReadyAbandonedMidCheckLogsNoWarn(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	srv.probeEcho.ServeHTTP(rec, httptest.NewRequestWithContext(probeCtx, http.MethodGet, testReadyRoute, http.NoBody))
+	srv.probes.echo.ServeHTTP(rec, httptest.NewRequestWithContext(probeCtx, http.MethodGet, testReadyRoute, http.NoBody))
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.JSONEq(t, probeTestNotReadyBody, rec.Body.String())
 	assert.Nil(t, findLogEntry(log.logEntries(), appListenerUnresponsiveMsg))
@@ -205,7 +205,7 @@ func TestServerProbeReadyFailsWhenTheApplicationListenerCloses(t *testing.T) {
 	assert.JSONEq(t, probeTestNotReadyBody, res.body)
 	requireAppListenerWarn(t, log)
 
-	require.NoError(t, srv.stopProbeListener(t.Context(), srv.probe.Load()))
+	require.NoError(t, srv.stopSideListener(t.Context(), srv.probes, srv.probes.serving.Load()))
 	requireProbeErrorsClosed(t, srv)
 }
 
@@ -221,7 +221,7 @@ func TestServerProbeReadyTimesOutASlowApplicationListener(t *testing.T) {
 	require.NoError(t, srv.onBeforeServe(&http.Server{}))
 
 	start := time.Now()
-	rec := serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute)
+	rec := serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute)
 	elapsed := time.Since(start)
 
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -237,7 +237,7 @@ func TestServerProbeReadyWithoutABuiltCheckIsNotReady(t *testing.T) {
 	srv := newProbeTestServer(newProbeTestConfig(""), log)
 	require.NoError(t, srv.onBeforeServe(&http.Server{}))
 
-	assert.Equal(t, http.StatusServiceUnavailable, serveEngine(srv.probeEcho, http.MethodGet, testReadyRoute).Code)
+	assert.Equal(t, http.StatusServiceUnavailable, serveEngine(srv.probes.echo, http.MethodGet, testReadyRoute).Code)
 	requireAppListenerWarn(t, log)
 }
 
