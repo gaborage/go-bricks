@@ -4,6 +4,15 @@
 - **Date**: 2026-08-10
 - **Related**: [ADR-015](adr_015_echo_v5_migration.md) (recorded this follow-up), [ADR-043](adr_043_forwarded_client_cert.md) (named the anti-pattern), [migrations.md](migrations.md) `[C59.1]`
 
+> **Amended (2026-12-11, by [ADR-187](adr_187_loopback_grant_requires_no_relay_marker.md)):**
+> "a forwarding header from an untrusted peer is ignored" still holds for the address, but on the
+> two `/_sys` access controls a relay marker (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`,
+> `X-Forwarded-Host`, `X-Forwarded-Proto`, `Via`) is now counted against a loopback grant: a
+> request granted on a loopback address that carries one is refused. A marker is never believed,
+> only counted against, so a caller-written header still cannot grant access and can only remove
+> it from the caller's own request. The scheduler's localhost-only default also narrows to exactly
+> `127.0.0.1` and `::1` (`[C75.18]`, `[C75.19]`).
+>
 > **Amended (2026-10-03, by [ADR-140](adr_140_forwarded_host_peer_gate.md)):** the same trust
 > now gates `X-Forwarded-Host` for the subdomain tenant resolver when
 > `multitenant.resolver.proxies` is `true`, so `server.trustedproxies` governs all three

@@ -1149,7 +1149,7 @@ strengthening [ADR-055](adr_055_reserved_log_attribute_namespaces.md). Fixes
 
 ### [ADR-057: The client IP is derived through trusted proxies, not raw `X-Forwarded-For`](adr_057_trusted_proxy_ip_extraction.md)
 
-**Date:** 2026-08-10 (amended 2026-10-31, #2167) | **Status:** Accepted
+**Date:** 2026-08-10 (amended 2026-10-31, #2167; 2026-12-11, ADR-187) | **Status:** Accepted
 
 [ADR-015](adr_015_echo_v5_migration.md) installed `echo.LegacyIPExtractor()` to restore v4-compatible
 `RealIP()` across the echo v5 hop and recorded replacing it with trusted-proxy-aware extraction as a
@@ -1179,7 +1179,9 @@ entry; and a proxy that writes a non-IP XFF entry (AWS ALB's `routing.http.xff_c
 makes echo abandon the chain and key the whole fleet on the load balancer — a deployment-side fix that
 `server.trustedproxies` cannot rescue. The tenant-keyed half of F23 is closed by
 [ADR-160](adr_160_rate_limit_keys_on_client_ip.md), which keys the global limiter on the client IP
-alone. See [migrations.md](migrations.md) `[C59.1]`.
+alone. See [migrations.md](migrations.md) `[C59.1]`. Amended by ADR-187: on the two `/_sys`
+access controls a relay marker is counted against a loopback grant, never believed
+(`[C75.18]`, `[C75.19]`).
 
 ### [ADR-058: Consumers carry per-consumer AMQP arguments, at the cost of struct comparability](adr_058_consumer_scoped_amqp_arguments.md)
 
@@ -3242,6 +3244,28 @@ not a jose door, so a bearer denylist keys on `jti`.
 
 ---
 
+### [ADR-187: A Loopback Grant Requires No Relay Marker](adr_187_loopback_grant_requires_no_relay_marker.md)
+
+**Date:** 2026-12-11 | **Status:** Accepted | **Breaking:** with an empty `scheduler.security.cidrallowlist`, `/_sys/job` admits exactly `127.0.0.1` and `::1`, where it admitted all of `127.0.0.0/8`; and on `/_sys/job` and the debug endpoints a request granted on a loopback address that carries a relay marker gets the surface's 403; and a CIDR entry with host bits in `scheduler.security.cidrallowlist`, `scheduler.security.trustedproxies` or `debug.trustedproxies` fails startup, where it was read as its wider network
+
+A same-host relay connects from a loopback peer, so relayed traffic looked like a local caller:
+an Istio sidecar (1.10+, default REDIRECT and PASSTHROUGH, IPv4) connects from `127.0.0.6`, which
+`IsLoopback()` accepts, so the scheduler's localhost-only default admitted every inbound mesh and
+gateway request on an unauthenticated job API. The default now admits exactly `127.0.0.1` and
+`::1`, and both `/_sys` controls refuse a loopback grant whose request carries `Forwarded`,
+`X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Host`, `X-Forwarded-Proto` or `Via`, keyed on the
+granted address, with a rate-limited WARN naming the marker. No key turns it off. The guard is a
+heuristic: a relay from `127.0.0.1` that adds no marker passes; a loopback-bound `/_sys` listener
+is planned. An entry such as `127.0.0.1/8`, which `net.ParseCIDR` silently widened to
+`127.0.0.0/8` and so undid the narrowing (or trusted the sidecar as a proxy), now fails startup
+in the three lenient keys; the runtime parsers, called directly, still widen it. Amends ADR-057 and ADR-080. See
+[migrations.md](migrations.md) `[C75.18]`, `[C75.19]`, `[C75.20]`.
+
+**Key Benefits:** the zero-config scheduler API no longer trusts a mesh sidecar as a local caller,
+and a relay marker can now only remove a loopback grant, never create one.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -3713,7 +3737,7 @@ before, though not under a uniform field name. All of it breaks SILENTLY. See
 
 ### [ADR-080: `server.ClientIP` Answers From Observed Hops Only, and Trusted-Proxy Lists Refuse Total Address-Family Coverage](adr_080_client_ip_answers_only_from_observed_hops.md)
 
-**Date**: 2026-08-21 | **Status**: Accepted | **Completes**: ADR-057
+**Date**: 2026-08-21 (amended 2026-12-11, ADR-187) | **Status**: Accepted | **Completes**: ADR-057
 
 `debug.trustedproxies: ["0.0.0.0/0"]` was accepted where the same value on
 `server.trustedproxies` aborts startup — the first two keys routed to the lenient CIDR
@@ -3737,6 +3761,10 @@ trust key rather than one of three.
 deliberately exempt (`["0.0.0.0/0"]` on `debug.allowedips` stays valid; ADR-049 recommends
 it). Residual: a trust list that correctly describes its topology still believes whatever
 those proxies append — identification, not authorization (ADR-043).
+Amended by ADR-187: a loopback answer is not the whole decision. Both `/_sys` controls refuse a
+loopback grant whose request carries a relay marker, and the empty allowlist now admits exactly
+`127.0.0.1` and `::1`; the two lenient trusted-proxy keys and the scheduler allowlist refuse an
+entry with host bits (`[C75.18]`, `[C75.19]`, `[C75.20]`).
 
 ---
 
@@ -4056,7 +4084,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-186) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-187) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

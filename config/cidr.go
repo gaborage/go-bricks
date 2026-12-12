@@ -182,15 +182,22 @@ func validateIPOrCIDRList(field string, list []string) error {
 			}
 		}
 		if !ip.Equal(ipNet.IP) {
-			return &ConfigError{
-				Category: errCategoryInvalid,
-				Field:    field,
-				Message:  fmt.Sprintf("'%s' has host bits set, which silently widens the allowed range to %s", trimmed, ipNet),
-				Action:   "write the network address (" + ipNet.String() + ") or the single host without a prefix",
-			}
+			return newHostBitsError(field, trimmed, ipNet, "the single host without a prefix")
 		}
 	}
 	return nil
+}
+
+// newHostBitsError builds the refusal for an entry whose address is not its network's:
+// net.ParseCIDR would keep only the network, so the entry would be read as a wider range
+// than the one written. singleHost says how this key spells one host.
+func newHostBitsError(field, entry string, ipNet *net.IPNet, singleHost string) *ConfigError {
+	return &ConfigError{
+		Category: errCategoryInvalid,
+		Field:    field,
+		Message:  fmt.Sprintf("'%s' has host bits set, which silently widens the allowed range to %s", entry, ipNet),
+		Action:   "write the network address (" + ipNet.String() + ") or " + singleHost,
+	}
 }
 
 // validateCIDRList fails when a non-empty list contains zero parseable CIDRs.
@@ -199,8 +206,12 @@ func validateIPOrCIDRList(field string, list []string) error {
 // crash startup, while an all-invalid security control fails fast instead of silently
 // degrading to a more restrictive (or, for redaction, weaker) posture.
 //
-// The parse loop intentionally mirrors scheduler/cidr_middleware.go's parser; config
-// cannot import scheduler (import cycle), so the few lines are duplicated rather than shared.
+// An entry with host bits fails here whatever its neighbors are: a typo is dropped, but
+// "127.0.0.1/8" parses, and would admit or trust all of 127.0.0.0/8 (ADR-187).
+//
+// The parse loop repeats scheduler/cidr_middleware.go's (config cannot import scheduler)
+// and is stricter on host bits alone: the middleware's parser still reads such an entry as
+// its network, so only a list that skipped Validate reaches it.
 func validateCIDRList(field string, list []string) error {
 	if len(list) == 0 {
 		return nil
@@ -208,9 +219,14 @@ func validateCIDRList(field string, list []string) error {
 	var invalid []string
 	sawValid := false
 	for _, entry := range list {
-		if _, _, err := net.ParseCIDR(strings.TrimSpace(entry)); err != nil {
+		trimmed := strings.TrimSpace(entry)
+		ip, ipNet, err := net.ParseCIDR(trimmed)
+		if err != nil {
 			invalid = append(invalid, entry)
 			continue
+		}
+		if !ip.Equal(ipNet.IP) {
+			return newHostBitsError(field, trimmed, ipNet, "the single host with a full-length prefix (/32 or /128)")
 		}
 		sawValid = true
 	}

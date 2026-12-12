@@ -413,6 +413,31 @@ a refused redirect, or an oversized, unparseable or empty document. It always
 aborts construction.
 _Avoid_: permanent error
 
+### Address-based access
+
+**Loopback peer**:
+A TCP peer address in `127.0.0.0/8` or `::1`. An observation about the
+connection, not an identity: a relay on the same host is a loopback peer too.
+_Avoid_: localhost (on its own), local client
+
+**Local caller**:
+A process on the same host connecting directly, with no relay. What the
+localhost-only default intends to admit; a loopback peer is not necessarily
+one.
+_Avoid_: localhost user, internal caller
+
+**Relay marker**:
+A request header from a fixed list (`Forwarded`, `X-Forwarded-For`,
+`X-Real-IP`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Via`) that signals the
+request passed through a proxy. Its presence is counted against a loopback
+grant; its value is never believed.
+_Avoid_: proxy header, forwarding header (for the list as a whole)
+
+**Loopback grant**:
+An access decision whose granted address is a loopback peer. A loopback grant
+requires no relay marker.
+_Avoid_: localhost access, local grant
+
 ### Payload sealing
 
 **Seal**:

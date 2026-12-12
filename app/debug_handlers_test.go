@@ -567,3 +567,96 @@ func TestDebugJSONWireShapeIsStable(t *testing.T) {
 			"stacks and potential_leaks are omitempty and absent without ?stacks / ?leaks")
 	})
 }
+
+// TestIPWhitelistMiddlewareLoopbackGrantRefusesRelayMarker verifies the debug allowlist
+// refuses a loopback grant to a request carrying a relay marker, names only the marker in
+// its WARN, and leaves every other grant alone (ADR-187).
+func TestIPWhitelistMiddlewareLoopbackGrantRefusesRelayMarker(t *testing.T) {
+	const (
+		localPeer = "127.0.0.1:40000"
+		xfp       = "X-Forwarded-Proto"
+	)
+	defaultAllowed := []string{"127.0.0.1", "::1"}
+
+	cases := []struct {
+		name           string
+		allowedIPs     []string
+		trustedProxies []string
+		remoteAddr     string
+		headers        map[string]string
+		wantAllowed    bool
+	}{
+		{name: "local_caller_without_marker_is_allowed", allowedIPs: defaultAllowed, remoteAddr: localPeer, wantAllowed: true},
+		{name: "loopback_grant_with_x_forwarded_proto_is_refused", allowedIPs: defaultAllowed, remoteAddr: localPeer, headers: map[string]string{xfp: "https"}},
+		{name: "loopback_grant_with_via_is_refused", allowedIPs: defaultAllowed, remoteAddr: "[::1]:40000", headers: map[string]string{"Via": "1.1 relay"}},
+		{name: "non_loopback_grant_ignores_markers", allowedIPs: []string{"10.0.0.0/8"}, remoteAddr: "10.0.0.5:443", headers: map[string]string{"X-Forwarded-For": "203.0.113.7"}, wantAllowed: true},
+		{
+			name:           "trusted_loopback_proxy_naming_allowlisted_client_is_allowed",
+			allowedIPs:     []string{"203.0.113.0/24"},
+			trustedProxies: []string{"127.0.0.1/32"},
+			remoteAddr:     localPeer,
+			headers:        map[string]string{"X-Forwarded-For": "203.0.113.7", xfp: "https"},
+			wantAllowed:    true,
+		},
+		{
+			name:           "trusted_loopback_proxy_whose_chain_resolves_to_the_peer_is_refused",
+			allowedIPs:     defaultAllowed,
+			trustedProxies: []string{"127.0.0.1/32"},
+			remoteAddr:     localPeer,
+			headers:        map[string]string{"X-Forwarded-For": "127.0.0.1"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{logger: logger.New("disabled", false)}
+			debugConfig := &config.DebugConfig{Enabled: true, PathPrefix: "/_sys", AllowedIPs: tc.allowedIPs, TrustedProxies: tc.trustedProxies}
+			trustedNets, _ := server.ParseCIDRs(tc.trustedProxies)
+			mw := NewDebugHandlers(app, debugConfig, app.logger).ipWhitelistMiddleware(trustedNets)
+
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/_sys/info", http.NoBody)
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+
+			nextCalled, err := invokeDebugMiddleware(mw, req)
+
+			if tc.wantAllowed {
+				require.NoError(t, err)
+				assert.True(t, nextCalled, "next should run when the grant stands")
+				return
+			}
+			assert.False(t, nextCalled, "next must not run when the grant is refused")
+			assertAPIErrorStatus(t, err, http.StatusForbidden)
+		})
+	}
+
+	t.Run("refusal_warns_once_naming_the_marker_and_not_its_value", func(t *testing.T) {
+		const secretValue = "caller-written-value"
+		rec := &recLogger{}
+		app := &App{logger: rec}
+		debugConfig := &config.DebugConfig{Enabled: true, PathPrefix: "/_sys", AllowedIPs: defaultAllowed}
+		mw := NewDebugHandlers(app, debugConfig, rec).ipWhitelistMiddleware(nil)
+
+		for range 2 {
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/_sys/info", http.NoBody)
+			req.RemoteAddr = localPeer
+			req.Header.Set(xfp, secretValue)
+			nextCalled, err := invokeDebugMiddleware(mw, req)
+			assert.False(t, nextCalled)
+			assertAPIErrorStatus(t, err, http.StatusForbidden)
+		}
+
+		const line = "Loopback grant refused"
+		require.Equal(t, 1, loggedCount(rec, line), "two refusals inside the interval log one line")
+		ev, ok := loggedEvent(rec, line)
+		require.True(t, ok)
+		assert.Equal(t, "warn", ev.level)
+		assert.Equal(t, xfp, ev.str["relay_marker"])
+		assert.Equal(t, "debug", ev.str["surface"])
+		assert.Equal(t, "127.0.0.1", ev.str["client_ip"])
+		assert.NotContains(t, slices.Collect(maps.Values(ev.str)), secretValue)
+		assert.Zero(t, loggedCount(rec, "Debug endpoint access denied"), "the refusal has its own line")
+	})
+}

@@ -11,7 +11,7 @@ The `scheduler` package provides gocron-based job scheduling integrated with the
 - **Lazy initialization**: Scheduler created only when first job is registered
 - **Overlapping prevention**: Mutex-based lock per job (skips trigger if already running)
 - **Panic recovery**: Automatic recovery with stack trace logging and metrics
-- **System APIs**: `GET /_sys/job` (list), `POST /_sys/job/:jobId` (manual trigger), secured via CIDR middleware
+- **System APIs**: `GET /_sys/job` (list), `POST /_sys/job/:jobId` (manual trigger), secured via CIDR middleware (see [System API access](#system-api-access))
 - **OpenTelemetry**: Counter, histogram, and panic tracking per job
 
 **Executor Interface:**
@@ -43,6 +43,51 @@ func (m *Module) Init(deps *app.ModuleDeps) error {
 ```
 
 **Schedule Types:** `FixedRate(duration)`, `DailyAt(time)`, `WeeklyAt(weekday, time)`, `HourlyAt(minute)`, `MonthlyAt(dayOfMonth, time)`
+
+## System API access
+
+`GET /_sys/job` and `POST /_sys/job/:jobId` have no authentication. The CIDR middleware is their
+only control, and it judges the address `server.ClientIP` returns
+([ADR-080](adr_080_client_ip_answers_only_from_observed_hops.md)).
+
+```yaml
+scheduler:
+  security:
+    cidrallowlist: []          # empty = localhost-only: exactly 127.0.0.1 and ::1
+    trustedproxies: []         # proxies whose X-Forwarded-For is walked
+```
+
+- **Empty `cidrallowlist` (the default): localhost-only.** Exactly `127.0.0.1` and `::1` are
+  admitted (an IPv4-mapped `::ffff:127.0.0.1` counts as `127.0.0.1`). The rest of `127.0.0.0/8`
+  is refused: an Istio sidecar on IPv4 connects from `127.0.0.6`, and the default must not treat
+  mesh traffic as a local caller. The denial body is `Access denied: localhost-only`.
+- **A written allowlist** admits exactly what it lists, `127.0.0.0/8` included if you write it.
+  Entries are CIDRs (`10.0.0.0/8`, `127.0.0.1/32`, `::1/128`); a bare IP is not valid here. A list
+  with no valid entry fails startup, and unparseable entries in a mixed list are dropped with a
+  WARN. An entry with host bits (`127.0.0.1/8`, the form `ip addr` prints) fails startup whatever
+  its neighbors, since it used to be read as its whole network; the same holds for
+  `scheduler.security.trustedproxies`.
+  The denial body is `Access denied: IP not in allowlist`.
+- **A loopback grant requires no relay marker**, in both modes. When the granted address is in
+  `127.0.0.0/8` or `::1` and the request carries `Forwarded`, `X-Forwarded-For`, `X-Real-IP`,
+  `X-Forwarded-Host`, `X-Forwarded-Proto` or `Via` (presence counts), the request gets the mode's
+  403 and the app logs `Loopback grant refused: request carries a relay marker` with
+  `surface=scheduler`, at most once a minute. A same-host proxy makes relayed traffic look local,
+  and most proxies add one of these headers. No key turns this off.
+
+To reach the API through a proxy on the same host or pod, list the real client range in
+`cidrallowlist` and the proxy's address in `trustedproxies`, and have the proxy append
+`X-Forwarded-For`; the allowlist then judges the client, not the proxy. Trust only a hop that
+itself appends the address it observed: the Istio inbound sidecar appends nothing, so do not list
+`127.0.0.6`. From inside the pod (`kubectl exec`, `kubectl port-forward`), call `127.0.0.1`
+without those headers. Prefer the narrowest allowlist entry a local caller needs: all of
+`127.0.0.0/8` re-admits the sidecar's `127.0.0.6`.
+
+The relay-marker check is a heuristic, not a boundary: a relay that connects from `127.0.0.1` and
+adds none of the six headers (nginx `proxy_pass` by default, an L4 relay) is still granted. The
+real boundary is network isolation; an opt-in loopback-bound `/_sys` listener is planned. See
+[ADR-187](adr_187_loopback_grant_requires_no_relay_marker.md) and
+[troubleshooting.md](troubleshooting.md#403-on-_sys-behind-a-proxy-or-sidecar).
 
 ## Windowed jobs
 

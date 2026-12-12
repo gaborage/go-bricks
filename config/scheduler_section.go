@@ -26,8 +26,9 @@ func normalizeScheduler(cfg *SchedulerConfig) error {
 	return err
 }
 
-// checkScheduler rejects an entirely unparseable CIDR allowlist or
-// trusted-proxy list, and a summary window under 1m or one that does not divide 24h.
+// checkScheduler rejects an entirely unparseable CIDR allowlist or trusted-proxy list,
+// an entry with host bits in either (ADR-187), and a summary window under 1m or one that
+// does not divide 24h.
 func checkScheduler(cfg *SchedulerConfig) error {
 	if w := cfg.Summary.Window; w < time.Minute || (24*time.Hour)%w != 0 {
 		return NewValidationError(fieldSchedulerSummaryWindow, "must be at least 1m and divide 24h evenly")

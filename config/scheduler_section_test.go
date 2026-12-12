@@ -236,3 +236,58 @@ func TestLoadFailsOnAllInvalidCIDRAllowlistEnv(t *testing.T) {
 	assert.Nil(t, cfg)
 	assert.Contains(t, err.Error(), "scheduler.security.cidrallowlist")
 }
+
+// TestValidateSchedulerCIDRListRejectsHostBits pins that an entry with host bits fails
+// startup on both scheduler keys instead of widening to its network (ADR-187): unlike an
+// unparseable entry, it would not be dropped, it would be read as a larger range.
+func TestValidateSchedulerCIDRListRejectsHostBits(t *testing.T) {
+	tests := []struct {
+		name      string
+		security  SchedulerSecurityConfig
+		wantField string
+		wantRange string
+	}{
+		{
+			name:      "allowlist_loopback_host_with_range_prefix",
+			security:  SchedulerSecurityConfig{CIDRAllowlist: []string{"127.0.0.1/8", "::1/128"}},
+			wantField: "scheduler.security.cidrallowlist",
+			wantRange: "127.0.0.0/8",
+		},
+		{
+			name:      "allowlist_host_bits_beside_a_valid_entry",
+			security:  SchedulerSecurityConfig{CIDRAllowlist: []string{"10.0.0.0/8", "192.168.1.55/16"}},
+			wantField: "scheduler.security.cidrallowlist",
+			wantRange: "192.168.0.0/16",
+		},
+		{
+			name:      "trustedproxies_loopback_host_with_range_prefix",
+			security:  SchedulerSecurityConfig{TrustedProxies: []string{"127.0.0.1/8"}},
+			wantField: "scheduler.security.trustedproxies",
+			wantRange: "127.0.0.0/8",
+		},
+		{
+			name:      "trustedproxies_ipv6_host_bits",
+			security:  SchedulerSecurityConfig{TrustedProxies: []string{"2001:db8::1/32"}},
+			wantField: "scheduler.security.trustedproxies",
+			wantRange: "2001:db8::/32",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &SchedulerConfig{Security: tt.security, Summary: SchedulerSummaryConfig{Window: defaultSchedulerSummaryWindow}}
+			err := checkScheduler(cfg)
+			assertValidationError(t, err, tt.wantField)
+			require.ErrorContains(t, err, "host bits set")
+			assert.ErrorContains(t, err, tt.wantRange)
+		})
+	}
+
+	t.Run("single_hosts_in_cidr_form_are_valid", func(t *testing.T) {
+		cfg := &SchedulerConfig{
+			Security: SchedulerSecurityConfig{CIDRAllowlist: []string{"127.0.0.1/32", "::1/128"}, TrustedProxies: []string{"10.0.0.5/32"}},
+			Summary:  SchedulerSummaryConfig{Window: defaultSchedulerSummaryWindow},
+		}
+		require.NoError(t, checkScheduler(cfg))
+	})
+}
