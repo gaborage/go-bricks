@@ -19,6 +19,24 @@ type routeGroup struct {
 	// carriesMiddleware is set once the echo group has middleware, its own or its parent's, and
 	// admission has recorded the group (markMiddleware).
 	carriesMiddleware bool
+	// sys is non-nil on a sys-listener registrar and on every Group below it (sysRegistrar).
+	sys *sysScope
+}
+
+// sysScope marks a registrar whose group is on the sys listener's engine. Its prefix stays the
+// application-listener prefix, so admission keys, the tenant-family record and framework roots
+// read exactly what RootGroup or ModuleGroup would give them; base is the part of that prefix
+// the sys listener drops: "" under SysRootGroup, the base path under SysModuleGroup.
+type sysScope struct {
+	base string
+}
+
+// sysPath returns the sys-listener path of full, an application-listener path under s.base.
+func (s *sysScope) sysPath(full string) string {
+	if p := full[len(s.base):]; p != "" {
+		return p
+	}
+	return "/"
 }
 
 func newRouteGroup(group *echo.Group, prefix string, cfg *config.Config) *routeGroup {
@@ -32,7 +50,7 @@ func newRouteGroup(group *echo.Group, prefix string, cfg *config.Config) *routeG
 // newAdmittingRouteGroup is newRouteGroup plus the Server's route admission: Server's group
 // factories use it so every routeGroup they hand out (including nested Group() children)
 // admits through the same per-Server routeAdmission.
-func newAdmittingRouteGroup(group *echo.Group, prefix string, cfg *config.Config, admission *routeAdmission) RouteRegistrar {
+func newAdmittingRouteGroup(group *echo.Group, prefix string, cfg *config.Config, admission *routeAdmission) *routeGroup {
 	rg := newRouteGroup(group, prefix, cfg)
 	rg.admission = admission
 	return rg
@@ -63,17 +81,42 @@ func (rg *routeGroup) Add(method, path string, handler Handler, middleware ...Mi
 	rg.admitRoute(method, relative, fullPath, modellessDescriptor(method, fullPath, reg), adaptHandler(handler, rg.cfg, rg.admission.logger()), middleware)
 }
 
-// admitRoute stamps TenantOwned (after RegisterHandler's RouteOptions, so no option forges or
-// clears it; before admit, which registers a copy) and admits the route.
+// admitRoute stamps TenantOwned and Listener (after RegisterHandler's RouteOptions, so no option
+// forges or clears either; before admit, which registers a copy) and admits the route.
+//
+// On a sys registrar it rewrites the descriptor to the sys listener's route (Path, Listener,
+// HandlerID), while full stays the admission key. On any other registrar the route is served on
+// the application listener, so Listener is empty whatever an option wrote.
 func (rg *routeGroup) admitRoute(method, relative, full string, d *RouteDescriptor, h echo.HandlerFunc, mw []MiddlewareFunc) {
 	d.TenantOwned = rg.family != nil
-	rg.admission.admit(admittedRoute{Method: method, Path: full, Descriptor: d}, func() { rg.addAdmitted(method, relative, full, h, mw) })
+	d.Listener = ""
+	route := admittedRoute{Method: method, Path: full, Descriptor: d}
+	if rg.sys != nil {
+		route.SysPath = rg.sys.sysPath(full)
+		describeOnListener(d, ListenerSys, method, route.SysPath)
+	}
+	rg.admission.admit(route, func() { rg.addAdmitted(method, relative, full, h, mw) })
 }
 
 // addAdmitted adds an admitted route to rg's echo group at relative, the spelling on it of full.
 // Inside a tenant-owned family, a template holding a wildcard also gets the family's catch-all at
-// its echo node (tenantFamily.addWildcardCatchAll).
+// its echo node (tenantFamily.addWildcardCatchAll). On a sys registrar rg.group is on the sys
+// engine, and the application engine gets reservedRoute at full in its any-method slot: echo
+// answers every method no route registers at that node from it, so every such method, OPTIONS
+// and HEAD included, gets the engine's 404 with no Allow header, never a 405 whose Allow header
+// would name the sys route's method. A route registered there for a specific method still wins,
+// and another sys route at the same node rewrites the slot with the same handler.
+//
+// That 404 need not match what an unknown sibling path answers. The reservation is added on the
+// application engine directly, so it is matched ahead of a covering application group's
+// catch-all and runs none of that group's middleware, while an unmatched sibling path answers
+// whatever that middleware says; and a tenant seat may refuse the sibling first (a resolver that
+// reads the path answers 400 for a tenant it cannot resolve). The framework's sys routes sit under
+// /_sys, which no application group with middleware covers unless a module mounts one.
 func (rg *routeGroup) addAdmitted(method, relative, full string, h echo.HandlerFunc, mw []MiddlewareFunc) {
+	if rg.sys != nil {
+		rg.admission.engine.Add(echo.RouteAny, full, reservedRoute)
+	}
 	rg.group.Add(method, relative, h, rg.routeMiddleware(mw)...)
 	if rg.family != nil {
 		rg.family.addWildcardCatchAll(rg.group, relative, full)
@@ -99,9 +142,15 @@ func (rg *routeGroup) routeMiddleware(mw []MiddlewareFunc) []echo.MiddlewareFunc
 // it stays unique across listeners and never equals an admission key.
 func probeListenerDescriptor(method, path string, reg RouteRegistrant) *RouteDescriptor {
 	d := modellessDescriptor(method, path, reg)
-	d.Listener = ListenerProbes
-	d.HandlerID = formatListenerHandlerID(ListenerProbes, method, path)
+	describeOnListener(d, ListenerProbes, method, path)
 	return d
+}
+
+// describeOnListener points d at the route listener serves at path.
+func describeOnListener(d *RouteDescriptor, listener, method, path string) {
+	d.Path = path
+	d.Listener = listener
+	d.HandlerID = formatListenerHandlerID(listener, method, path)
 }
 
 func modellessDescriptor(method, path string, reg RouteRegistrant) *RouteDescriptor {
@@ -119,7 +168,7 @@ func modellessDescriptor(method, path string, reg RouteRegistrant) *RouteDescrip
 func (rg *routeGroup) Group(prefix string, middleware ...MiddlewareFunc) RouteRegistrar {
 	pkg := getCallerPackage(2)
 	normalized := pathutil.NormalizePrefix(prefix)
-	child := &routeGroup{prefix: rg.combinePrefix(normalized), cfg: rg.cfg, admission: rg.admission, family: rg.family}
+	child := &routeGroup{prefix: rg.combinePrefix(normalized), cfg: rg.cfg, admission: rg.admission, family: rg.family, sys: rg.sys}
 	rg.admission.locked(func() {
 		call := "Group " + child.FullPath("")
 		// Marked first, so a trespass after Start panics with its conflict.
@@ -160,6 +209,10 @@ func (rg *routeGroup) Use(middleware ...MiddlewareFunc) {
 // markMiddlewareLocked records rg's group with admission the first time it carries middleware;
 // pkg called Group or Use, named by call. After Start it panics before marking rg, so a refused
 // call leaves no mark. The admission lock is held.
+//
+// A sys registrar's group is recorded the same way, at its application-listener prefix, though
+// its middleware runs on the sys engine only: its routes still reserve paths on the application
+// engine, and the record keeps the same registrations legal whichever listener serves them.
 func (rg *routeGroup) markMiddlewareLocked(pkg, call string) {
 	if rg.carriesMiddleware {
 		return
@@ -181,8 +234,14 @@ func (rg *routeGroup) adaptAll(mw []MiddlewareFunc) []echo.MiddlewareFunc {
 	return out
 }
 
+// FullPath returns the path a route registered at path is served at; on a sys registrar, its
+// path on the sys listener.
 func (rg *routeGroup) FullPath(path string) string {
-	return rg.fullPathFromRelative(rg.relativePath(path))
+	full := rg.fullPathFromRelative(rg.relativePath(path))
+	if rg.sys != nil {
+		return rg.sys.sysPath(full)
+	}
+	return full
 }
 
 // fullPathFromRelative joins the group prefix with an already-resolved relative path. Add uses it

@@ -94,29 +94,9 @@ func setupMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, obser
 
 	seat = setupIdentityMiddlewares(e, log, cfg, skipProbe, resolver, inputs)
 
-	// Logger middleware with zerolog
-	e.Use(requestLoggerEcho(log, healthPath, readyPath))
+	useServingCore(e, log, cfg, healthPath, readyPath)
 
-	usePanicRecovery(e)
-
-	e.Use(secureHeadersEcho())
-
-	// Timeout - add a request-scoped deadline without swapping the response writer.
-	// This prevents goroutine panics when the context is canceled mid-flight.
-	e.Use(timeoutEcho(cfg.Server.Timeout.Middleware))
-
-	// Body limit — configurable via server.bodylimit (bytes). config.normalizeServer
-	// owns the default; this <=0 guard is a backstop for the callers that never run
-	// config.Validate (see vetTrustedProxies for the same rationale). Note which way
-	// it fails: echo compares `req.ContentLength > LimitBytes`, so BodyLimit(0) rejects
-	// every request carrying a body and a negative rejects even empty ones. An
-	// unvalidated 0 would take the service down, not uncap it — the guard converts that
-	// outage into the documented default.
-	bodyLimit := cfg.Server.BodyLimit
-	if bodyLimit <= 0 {
-		bodyLimit = config.DefaultBodyLimitBytes
-	}
-	e.Use(middleware.BodyLimit(bodyLimit))
+	e.Use(bodyLimitEcho(cfg))
 
 	// Gzip — skip compressing tiny responses (the gzip header/overhead can exceed
 	// the savings for small JSON); threshold is configurable via server.gzip.minlength.
@@ -294,14 +274,52 @@ func overrideSpanURLPath(c *echo.Context, _ *echootel.Values, attrs []attribute.
 func setupProbeMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, healthPath, readyPath string) {
 	e.Use(outermostRecoverEcho(log, cfg))
 	e.Use(requestIDMiddlewareEcho())
+	useServingCore(e, log, cfg, healthPath, readyPath)
+}
+
+// setupSysMiddlewares registers the sys listener's chain: the application chain's outermost
+// recover, request ID, requestEnrich, request logger, Recover + sanitizePanicValue, Secure
+// headers, middleware timeout and body limit, in the same order. requestEnrich gives a handler
+// that borrows a per-tenant resource its lease scope (ADR-032). Nothing that limits by rate,
+// identifies, instruments or reshapes a request joins it: no rate limiter or IP pre-guard, OTel,
+// CORS, tenant, forwarded client cert, gzip, timing or module global middleware. The engine
+// serves no probes, so the access logger skips no request.
+func setupSysMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config) {
+	e.Use(outermostRecoverEcho(log, cfg))
+	e.Use(requestIDMiddlewareEcho())
+	e.Use(requestEnrichEcho())
+	useServingCore(e, log, cfg, "", "")
+	e.Use(bodyLimitEcho(cfg))
+}
+
+// useServingCore registers the run every engine's chain shares, in order: the zerolog access
+// logger, keyed on healthPath and readyPath (requestLoggerEcho); Recover + sanitizePanicValue
+// (usePanicRecovery); the security headers; and the middleware timeout, which adds a
+// request-scoped deadline without swapping the response writer, so a context canceled
+// mid-flight cannot panic a goroutine.
+func useServingCore(e *echo.Echo, log logger.Logger, cfg *config.Config, healthPath, readyPath string) {
 	e.Use(requestLoggerEcho(log, healthPath, readyPath))
 	usePanicRecovery(e)
 	e.Use(secureHeadersEcho())
 	e.Use(timeoutEcho(cfg.Server.Timeout.Middleware))
 }
 
+// bodyLimitEcho caps a request body at server.bodylimit bytes. config.normalizeServer owns the
+// default; the <=0 guard is a backstop for the callers that never run config.Validate (see
+// vetTrustedProxies for the same rationale). Note which way it fails: echo compares
+// `req.ContentLength > LimitBytes`, so BodyLimit(0) rejects every request carrying a body and a
+// negative rejects even empty ones. An unvalidated 0 would take the service down, not uncap it —
+// the guard converts that outage into the documented default.
+func bodyLimitEcho(cfg *config.Config) echo.MiddlewareFunc {
+	bodyLimit := cfg.Server.BodyLimit
+	if bodyLimit <= 0 {
+		bodyLimit = config.DefaultBodyLimitBytes
+	}
+	return middleware.BodyLimit(bodyLimit)
+}
+
 // requestLoggerEcho is the zerolog access logger, with its probe-path handling keyed on
-// the paths this engine serves the probes at.
+// the paths this engine serves the probes at; empty paths skip no request.
 func requestLoggerEcho(log logger.Logger, healthPath, readyPath string) echo.MiddlewareFunc {
 	return loggerWithConfigEcho(log, LoggerConfig{
 		HealthPath:           healthPath,
