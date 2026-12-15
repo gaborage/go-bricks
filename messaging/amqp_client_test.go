@@ -831,12 +831,14 @@ func TestPublishNotReadyReturnsErrNotConnected(t *testing.T) {
 
 // preparePublishing must derive the X-Request-ID header and the CorrelationId
 // property from ONE value. Two derivations one call apart made them disagree on
-// every publish out of an HTTP-originated context: the injection aligns the id
-// with the traceparent it emits, the property took the raw context id (#1066).
+// every publish out of an HTTP-originated context: the injection rewrote the id,
+// the property took the raw context id (#1066). Under ADR-189 that one value is
+// the context's own id when it is valid, and the traceparent's trace-id otherwise.
 func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 	const (
 		httpRequestID = "8f14e45f-ea6d-4b7c-9b1e-2c3d4e5f6071"
 		inboundParent = "00-abcdefabcdefabcdefabcdefabcdefab-1234567890123456-01"
+		inboundTrace  = "abcdefabcdefabcdefabcdefabcdefab"
 	)
 
 	consumeDerived := gobrickstrace.ExtractFromHeaders(context.Background(), amqpHeaderAccessor{
@@ -846,21 +848,23 @@ func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 	tests := []struct {
 		name string
 		ctx  context.Context
+		// wantID is the shared id; empty means the emitted traceparent's trace-id.
+		wantID string
 	}{
 		{
-			name: "http_ctx_with_inbound_traceparent",
-			ctx:  gobrickstrace.WithTraceParent(gobrickstrace.WithTraceID(context.Background(), httpRequestID), inboundParent),
+			name:   "http_ctx_with_inbound_traceparent",
+			ctx:    gobrickstrace.WithTraceParent(gobrickstrace.WithTraceID(context.Background(), httpRequestID), inboundParent),
+			wantID: httpRequestID,
 		},
-		{name: "http_ctx_without_traceparent", ctx: gobrickstrace.WithTraceID(context.Background(), httpRequestID)},
-		{name: "consume_derived_ctx", ctx: consumeDerived},
+		{name: "http_ctx_without_traceparent", ctx: gobrickstrace.WithTraceID(context.Background(), httpRequestID), wantID: httpRequestID},
+		// A consume-derived context took its id from the carrier's trace-id, and
+		// that id is valid, so it is the one kept.
+		{name: "consume_derived_ctx", ctx: consumeDerived, wantID: inboundTrace},
 		{name: "bare_ctx", ctx: context.Background()},
-		// The three cases above land on one derivation — no usable traceparent in
-		// ctx, so the injection generates one and its trace-id wins — but each is
-		// a ctx shape a real publisher hands in, and the property must hold for
-		// all of them. This last one adds that an id the seam would refuse is
-		// replaced by the alignment rather than emptying the property; the guard
-		// itself is exercised by TestPreparePublishingRefusesAnUnvalidatedCorrelationID,
-		// which defeats the alignment to reach it.
+		// An id the seam would refuse is replaced by the trace-id rather than
+		// emptying the property; the guard itself is exercised by
+		// TestPreparePublishingRefusesAnUnvalidatedCorrelationID, which defeats the
+		// fallback to reach it.
 		{name: "invalid_ctx_trace_id_replaced_by_alignment", ctx: gobrickstrace.WithTraceID(context.Background(), strings.Repeat("a", 256))},
 	}
 
@@ -878,7 +882,11 @@ func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 			require.True(t, ok, "injection writes the traceparent as a string")
 			fields := strings.Split(parent, "-")
 			require.Len(t, fields, 4, "a version-00 traceparent has four fields")
-			assert.Equal(t, fields[1], pub.CorrelationId, "the shared id is the traceparent's trace-id")
+			wantID := tt.wantID
+			if wantID == "" {
+				wantID = fields[1]
+			}
+			assert.Equal(t, wantID, pub.CorrelationId)
 		})
 	}
 }

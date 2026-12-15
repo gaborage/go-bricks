@@ -1,8 +1,16 @@
 # ADR-070: Inbound trace identifiers are validated at the trace seam
 
 - **Status**: Accepted
-- **Date**: 2026-08-19
+- **Date**: 2026-08-19 (amended 2026-12-15, ADR-189)
 - **Related**: [ADR-068](adr_068_delivery_pipeline.md) and [ADR-069](adr_069_pipeline_owns_settlement_timing.md) (the delivery pipeline both messaging lanes run on, which is where the AMQP door reaches this seam)
+
+> **Amended (2026-12-15, by [ADR-189](adr_189_published_messages_keep_the_request_id.md)):** the
+> outbound `X-Request-ID` is the context's own id when `ValidateRequestID` accepts it, so a
+> handler and the consumer of a message it publishes log one `correlation_id`. The alignment onto
+> the emitted `traceparent`'s trace-id, with the charset check the 2026-08-28 amendment below
+> describes, is now the fallback for a context with no valid id. Everything else here holds: the
+> ingress validation, the `traceparent`/`tracestate` precedence and discard rules, and the
+> `CorrelationId` guard (`[C75.23]`).
 
 > **Amended (2026-08-28, the publish frame's other shortstrs):** this ADR guarded
 > `CorrelationId` at its assignment site because an over-long shortstr does not

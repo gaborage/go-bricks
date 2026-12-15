@@ -138,6 +138,50 @@ func TestInjectIntoHeadersForceMode(t *testing.T) {
 	assert.Equal(t, "vendor=test", acc.m[HeaderTraceState])
 }
 
+// TestInjectIntoHeadersKeepsAValidContextID pins ADR-189: X-Request-ID is the
+// context's own id when ValidateRequestID accepts it, so a handler's log line and
+// the consumer's share one correlation_id. Any other id falls back to the trace-id
+// of the emitted traceparent, which is itself never altered.
+func TestInjectIntoHeadersKeepsAValidContextID(t *testing.T) {
+	const (
+		parent      = "00-aabbccddeeffaabbccddeeffaabbccdd-1122334455667788-01"
+		parentTrace = "aabbccddeeffaabbccddeeffaabbccdd"
+	)
+
+	tests := []struct {
+		name   string
+		ctx    context.Context
+		wantID string
+	}{
+		{
+			name:   "valid_id_kept",
+			ctx:    WithTraceID(context.Background(), "req-7f3a9c"),
+			wantID: "req-7f3a9c",
+		},
+		{
+			name:   "invalid_id_falls_back",
+			ctx:    WithTraceID(context.Background(), strings.Repeat("a", 256)),
+			wantID: parentTrace,
+		},
+		{
+			name:   "absent_id_falls_back",
+			ctx:    context.Background(),
+			wantID: parentTrace,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			acc := &mapAccessor{m: map[string]any{}}
+
+			InjectIntoHeaders(WithTraceParent(tt.ctx, parent), acc)
+
+			assert.Equal(t, tt.wantID, acc.Get(HeaderXRequestID))
+			assert.Equal(t, parent, acc.Get(HeaderTraceParent), "the traceparent is emitted unchanged")
+		})
+	}
+}
+
 func TestComputeHelpers(t *testing.T) {
 	// computeTraceParent: header > context > generated
 	acc := &mapAccessor{m: map[string]any{HeaderTraceParent: "00-11111111111111111111111111111111-2222222222222222-01"}}

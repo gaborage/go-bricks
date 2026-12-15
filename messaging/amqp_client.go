@@ -464,12 +464,12 @@ func (c *AMQPClientImpl) preparePublishing(ctx context.Context, options publishO
 	// AMQP-specific: populate CorrelationId and MessageId.
 	//
 	// CorrelationId reads the id back out of the header the injection just wrote
-	// rather than deriving a second one: InjectIntoHeaders aligns the id with the
-	// traceparent it emits and EnsureTraceID does not, so two derivations one call
-	// apart disagreed on every publish out of an HTTP-originated context (#1066).
-	// The aligned id is not itself trusted: it comes from a traceparent the caller
-	// can supply, and the alignment checks that field's length, not its charset —
-	// which is why the guard below still runs on it.
+	// rather than deriving a second one: InjectIntoHeaders keeps a valid context id
+	// and otherwise falls back to the emitted traceparent's trace-id (ADR-189), and
+	// EnsureTraceID knows neither rule, so two derivations one call apart disagreed
+	// (#1066). The written id is not itself trusted: where the fallback cannot vouch
+	// for a trace-id it emits the context's id unjudged, which is why the guard
+	// below still runs on it.
 	//
 	// The validation seam in trace guards the framework's ingress doors, but
 	// WithTraceID and EnsureTraceID are EXPORTED — a consumer can plant any value

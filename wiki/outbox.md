@@ -181,9 +181,12 @@ skips its handler and returns nil, so that delivery is acknowledged and nothing 
 
 Outbox publishes are **trace-equivalent to direct AMQP publishes**: the W3C trace
 context (`traceparent` / `X-Request-ID`, plus `tracestate` when the inbound
-request carries it) is propagated end-to-end so a single trace id spans the
-originating HTTP request, the persisted outbox row, and the downstream
-consumer's per-message log.
+request carries it) is propagated end-to-end so one id spans the originating HTTP
+request, the persisted outbox row, and the downstream consumer's per-message log.
+That id, the `X-Request-ID` the consumer logs as `correlation_id`, is the publishing
+context's own id when it is valid, so the handler and the consumer log the same
+`correlation_id`, and the `traceparent`'s trace-id otherwise
+([ADR-189](adr_189_published_messages_keep_the_request_id.md)).
 
 This requires capture at two points, because the relay runs as a *detached*
 scheduled job whose context carries no inbound trace:
@@ -194,9 +197,9 @@ scheduled job whose context carries no inbound trace:
    left untouched and persist no synthetic trace headers.
 2. **The relay rehydrates** that trace context from the persisted headers into the
    context it republishes with, so the AMQP `CorrelationId` (surfaced by the
-   consumer's failure-path log and the consume span) and the re-injected
-   `traceparent` all carry the originating trace id rather than a freshly
-   generated one.
+   consumer's failure-path log and the consume span) carries the originating id
+   and the re-injected `traceparent` the originating trace, rather than freshly
+   generated ones.
 
 No application code is required — capture/rehydration is automatic. Custom
 `Headers` you set on the event are preserved alongside the trace keys.

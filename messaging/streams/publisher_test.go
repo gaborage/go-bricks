@@ -565,8 +565,8 @@ func TestPublisherInjectsTraceHeaders(t *testing.T) {
 }
 
 // TestPublisherPreservesACallerSuppliedTraceParent pins the injection contract
-// this package inherits: an existing traceparent wins, and X-Request-ID is forced
-// into alignment with it so logs and metrics correlate.
+// this package inherits: an existing traceparent wins, and with no id on the
+// context X-Request-ID falls back to its trace-id.
 func TestPublisherPreservesACallerSuppliedTraceParent(t *testing.T) {
 	const traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 	handle := openProducer()
@@ -580,6 +580,29 @@ func TestPublisherPreservesACallerSuppliedTraceParent(t *testing.T) {
 	properties := propertiesOf(t, handle.allSent()[0])
 	assert.Equal(t, traceparent, properties[gobrickstrace.HeaderTraceParent])
 	assert.Equal(t, "0123456789abcdef0123456789abcdef", properties[gobrickstrace.HeaderXRequestID])
+}
+
+// TestPublisherKeepsTheContextRequestID pins ADR-189 on the streams lane: a
+// context carrying a valid id publishes that id as X-Request-ID, so the handler
+// that published and the consumer log one correlation_id. The traceparent is
+// still emitted from the context.
+func TestPublisherKeepsTheContextRequestID(t *testing.T) {
+	const (
+		requestID   = "req-7f3a9c"
+		traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	)
+	handle := openProducer()
+	p := boundPublisher(handle)
+	ctx := gobrickstrace.WithTraceParent(gobrickstrace.WithTraceID(context.Background(), requestID), traceparent)
+
+	done := publishAsync(ctx, p, &PublishMessage{Data: []byte(testBody)})
+	sent := waitForSend(t, handle)
+	p.resolveConfirmation(sent, true, nil)
+	require.NoError(t, <-done)
+
+	properties := propertiesOf(t, sent)
+	assert.Equal(t, requestID, properties[gobrickstrace.HeaderXRequestID])
+	assert.Equal(t, traceparent, properties[gobrickstrace.HeaderTraceParent])
 }
 
 func TestPublisherPublishesNilPropertiesWithTraceHeadersOnly(t *testing.T) {

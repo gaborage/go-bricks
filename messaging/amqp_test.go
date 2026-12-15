@@ -48,7 +48,7 @@ func TestAMQPTraceInjectionGeneratesDefaults(t *testing.T) {
 	assert.False(t, existsTS)
 }
 
-func TestAMQPTraceInjectionForceAlignment(t *testing.T) {
+func TestAMQPTraceInjectionOverwritesAPresetRequestID(t *testing.T) {
 	pub := amqp.Publishing{Headers: amqp.Table{
 		gobrickstrace.HeaderXRequestID:  "preexisting-xid",
 		gobrickstrace.HeaderTraceParent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
@@ -56,12 +56,12 @@ func TestAMQPTraceInjectionForceAlignment(t *testing.T) {
 	}}
 
 	ctx := gobrickstrace.WithTraceID(context.Background(), "ctx-trace")
-	// Use centralized trace injection (force mode will align trace ID with traceparent)
 	accessor := amqpHeaderAccessor{headers: pub.Headers}
 	gobrickstrace.InjectIntoHeaders(ctx, accessor)
 
-	// With force mode, trace ID should be aligned with traceparent
-	assert.Equal(t, "0123456789abcdef0123456789abcdef", pub.Headers[gobrickstrace.HeaderXRequestID])
+	// The context's valid id replaces the preset header (ADR-189); the preset
+	// traceparent and its tracestate are kept.
+	assert.Equal(t, "ctx-trace", pub.Headers[gobrickstrace.HeaderXRequestID])
 	assert.Equal(t, "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01", pub.Headers[gobrickstrace.HeaderTraceParent])
 	assert.Equal(t, "vendor=foo", pub.Headers[gobrickstrace.HeaderTraceState])
 }
@@ -154,8 +154,9 @@ func TestAMQPHeaderHardeningVariousTypes(t *testing.T) {
 		[]byte(testMessageBody),
 	)
 
-	// Force alignment outranks both the context id and the inbound header value.
-	assert.Equal(t, "abcdefabcdefabcdefabcdefabcdefab", pub.Headers[gobrickstrace.HeaderXRequestID])
+	// The context's valid id outranks both the inbound header value and the
+	// traceparent's trace-id (ADR-189).
+	assert.Equal(t, "context-trace-id", pub.Headers[gobrickstrace.HeaderXRequestID])
 	assert.Equal(t, "00-abcdefabcdefabcdefabcdefabcdefab-1234567890123456-01", pub.Headers[gobrickstrace.HeaderTraceParent])
 
 	// The caller's own entries survive the injection, whatever their type.
@@ -164,9 +165,9 @@ func TestAMQPHeaderHardeningVariousTypes(t *testing.T) {
 	assert.Nil(t, pub.Headers["nil-header"])
 	assert.Equal(t, []byte{}, pub.Headers["empty-byte-header"])
 
-	// AMQP-specific fields: CorrelationId carries the same aligned id as the
-	// header; MessageId is a separate, unique value.
-	assert.Equal(t, "abcdefabcdefabcdefabcdefabcdefab", pub.CorrelationId)
+	// AMQP-specific fields: CorrelationId carries the same id as the header;
+	// MessageId is a separate, unique value.
+	assert.Equal(t, "context-trace-id", pub.CorrelationId)
 	assert.NotEmpty(t, pub.MessageId)
 	assert.NotEqual(t, pub.CorrelationId, pub.MessageId)
 }

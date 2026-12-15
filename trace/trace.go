@@ -201,13 +201,14 @@ func extractTraceState(ctx context.Context, headers HeaderAccessor, carriedParen
 
 // InjectIntoHeaders writes the trace context (X-Request-ID, traceparent, and
 // optionally tracestate) into the given transport headers. Always overwrites
-// any existing values — the trace ID is forced to align with the traceparent
-// so log/metric correlation across services stays consistent.
+// any existing values. X-Request-ID is the context's own id when it carries a valid
+// one, so the two ends of a hop log one id; otherwise it is the trace-id of the
+// traceparent being emitted.
 //
 // HeaderXRequestID is always written, always as a Go string: a caller needing
 // the outbound trace identity — the AMQP publish path does, for the message's
 // CorrelationId — reads it back from that header rather than deriving its own,
-// which would skip the alignment above.
+// which would skip the rule above.
 //
 // Historically this routed through an InjectIntoHeadersWithOptions variant
 // that supported a Preserve mode (set-if-missing). Preserve mode had zero
@@ -221,7 +222,11 @@ func InjectIntoHeaders(ctx context.Context, headers HeaderAccessor) {
 
 	parent := computeTraceParent(ctx, headers)
 
-	headers.Set(HeaderXRequestID, alignTraceID(EnsureTraceID(ctx), parent.traceID))
+	id, _ := IDFromContext(ctx)
+	if ValidateRequestID(id) == "" {
+		id = alignTraceID(EnsureTraceID(ctx), parent.traceID)
+	}
+	headers.Set(HeaderXRequestID, id)
 	headers.Set(HeaderTraceParent, parent.value)
 	injectTraceState(ctx, headers, parent)
 }
@@ -364,8 +369,8 @@ func extractTraceIDFromParent(traceparent string) string {
 	return splitTraceParent(traceparent).traceID
 }
 
-// alignTraceID prefers the emitted traceparent's own trace-id so the outbound
-// X-Request-ID and traceparent cannot disagree. An empty parentTraceID means the
+// alignTraceID prefers the emitted traceparent's own trace-id. It is the fallback
+// for a context with no valid id of its own. An empty parentTraceID means the
 // traceparent carried none this seam will vouch for, and the context's id stands.
 func alignTraceID(traceID, parentTraceID string) string {
 	if parentTraceID == "" {
