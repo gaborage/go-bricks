@@ -201,8 +201,10 @@ func extractTraceState(ctx context.Context, headers HeaderAccessor, carriedParen
 
 // InjectIntoHeaders writes the trace context (X-Request-ID, traceparent, and
 // optionally tracestate) into the given transport headers. Always overwrites
-// any existing values. X-Request-ID is the context's own id when it carries a valid
-// one, so the two ends of a hop log one id; otherwise it is the trace-id of the
+// any existing values. X-Request-ID comes from the same carrier as the emitted
+// traceparent: a pre-set traceparent ships with its pre-set id, or its own
+// trace-id when that id is not a valid string; otherwise the context's own id
+// when valid, so the two ends of a hop log one id, else the trace-id of the
 // traceparent being emitted.
 //
 // HeaderXRequestID is always written, always as a Go string: a caller needing
@@ -222,6 +224,20 @@ func InjectIntoHeaders(ctx context.Context, headers HeaderAccessor) {
 
 	parent := computeTraceParent(ctx, headers)
 
+	headers.Set(HeaderXRequestID, outboundRequestID(ctx, headers, parent))
+	headers.Set(HeaderTraceParent, parent.value)
+	injectTraceState(ctx, headers, parent)
+}
+
+// outboundRequestID takes the id from the carrier that supplied the emitted
+// traceparent, so a forwarded message never straddles two traces (ADR-070).
+func outboundRequestID(ctx context.Context, headers HeaderAccessor, parent outboundParent) string {
+	if parent.fromHeader {
+		if id, _ := headers.Get(HeaderXRequestID).(string); ValidateRequestID(id) != "" {
+			return id
+		}
+		return parent.traceID
+	}
 	id, _ := IDFromContext(ctx)
 	if ValidateRequestID(id) == "" {
 		switch {
@@ -231,9 +247,7 @@ func InjectIntoHeaders(ctx context.Context, headers HeaderAccessor) {
 			id = uuid.New().String()
 		}
 	}
-	headers.Set(HeaderXRequestID, id)
-	headers.Set(HeaderTraceParent, parent.value)
-	injectTraceState(ctx, headers, parent)
+	return id
 }
 
 // outboundParent is the traceparent this hop will emit, with what the decision

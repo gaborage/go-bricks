@@ -18501,7 +18501,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `amqp_correlation_id`, `X-Request-ID` header or AMQP `CorrelationId` with a `traceparent`
   trace-id or an OpenTelemetry `trace_id`, or that expect one of them to be 32 hex characters:
   `git grep -nE 'CorrelationId|X-Request-ID|correlation_id' -- '*.go'` in consumer code, and the
-  same terms in the observability backend.
+  same terms in the observability backend. Also find code that treats `CorrelationId` as unique
+  per publish: two publishes from one request now share it, where each publish from a context
+  with no inbound `traceparent` carried a freshly generated trace-id.
 - gate: always — every publish the framework prepares on the classic AMQP lane, the streams lane
   and the outbox relay, from a context carrying a valid id, which is every publish out of an HTTP
   handler. Only a join or query that matches a consumed message's id to a trace-id, or assumes
@@ -18509,9 +18511,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - scope: `trace.InjectIntoHeaders`, the emit seam of the classic AMQP publish, the streams
   publisher and the outbox (persisted into the row, rehydrated by the relay). It writes
   `X-Request-ID` as the context's own id when `ValidateRequestID` accepts it, and otherwise as the
-  emitted `traceparent`'s trace-id, which was the only rule before. The classic lane's
-  `CorrelationId` reads the header back, so it follows. **Unchanged**: the `traceparent` and
-  `tracestate` emitted, the overwrite of a pre-set `X-Request-ID` header, the empty
+  emitted `traceparent`'s trace-id, which was the only rule before. A valid pre-set `traceparent`
+  (caller headers, or an outbox row the relay replays) brings its own id instead: the
+  `X-Request-ID` preset beside it when that is a string `ValidateRequestID` accepts, otherwise its
+  trace-id. The classic lane's `CorrelationId` reads the header back, so it follows.
+  **Unchanged**: the `traceparent` and `tracestate` emitted, the overwrite of a pre-set
+  `X-Request-ID` header with no valid pre-set `traceparent` beside it, the empty
   `CorrelationId` for an id `ValidateRequestID` refuses, and the consume-side extraction.
   Supersedes the aligned value of `[C60.10]`.
 - before: on v0.74.0, a POST handler serving `X-Request-ID: order-42` logged
@@ -18523,7 +18528,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   context with no valid id (a scheduled job with no trace, or an id planted with `WithTraceID`
   that fails validation) carries the trace-id as before.
 - apply: repoint a join or dedup key that matched a consumed message's id against a trace-id at
-  the message's `traceparent`, and drop any assumption that the id is 32 hex characters.
+  the message's `traceparent`, and drop any assumption that the id is 32 hex characters. Code
+  that matches replies or deduplicates on `CorrelationId` per publish must use `MessageId`.
 - verify: publish from an HTTP handler serving a request with `X-Request-ID: order-42`, capture
   the message at the broker, and expect `X-Request-ID` and `CorrelationId` to read `order-42`
   beside a well-formed `traceparent`; the consumer's log line carries `correlation_id=order-42`.

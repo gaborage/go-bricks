@@ -45,6 +45,11 @@ help either: the handler never logs it under that key.
    each follows it. The classic lane's `CorrelationId` reads the header back (`[C60.10]`'s single
    derivation is unchanged), and the consume side already preferred a valid carrier
    `X-Request-ID`.
+4. **A pre-set `traceparent` brings its own id.** When a valid `traceparent` is already in the
+   outgoing headers (a caller's own headers or properties, or an outbox row the relay replays),
+   `X-Request-ID` comes from that same carrier, ahead of steps 1 and 2: its pre-set `X-Request-ID`
+   when that is a string `ValidateRequestID` accepts, otherwise the `traceparent`'s trace-id, so a
+   message never straddles two traces (ADR-070).
 
 ### What still holds
 
@@ -71,8 +76,9 @@ only beside the `traceparent` it annotates. The rest of what is unchanged is lis
 - **Make the HTTP ingress adopt the `traceparent`'s trace-id as its id.** Rejected: it would
   discard a caller's valid `X-Request-ID`, which ADR-070 preserves on purpose, and change the
   `X-Request-ID` every response returns.
-- **Preserve a pre-set `X-Request-ID` header.** Rejected: the header map is caller-supplied, and
-  the publish context, not the map, is where the framework's id lives.
+- **Preserve every pre-set `X-Request-ID` header.** Rejected: without its own pre-set
+  `traceparent` it belongs to no trace this hop emits, and the publish context is where the
+  framework's id lives. It is kept only beside that `traceparent` (Decision 4).
 
 ## Consequences
 
@@ -84,6 +90,10 @@ only beside the `traceparent` it annotates. The rest of what is unchanged is lis
   `correlation_id`, on all three lanes, the outbox relay included.
 - A consumer that republishes keeps the id it consumed: its context id is the carrier's valid
   `X-Request-ID`, so the id survives every hop.
+- Two publishes from one request now share one `CorrelationId`, where each publish from a context
+  with no inbound `traceparent` carried a freshly generated trace-id. Code that matches replies or
+  deduplicates on `CorrelationId` per publish must use `MessageId`; the framework's own confirm,
+  return and dedup matching never keyed on `CorrelationId`.
 
 ## References
 

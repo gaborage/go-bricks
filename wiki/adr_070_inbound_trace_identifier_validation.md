@@ -6,7 +6,8 @@
 
 > **Amended (2026-12-15, by [ADR-189](adr_189_published_messages_keep_the_request_id.md)):** the
 > outbound `X-Request-ID` is the context's own id when `ValidateRequestID` accepts it, so a
-> handler and the consumer of a message it publishes log one `correlation_id`. The alignment onto
+> handler and the consumer of a message it publishes log one `correlation_id`; beside a valid
+> pre-set `traceparent` it comes from that same carrier instead. The alignment onto
 > the emitted `traceparent`'s trace-id, with the charset check the 2026-08-28 amendment below
 > describes, is now the fallback for a context with no valid id. Everything else here holds: the
 > ingress validation, the `traceparent`/`tracestate` precedence and discard rules, and the

@@ -565,8 +565,8 @@ func TestPublisherInjectsTraceHeaders(t *testing.T) {
 }
 
 // TestPublisherPreservesACallerSuppliedTraceParent pins the injection contract
-// this package inherits: an existing traceparent wins, and with no id on the
-// context X-Request-ID falls back to its trace-id.
+// this package inherits: an existing traceparent wins, and with no id preset
+// beside it X-Request-ID is its trace-id.
 func TestPublisherPreservesACallerSuppliedTraceParent(t *testing.T) {
 	const traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 	handle := openProducer()

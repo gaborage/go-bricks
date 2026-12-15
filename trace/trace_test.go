@@ -170,6 +170,43 @@ func TestInjectIntoHeadersKeepsAValidContextID(t *testing.T) {
 	}
 }
 
+// TestInjectIntoHeadersTakesTheRequestIDFromTheTraceParentsCarrier pins the carrier
+// scoping of ADR-189: a preset traceparent ships with the id preset beside it, or
+// its own trace-id when that id is not a valid Go string, never the context's id.
+func TestInjectIntoHeadersTakesTheRequestIDFromTheTraceParentsCarrier(t *testing.T) {
+	const (
+		presetParent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+		presetTrace  = "0123456789abcdef0123456789abcdef"
+		contextID    = "ctx-req-1"
+	)
+
+	tests := []struct {
+		name    string
+		headers map[string]any
+		wantID  string
+	}{
+		{name: "preset_parent_with_valid_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: "carrier-req-1"}, wantID: "carrier-req-1"},
+		{name: "preset_parent_without_id", headers: map[string]any{HeaderTraceParent: presetParent}, wantID: presetTrace},
+		{name: "preset_parent_with_invalid_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: "not valid!"}, wantID: presetTrace},
+		{name: "preset_parent_with_byte_slice_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: []byte("bytes-id")}, wantID: presetTrace},
+		{name: "preset_parent_with_int_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: 42}, wantID: presetTrace},
+		{name: "preset_id_without_parent", headers: map[string]any{HeaderXRequestID: "carrier-req-1"}, wantID: contextID},
+		{name: "nothing_preset", headers: map[string]any{}, wantID: contextID},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			acc := &mapAccessor{m: tt.headers}
+
+			InjectIntoHeaders(WithTraceID(context.Background(), contextID), acc)
+
+			id, ok := acc.Get(HeaderXRequestID).(string)
+			require.True(t, ok, "the id is always written as a Go string")
+			assert.Equal(t, tt.wantID, id)
+		})
+	}
+}
+
 func TestComputeHelpers(t *testing.T) {
 	// computeTraceParent: header > context > generated
 	acc := &mapAccessor{m: map[string]any{HeaderTraceParent: "00-11111111111111111111111111111111-2222222222222222-01"}}
