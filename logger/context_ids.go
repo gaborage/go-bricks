@@ -103,20 +103,10 @@ func (lea *LogEventAdapter) fillIDs() {
 	}
 	ids := &lea.log.ids
 	if ids.correlation != "" && lea.set&idCorrelation == 0 {
-		if ids.correlationPayload != nil {
-			lea.event = lea.event.Interface(FieldCorrelationID, ids.correlationPayload)
-		} else {
-			lea.event = lea.event.Str(FieldCorrelationID, ids.correlation)
-		}
+		lea.fillCorrelationID(ids)
 	}
 	if lea.set&idAction == 0 {
-		if id := ids.unit.ID(); id.IsValid() {
-			if lea.log.filter.masksID(idAction) {
-				lea.event = lea.event.Interface(FieldActionID, lea.log.filter.config.MaskValue)
-			} else {
-				lea.event = lea.event.Hex(FieldActionID, id[:])
-			}
-		}
+		lea.fillActionID(ids)
 	}
 	if ids.trace.IsValid() && lea.set&idTrace == 0 {
 		lea.event = lea.event.Hex(FieldTraceID, ids.trace[:])
@@ -124,4 +114,24 @@ func (lea *LogEventAdapter) fillIDs() {
 	if ids.span.IsValid() && lea.set&idSpan == 0 {
 		lea.event = lea.event.Hex(FieldSpanID, ids.span[:])
 	}
+}
+
+func (lea *LogEventAdapter) fillCorrelationID(ids *lineIDs) {
+	if ids.correlationPayload != nil {
+		lea.event = lea.event.Interface(FieldCorrelationID, ids.correlationPayload)
+		return
+	}
+	lea.event = lea.event.Str(FieldCorrelationID, ids.correlation)
+}
+
+func (lea *LogEventAdapter) fillActionID(ids *lineIDs) {
+	id := ids.unit.ID()
+	if !id.IsValid() {
+		return
+	}
+	if lea.log.filter.masksID(idAction) {
+		lea.event = lea.event.Interface(FieldActionID, lea.log.filter.config.MaskValue)
+		return
+	}
+	lea.event = lea.event.Hex(FieldActionID, id[:])
 }
