@@ -293,22 +293,35 @@ Field-name masking is *one* layer. A complete PCI-DSS 3.3/3.4/3.5 posture combin
 ## Correlation Fields and Exemplars
 
 A log line from a consumed message, an HTTP request or a scheduled job run can carry
-three different identifiers, and they hold **different values by design**:
+four different identifiers, and they hold **different values by design**:
 
 | field | what it is | when it appears |
 | --- | --- | --- |
 | `correlation_id` | the framework's cross-service id — what travels as `X-Request-ID`, what both messaging lanes stamp on every outcome line, and what the scheduler stamps on every job summary line | always |
+| `action_id` | the unit of work the line belongs to: one HTTP request or one consumed message. It is the unit's span id (the server or consume span), or a random id of the same shape with tracing off, so a request and the message it caused share `correlation_id` but not `action_id` | on every line bound with `log.WithContext` inside a unit |
 | `trace_id` | the OpenTelemetry trace id of the span the line was written under | only when a tracer provider is registered |
 | `span_id` | the OpenTelemetry span id | only when a tracer provider is registered |
 
-`correlation_id` is not the OTel `trace_id` and is not meant to be. The three keys have one
-definition — `logger.FieldCorrelationID`, `logger.FieldTraceID`, `logger.FieldSpanID` — and
-every stamping site in the framework writes through them. The framework
+`correlation_id` is not the OTel `trace_id` and is not meant to be. The keys have one
+definition — `logger.FieldCorrelationID`, `logger.FieldActionID`, `logger.FieldTraceID`,
+`logger.FieldSpanID` — and every stamping site in the framework writes through them. The framework
 mints or forwards its own id so correlation survives with tracing switched off;
 the OTel ids exist only while a provider is registered. Inbound identifiers are
 validated before either is used ([ADR-070](adr_070_inbound_trace_identifier_validation.md)):
 a non-conforming one is discarded and replaced, so a value you sent may not be
 the value you see.
+
+**Context-bound lines.** A line written through a logger `log.WithContext(ctx)` returned
+carries every id the context holds: `correlation_id` (the request id), `action_id`, and
+`trace_id`/`span_id` under an active span. So a POST handler's own lines join its access line,
+and the lines of a message it published and the same service consumed, on `correlation_id`,
+with tracing on or off; `action_id` tells the request's lines from the consumer's. A key the
+line sets itself, through any setter or a `WithFields` binding, keeps the line's value and is
+not written again. `correlation_id` and `action_id` pass the same name masking as any other
+field, so a `log.sensitivefields` needle naming one masks it; `trace_id` and `span_id` are
+never masked, so log-trace correlation survives any needle. A line written without `WithContext`, or
+through a zerolog logger put in the context with `zerolog.Ctx`, gets no ids
+([ADR-190](adr_190_context_log_line_ids.md)).
 
 The framework's own lines about one HTTP request that are correlated (the
 `[server.tenant]` rejection WARN; the `[server.ip_preguard]` WARN; the three
@@ -409,10 +422,9 @@ lines by identifier, not by path:
    `peer=` is the load balancer, not the caller.
 7. **Join a business record through your own line.** Framework lines carry no
    business key (an order or account reference). Log it on your own line through
-   `log.WithContext(ctx)`, which adds `trace_id`/`span_id` when the span is valid
-   but not `request_id`, and add the request id (`trace.IDFromContext(ctx)` from
-   the go-bricks `trace` package) as `request_id`, so the join survives with
-   tracing off. The business key must never be a card number or another value
+   `log.WithContext(ctx)`, which adds `correlation_id` and `action_id`, and
+   `trace_id`/`span_id` when the span is valid, so the line joins the access line
+   on `correlation_id` (the value `request_id` holds) with tracing off too. The business key must never be a card number or another value
    the log filter masks.
 8. **Expect unmatched requests to collapse.** A request no route matched carries
    its group's catch-all as `http.route` under a middleware-bearing group

@@ -3287,6 +3287,26 @@ and a relay marker can now only remove a loopback grant, never create one.
 
 ---
 
+### [ADR-190: Context-Bound Log Lines Carry the Correlation and Action Ids](adr_190_context_log_line_ids.md)
+
+**Date:** 2026-12-15 | **Status:** Accepted | **Breaking:** no; `logger.FieldActionID` is new, and context-bound lines gain two keys (a silent behavior change)
+
+A handler's `log.WithContext(ctx)` line carried only `trace_id`/`span_id`, so it could not be
+joined on `correlation_id` to its request's access line or to the lines of a message it
+published, and nothing named the unit of work. `action_id` is the id of the request or consumed
+message (`internal/action`): the unit's span id, or random with no local span. Every
+`WithContext` line carries `correlation_id`, `action_id` and, under a span, `trace_id`/`span_id`.
+A value the line sets itself wins and a missing id is written once when the line is sent.
+`correlation_id` and `action_id` pass the same name masking as any other field; `trace_id` and
+`span_id` stay unmasked, as before, so no needle breaks log-trace correlation. A line without
+`WithContext`, or through a zerolog logger the application put in the context, gets no ids. See
+[migrations.md](migrations.md) `[C75.24]`.
+
+**Key Benefits:** a handler's lines join the access line and the consumer's lines with tracing
+on or off, and binding a logger under a span no longer allocates id strings.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4105,7 +4125,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-188) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-190) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

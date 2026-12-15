@@ -13,7 +13,6 @@ import (
 
 	"github.com/rs/zerolog"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // ZeroLogger wraps zerolog.Logger to implement the Logger interface.
@@ -23,6 +22,8 @@ type ZeroLogger struct {
 	filter       *SensitiveDataFilter
 	pretty       bool // tracks if logger uses pretty (console) formatting vs JSON
 	severityHook func(zerolog.Level)
+	ids          lineIDs // the ids WithContext found, written per line by fillIDs
+	owns         idKeys  // the id keys WithFields baked into zlog
 }
 
 // Ensure ZeroLogger implements the interface
@@ -89,10 +90,13 @@ func NewWithFilter(level string, pretty bool, filterConfig *FilterConfig) *ZeroL
 // (set via zerolog.Ctx), that logger takes precedence. This maintains
 // backward compatibility with existing code that uses zerolog's context pattern.
 //
-// Phase 2 (Automatic): If no explicit logger is found, automatically extracts
-// trace_id and span_id from the OpenTelemetry span context and adds them as
-// fields. This enables automatic trace correlation without requiring explicit
-// logger management in every handler.
+// Phase 2 (Automatic): If no explicit logger is found, every line the bound
+// logger sends carries the ids the context holds: correlation_id (the request id),
+// action_id (the unit of work), and trace_id/span_id when a span is active. A line
+// that sets one of those keys itself keeps its own value; correlation_id and
+// action_id pass the same name masking as any other field, trace_id and span_id
+// are never masked (ADR-190). Rebinding replaces the ids.
+// An explicit logger from Phase 1 gets none of them.
 //
 // This hybrid approach provides:
 //   - Deterministic behavior: same context always produces same logger
@@ -112,30 +116,11 @@ func (l *ZeroLogger) WithContext(ctx any) Logger {
 			return &ZeroLogger{zlog: zl, filter: l.filter, pretty: l.pretty, severityHook: hook}
 		}
 
-		// OPTION 2: Extract trace context for automatic correlation
-		// If there's an active span in the context, inject trace_id and span_id
-		// as structured fields. This enables log-trace correlation in observability
-		// backends (e.g., clicking trace_id in Grafana jumps to Jaeger trace).
-		span := trace.SpanFromContext(c)
-		if span.SpanContext().IsValid() {
-			log := l.zlog.With().
-				Str(FieldTraceID, span.SpanContext().TraceID().String()).
-				Str(FieldSpanID, span.SpanContext().SpanID().String()).
-				Logger()
-			return &ZeroLogger{
-				zlog:         &log,
-				filter:       l.filter,
-				pretty:       l.pretty,
-				severityHook: hook,
-			}
-		}
-
-		return &ZeroLogger{
-			zlog:         l.zlog,
-			filter:       l.filter,
-			pretty:       l.pretty,
-			severityHook: hook,
-		}
+		// OPTION 2: the ids ctx carries, written when each line is sent.
+		bound := *l
+		bound.severityHook = hook
+		bound.ids = idsFromContext(c)
+		return &bound
 	}
 	return l
 }
@@ -148,7 +133,10 @@ func (l *ZeroLogger) WithFields(fields map[string]any) Logger {
 		marshalNilErrors(fields)
 	}
 	log := l.zlog.With().Fields(fields).Logger()
-	return &ZeroLogger{zlog: &log, filter: l.filter, pretty: l.pretty, severityHook: l.severityHook}
+	derived := *l
+	derived.zlog = &log
+	derived.owns |= idKeysOf(fields)
+	return &derived
 }
 
 // marshalNilErrors replaces each typed-nil pointer error with what zerolog's
@@ -256,10 +244,7 @@ func (l *ZeroLogger) WithOTelProvider(provider OTelProvider) *ZeroLogger {
 	// Using Output() instead of zerolog.New() maintains the logger's accumulated state
 	newLog := l.zlog.Output(output)
 
-	return &ZeroLogger{
-		zlog:         &newLog,
-		filter:       l.filter,
-		pretty:       false, // Always false - validated above
-		severityHook: l.severityHook,
-	}
+	out := *l // keeps the bound ids and the id keys zlog already carries
+	out.zlog = &newLog
+	return &out
 }

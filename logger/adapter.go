@@ -13,14 +13,18 @@ type LogEventAdapter struct {
 	filter *SensitiveDataFilter
 	level  zerolog.Level
 	hook   func(zerolog.Level)
+	ids    lineIDs // what the bound context supplied; fillIDs writes them
+	set    idKeys  // the id keys this line already carries
 }
 
-// maskIfSensitive masks the key in place when it is sensitive, signaling via ok.
+// maskIfSensitive masks the key in place when it is sensitive, signaling via ok. It
+// also records an id key the line sets itself, so fillIDs does not write it again.
 // Centralizes the typed-method mask check so adding a new typed slot (e.g. Float64) cannot
 // silently bypass the privacy boundary by forgetting to wire the same conditional.
 // zerolog's *Event.Interface mutates the event in place and returns the same pointer, so
 // reusing the receiver here avoids allocating a wrapper per masked field.
 func (lea *LogEventAdapter) maskIfSensitive(key string) (LogEvent, bool) {
+	lea.set |= idKeyOf(key)
 	if lea.filter != nil && lea.filter.isSensitiveField(key) {
 		lea.event = lea.event.Interface(key, lea.filter.config.MaskValue)
 		return lea, true
@@ -31,12 +35,14 @@ func (lea *LogEventAdapter) maskIfSensitive(key string) (LogEvent, bool) {
 // Msg logs the message
 func (lea *LogEventAdapter) Msg(msg string) {
 	lea.trackSeverity()
+	lea.fillIDs()
 	lea.event.Msg(msg)
 }
 
 // Msgf logs a formatted message
 func (lea *LogEventAdapter) Msgf(format string, args ...any) {
 	lea.trackSeverity()
+	lea.fillIDs()
 	lea.event.Msgf(format, args...)
 }
 
@@ -95,6 +101,7 @@ func (lea *LogEventAdapter) rewriteErr(err error) bool {
 
 // Str adds a string field to the log event
 func (lea *LogEventAdapter) Str(key, value string) LogEvent {
+	lea.set |= idKeyOf(key)
 	if lea.filter != nil {
 		// The name decides first, and it decides alone: a sensitive key masks
 		// whatever the value holds, payload or not.
@@ -154,6 +161,7 @@ func (lea *LogEventAdapter) Dur(key string, d time.Duration) LogEvent {
 
 // Interface adds an any field to the log event
 func (lea *LogEventAdapter) Interface(key string, i any) LogEvent {
+	lea.set |= idKeyOf(key)
 	if lea.filter != nil {
 		i = lea.filter.FilterValue(key, i)
 	}
@@ -191,6 +199,7 @@ func (lea *LogEventAdapter) Bytes(key string, val []byte) LogEvent {
 
 // Bool adds a boolean field to the log event
 func (lea *LogEventAdapter) Bool(key string, value bool) LogEvent {
+	lea.set |= idKeyOf(key)
 	if lea.filter != nil {
 		filtered := lea.filter.FilterValue(key, value)
 		if b, ok := filtered.(bool); ok {
@@ -220,24 +229,24 @@ func (lea *LogEventAdapter) trackSeverity() {
 
 // Info creates an info-level log event
 func (l *ZeroLogger) Info() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Info(), filter: l.filter, level: zerolog.InfoLevel, hook: l.severityHook}
+	return &LogEventAdapter{event: l.zlog.Info(), filter: l.filter, level: zerolog.InfoLevel, hook: l.severityHook, ids: l.ids, set: l.owns}
 }
 
 func (l *ZeroLogger) Error() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Error(), filter: l.filter, level: zerolog.ErrorLevel, hook: l.severityHook}
+	return &LogEventAdapter{event: l.zlog.Error(), filter: l.filter, level: zerolog.ErrorLevel, hook: l.severityHook, ids: l.ids, set: l.owns}
 }
 
 // Debug creates a debug-level log event
 func (l *ZeroLogger) Debug() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Debug(), filter: l.filter, level: zerolog.DebugLevel, hook: l.severityHook}
+	return &LogEventAdapter{event: l.zlog.Debug(), filter: l.filter, level: zerolog.DebugLevel, hook: l.severityHook, ids: l.ids, set: l.owns}
 }
 
 // Warn creates a warning-level log event
 func (l *ZeroLogger) Warn() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Warn(), filter: l.filter, level: zerolog.WarnLevel, hook: l.severityHook}
+	return &LogEventAdapter{event: l.zlog.Warn(), filter: l.filter, level: zerolog.WarnLevel, hook: l.severityHook, ids: l.ids, set: l.owns}
 }
 
 // Fatal creates a fatal-level log event
 func (l *ZeroLogger) Fatal() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Fatal(), filter: l.filter, level: zerolog.FatalLevel, hook: l.severityHook}
+	return &LogEventAdapter{event: l.zlog.Fatal(), filter: l.filter, level: zerolog.FatalLevel, hook: l.severityHook, ids: l.ids, set: l.owns}
 }
