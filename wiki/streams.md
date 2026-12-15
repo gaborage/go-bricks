@@ -567,8 +567,9 @@ context's own id when it is valid, so the consumer logs the publisher's
 side now reads them back: this lane runs on the shared delivery pipeline
 ([ADR-068](adr_068_delivery_pipeline.md), [ADR-069](adr_069_pipeline_owns_settlement_timing.md)),
 which extracts the carrier into the per-message context, so a handler gets the
-originating trace ID from `trace.IDFromContext(ctx)` rather than parsing
-`msg.Properties` itself. Inbound identifiers are validated at that seam
+publisher's correlation id from `trace.IDFromContext(ctx)` and the trace from
+the validated `traceparent` on its span, rather than parsing `msg.Properties`
+itself. Inbound identifiers are validated at that seam
 ([ADR-070](adr_070_inbound_trace_identifier_validation.md)) — a non-conforming
 one is discarded and replaced rather than carried.
 
