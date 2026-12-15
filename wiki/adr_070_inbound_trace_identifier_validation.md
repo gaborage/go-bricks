@@ -11,7 +11,7 @@
 > describes, is now the fallback for a context with no valid id. Everything else here holds: the
 > ingress validation, the `traceparent`/`tracestate` precedence and discard rules, and the
 > `CorrelationId` guard (`[C75.23]`).
-
+>
 > **Amended (2026-08-28, the publish frame's other shortstrs):** this ADR guarded
 > `CorrelationId` at its assignment site because an over-long shortstr does not
 > fail the publish — amqp091 answers a frame-write error by shutting down the
