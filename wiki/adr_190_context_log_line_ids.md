@@ -21,13 +21,14 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
 
 ## Decision
 
-1. **`action_id` is the id of the unit of work.** Every HTTP request and every consumed message
-   is one unit (`internal/action`), started by the server's request enrichment and by
-   `delivery.Run`, after the unit's span has started. Its id is that span's id, so a handler line
-   under a child span still carries the unit's id in `action_id` while `span_id` names the child.
-   With no local span (tracing off, or only a remote parent) the id is random, of the same 16-hex
-   shape. A remote parent never supplies it: every consumer of one message would otherwise share
-   the publisher's span id.
+1. **`action_id` is the id of the unit of work.** Every HTTP request, every consumed message and
+   every scheduled job run is one unit (`internal/action`), started by the server's request
+   enrichment, by `delivery.Run` and by the scheduler's `executeJob`, after the unit's span has
+   started. Its id is that span's id when a local span exists, so a handler line under a child
+   span still carries the unit's id in `action_id` while `span_id` names the child. Otherwise
+   (tracing off, or only a remote parent) it is a random id of the same 16-hex shape, drawn on
+   first use, so a unit no line binds draws nothing. A remote parent never supplies it: every
+   consumer of one message would otherwise share the publisher's span id.
 2. **Every `WithContext` line carries the ids the context holds.** `correlation_id` (the request
    id in the context, `trace.IDFromContext`), `action_id`, and `trace_id`/`span_id` when a span
    is active. One rule decides each of the four keys:

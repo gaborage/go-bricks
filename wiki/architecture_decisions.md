@@ -3293,8 +3293,9 @@ and a relay marker can now only remove a loopback grant, never create one.
 
 A handler's `log.WithContext(ctx)` line carried only `trace_id`/`span_id`, so it could not be
 joined on `correlation_id` to its request's access line or to the lines of a message it
-published, and nothing named the unit of work. `action_id` is the id of the request or consumed
-message (`internal/action`): the unit's span id, or random with no local span. Every
+published, and nothing named the unit of work. `action_id` is the id of the request, consumed
+message or job run (`internal/action`): the unit's span id when a local span exists, otherwise a
+random id drawn on first use. Every
 `WithContext` line carries `correlation_id`, `action_id` and, under a span, `trace_id`/`span_id`.
 A value the line sets itself wins and a missing id is written once when the line is sent.
 `correlation_id` and `action_id` pass the same name masking as any other field; `trace_id` and

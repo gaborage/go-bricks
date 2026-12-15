@@ -28,9 +28,9 @@ const (
 //     the span the line was written under. They appear only while a tracer
 //     provider is registered and never equal the correlation id.
 //   - FieldActionID is the id of the unit of work the line belongs to: one HTTP
-//     request or one consumed message. It is the unit's span id when the unit
-//     started a span, else a random id of the same shape, so it is present with
-//     tracing switched off.
+//     request, one consumed message or one scheduled job run. It is the unit's
+//     span id when a local span exists, otherwise a random id of the same shape
+//     drawn on first use, so it is present with tracing switched off.
 //
 // A line bound with Logger.WithContext gets every one of these the context
 // carries, unless the line sets the key itself (ADR-190).

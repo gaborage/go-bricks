@@ -107,7 +107,7 @@ func TestRequestEnrichShortCircuitsOnCancelledContext(t *testing.T) {
 
 // A handler's context-bound line and the request's access line carry the same
 // correlation_id and action_id, so the two join, with tracing off (a random action
-// id) and on (the server span's id).
+// id, drawn when the first line binds it) and on (the server span's id).
 func TestHandlerLineJoinsTheAccessLine(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

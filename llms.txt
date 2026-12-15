@@ -5831,8 +5831,8 @@ log.Error().
 	Msg("Payment processing failed")
 
 // === Using WithContext for Correlation ===
-// Adds correlation_id (the request id) and action_id (this request or consumed
-// message) to every line, plus trace_id and span_id under an active span
+// Adds correlation_id (the request id) and action_id (this request, consumed
+// message or job run) to every line, plus trace_id and span_id under an active span
 
 func (h *Handler) ProcessOrder(ctx context.Context, orderID string) error {
 	// Bind the context's ids: the lines join the access line on correlation_id

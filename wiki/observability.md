@@ -298,7 +298,7 @@ four different identifiers, and they hold **different values by design**:
 | field | what it is | when it appears |
 | --- | --- | --- |
 | `correlation_id` | the framework's cross-service id — what travels as `X-Request-ID`, what both messaging lanes stamp on every outcome line, and what the scheduler stamps on every job summary line | always |
-| `action_id` | the unit of work the line belongs to: one HTTP request or one consumed message. It is the unit's span id (the server or consume span), or a random id of the same shape with tracing off, so a request and the message it caused share `correlation_id` but not `action_id` | on every line bound with `log.WithContext` inside a unit |
+| `action_id` | the unit of work the line belongs to: one HTTP request, one consumed message or one scheduled job run. It is the unit's span id when a local span exists (the server, consume or `job.execute` span), otherwise a random id of the same shape drawn on first use, so a request and the message it caused share `correlation_id` but not `action_id` | on every line bound with `log.WithContext` inside a unit |
 | `trace_id` | the OpenTelemetry trace id of the span the line was written under | only when a tracer provider is registered |
 | `span_id` | the OpenTelemetry span id | only when a tracer provider is registered |
 

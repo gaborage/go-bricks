@@ -17554,8 +17554,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   framework-only seam: `scheduler.Module.RegisterRoutes` is gone and the module is no longer an
   `app.RouteRegisterer` (C75.22). ADR-188; ADR-002 and ADR-187, amended.
 - gist: a line bound with `log.WithContext(ctx)` also carries `correlation_id` (the request id)
-  and `action_id` (the request's or consumed message's unit of work), so a handler's lines join
-  its access line and the consumer's lines; an id the line sets itself is kept and not written
+  and `action_id` (the request's, consumed message's or job run's unit of work), so a handler's
+  lines join its access line and the consumer's lines; an id the line sets itself is kept and not written
   again, `trace_id`/`span_id` included; `correlation_id` and `action_id` pass name masking, while
   `trace_id`/`span_id` stay unmasked (C75.24). ADR-190.
 
@@ -18504,8 +18504,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   = you read lines as JSON and join or filter by key.
 - scope: every line written through a logger `log.WithContext(ctx)` returned, in the framework
   and in your code. It carries `correlation_id` when the context holds a request id, `action_id`
-  when it holds a unit of work (every HTTP request past request enrichment and every consumed
-  message), and `trace_id`/`span_id` under an active span. A key the line sets itself, through any
+  when it holds a unit of work (every HTTP request past request enrichment, every consumed
+  message and every scheduled job run), and `trace_id`/`span_id` under an active span. A key the line sets itself, through any
   setter or a `WithFields` binding before or after `WithContext`, keeps the line's value and is
   not written again. `correlation_id` and `action_id` pass the name filter; `trace_id` and
   `span_id` written from the context never do. The ids come last on the line.
@@ -18516,8 +18516,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - before: on v0.74.0 a context-bound line carried `trace_id` and `span_id` only, only under an
   active span, written first and unmasked; a line that set either key itself carried it twice.
 - after: `{"level":"info","order":"o-1","correlation_id":"req-1","action_id":"b7ad6b7169203331","trace_id":"0af7…","span_id":"b7ad6b7169203331","message":"…"}`.
-  `action_id` is the request's or consume span's id, or a random 16-hex id with tracing off; a
-  child span changes `span_id`, not `action_id`. A needle masking `correlation_id` or `action_id`
+  `action_id` is the request's, consume or `job.execute` span's id when a local span exists,
+  otherwise a random 16-hex id drawn on first use; a child span changes `span_id`, not
+  `action_id`. A needle masking `correlation_id` or `action_id`
   writes `***` there.
 - apply: add `correlation_id` and `action_id` to a strict schema; repoint a query that reads
   `trace_id`/`span_id` by position; narrow a needle that masks an id you join on, or keep it if
