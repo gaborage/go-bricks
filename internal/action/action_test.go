@@ -59,20 +59,28 @@ func TestIDIsDrawnOnceAndKept(t *testing.T) {
 }
 
 // A handler may hand its context to goroutines: whichever asks first draws the id,
-// and every goroutine gets that one.
+// and every goroutine gets that one. A start gate lines the callers up on fresh
+// units, so a lost race shows on most runs, not a few.
 func TestIDAgreesAcrossConcurrentCallers(t *testing.T) {
-	unit := From(Start(context.Background()))
-	ids := make([]trace.SpanID, 16)
+	for range 50 {
+		unit := From(Start(context.Background()))
+		ids := make([]trace.SpanID, 8)
+		gate := make(chan struct{})
 
-	var wg sync.WaitGroup
-	for i := range ids {
-		wg.Go(func() { ids[i] = unit.ID() })
-	}
-	wg.Wait()
+		var wg sync.WaitGroup
+		for i := range ids {
+			wg.Go(func() {
+				<-gate
+				ids[i] = unit.ID()
+			})
+		}
+		close(gate)
+		wg.Wait()
 
-	require.True(t, ids[0].IsValid())
-	for _, id := range ids {
-		assert.Equal(t, ids[0], id)
+		require.True(t, ids[0].IsValid())
+		for _, id := range ids {
+			require.Equal(t, ids[0], id)
+		}
 	}
 }
 
