@@ -1,12 +1,13 @@
-// Package action is one unit of work: one HTTP request or one consumed message.
-// It carries the unit's id (its span's id, or random) and its operation counters
-// (database and messaging calls), which the logger package reads and writes
-// through its counter functions.
+// Package action is one unit of work: one HTTP request, one consumed message, or
+// one scheduled job run. It carries the unit's id (its span's id, or a random id
+// drawn on first use) and its operation counters (database and messaging calls),
+// which the logger package reads and writes through its counter functions.
 package action
 
 import (
 	"context"
-	crand "crypto/rand"
+	"encoding/binary"
+	"math/rand/v2"
 	"sync/atomic"
 
 	"go.opentelemetry.io/otel/trace"
@@ -14,11 +15,12 @@ import (
 
 type key struct{}
 
-// Action is one unit of work. Its id is fixed by Start and never changes; the
+// Action is one unit of work. Its id, once set, never changes; the id and the
 // counters are atomic because a handler may hand its context to goroutines.
 // Always stored and passed by pointer: never copy an Action.
 type Action struct {
-	id trace.SpanID
+	id      atomic.Uint64 // the id's bytes, big-endian; zero while unset
+	started bool          // set by Start before the unit is shared; SeedCounters leaves it false
 
 	AMQPCount, AMQPElapsed, DBCount, DBElapsed atomic.Int64
 }
@@ -26,14 +28,15 @@ type Action struct {
 // Start begins a new unit on ctx, replacing any unit the parent carried, so a
 // message consumed while a request is in flight counts its own work. Call it
 // after the unit's span has started: the id is that span's id when ctx carries
-// a local span, and random otherwise. A remote parent does not count, or every
-// consumer of one message would share the publisher's span id.
+// a local span, and ID draws a random one otherwise, on first use, so a unit
+// nobody asks the id of costs no random draw. A remote parent does not count,
+// or every consumer of one message would share the publisher's span id.
 func Start(ctx context.Context) context.Context {
 	unit := &unitCtx{Context: ctx}
+	unit.started = true
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && !sc.IsRemote() {
-		unit.id = sc.SpanID()
-	} else {
-		_, _ = crand.Read(unit.id[:]) // never fails (crypto/rand since Go 1.24)
+		spanID := sc.SpanID()
+		unit.id.Store(binary.BigEndian.Uint64(spanID[:]))
 	}
 	return unit
 }
@@ -50,7 +53,7 @@ func SeedCounters(ctx context.Context) context.Context {
 
 // unitCtx is the context node that carries its unit. It stands in for
 // context.WithValue(ctx, key{}, &Action{}) at one allocation instead of two,
-// paid by every request and every consumed message.
+// paid by every request, consumed message and job run.
 type unitCtx struct {
 	context.Context
 	Action
@@ -72,11 +75,31 @@ func From(ctx context.Context) *Action {
 	return a
 }
 
-// ID returns the unit's id. It is invalid (zero) for a nil unit and for one
-// SeedCounters made.
+// ID returns the unit's id: its span's id, or a random one drawn on the first
+// call and returned by every later one, whichever goroutine asks first. It is
+// invalid (zero) for a nil unit and for one SeedCounters made.
 func (a *Action) ID() trace.SpanID {
-	if a == nil {
-		return trace.SpanID{}
+	var id trace.SpanID
+	if a == nil || !a.started {
+		return id
 	}
-	return a.id
+	v := a.id.Load()
+	if v == 0 {
+		v = mint()
+		if !a.id.CompareAndSwap(0, v) {
+			v = a.id.Load()
+		}
+	}
+	binary.BigEndian.PutUint64(id[:], v)
+	return id
+}
+
+// mint draws a non-zero id. It must be unique, not secret: the OTel SDK's own
+// span ids come from math/rand too.
+func mint() uint64 {
+	for {
+		if v := rand.Uint64(); v != 0 { //#nosec G404 -- a log correlation id, not a secret
+			return v
+		}
+	}
 }

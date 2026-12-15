@@ -16,11 +16,7 @@ const (
 	severityHookKey contextKey = "severity_hook"
 )
 
-// countersFromContext returns the unit of work's counters, or nil when the
-// context is nil or carries no unit (preserving nil-safe zero-value reads). The
-// server seeds one per request and the messaging pipeline one per consumed
-// message (internal/action), so a database or publish call counts against the
-// unit it ran in.
+// countersFromContext returns the unit of work's counters, or nil for a nil or unseeded context.
 func countersFromContext(ctx context.Context) *action.Action { return action.From(ctx) }
 
 // WithRequestCounters attaches the shared per-request counters struct (AMQP and

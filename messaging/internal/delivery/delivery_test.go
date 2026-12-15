@@ -22,7 +22,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
-	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/gaborage/go-bricks/internal/action"
 	"github.com/gaborage/go-bricks/internal/leasescope"
@@ -659,49 +658,6 @@ func TestRunTakesTheActionIDFromTheConsumeSpan(t *testing.T) {
 	spans := h.exporter.GetSpans()
 	require.Len(t, spans, 1)
 	assert.Equal(t, spans[0].SpanContext.SpanID(), id)
-}
-
-// passThroughTracerProvider starts no span of its own: like otel's global provider
-// before an SDK is installed, it hands back the context's span, remote or not.
-type passThroughTracerProvider struct{ tracenoop.TracerProvider }
-
-func (passThroughTracerProvider) Tracer(string, ...trace.TracerOption) trace.Tracer {
-	return passThroughTracer{}
-}
-
-type passThroughTracer struct{ tracenoop.Tracer }
-
-func (passThroughTracer) Start(ctx context.Context, _ string, _ ...trace.SpanStartOption) (context.Context, trace.Span) {
-	return ctx, trace.SpanFromContext(ctx)
-}
-
-// Without an SDK the consume "span" is the caller's remote one; taking its id would
-// give every consumer of one message the publisher's span id.
-func TestRunDrawsAFreshActionIDUnderTheCallersRemoteSpan(t *testing.T) {
-	prev := otel.GetTracerProvider()
-	otel.SetTracerProvider(passThroughTracerProvider{})
-	ResetTracerForTesting()
-	t.Cleanup(func() {
-		otel.SetTracerProvider(prev)
-		ResetTracerForTesting()
-	})
-	remote := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(context.Background(),
-		propagation.MapCarrier{"traceparent": testTraceParent}))
-	require.True(t, remote.IsRemote())
-	caller := trace.ContextWithRemoteSpanContext(context.Background(), remote)
-
-	ids := make([]trace.SpanID, 2)
-	for i := range ids {
-		Run(caller, (&harness{rec: &outcomes{}, log: &bindingLogger{Logger: logger.New("error", false)}}).request(
-			func(ctx context.Context, _ logger.Logger, _ string) error {
-				ids[i] = action.From(ctx).ID()
-				return nil
-			}))
-	}
-
-	assert.True(t, ids[0].IsValid())
-	assert.NotEqual(t, ids[0], ids[1])
-	assert.NotEqual(t, remote.SpanID(), ids[0])
 }
 
 func TestRunInstallsALeaseScopeAndDrainsItAfterTheHandler(t *testing.T) {

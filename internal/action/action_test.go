@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,7 +31,7 @@ func TestStartTakesTheIDOfTheUnitsSpan(t *testing.T) {
 
 // A remote parent is the caller's span, not this unit's: taking its id would give
 // every consumer of one message the publisher's span id.
-func TestStartDrawsARandomIDUnderARemoteOrMissingSpan(t *testing.T) {
+func TestStartDrawsAFreshIDUnderARemoteOrMissingSpan(t *testing.T) {
 	remote := spanContext(t, "b7ad6b7169203331", true)
 	parents := map[string]context.Context{
 		"remote_span": trace.ContextWithRemoteSpanContext(context.Background(), remote),
@@ -44,6 +45,34 @@ func TestStartDrawsARandomIDUnderARemoteOrMissingSpan(t *testing.T) {
 			assert.NotEqual(t, first, second)
 			assert.NotEqual(t, remote.SpanID(), first)
 		})
+	}
+}
+
+func TestIDIsDrawnOnceAndKept(t *testing.T) {
+	unit := From(Start(context.Background()))
+
+	first := unit.ID()
+
+	assert.True(t, first.IsValid())
+	assert.Equal(t, first, unit.ID())
+	assert.Equal(t, first, unit.ID())
+}
+
+// A handler may hand its context to goroutines: whichever asks first draws the id,
+// and every goroutine gets that one.
+func TestIDAgreesAcrossConcurrentCallers(t *testing.T) {
+	unit := From(Start(context.Background()))
+	ids := make([]trace.SpanID, 16)
+
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() { ids[i] = unit.ID() })
+	}
+	wg.Wait()
+
+	require.True(t, ids[0].IsValid())
+	for _, id := range ids {
+		assert.Equal(t, ids[0], id)
 	}
 }
 

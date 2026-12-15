@@ -437,9 +437,9 @@ func (e *guardLogEvent) Enabled() bool { return true }
 // the five allocations that left were the #682 testLogEvent values map. About nine harness
 // allocations remain at 57 (the per-call event struct, fields-slice growth and Msg
 // bookkeeping), so this number is not all chain. ADR-026's amendment decomposes the growth
-// from the original 53. The request's unit of work (internal/action) took one more
-// (58 -> 57): it is one context node where the counters were a context.WithValue and a
-// struct.
+// from the original 53. Before the request's unit of work (internal/action) the chain
+// measured 58 against this pin of 57, inside the margin; the unit measures 57, one fewer,
+// because it is one context node where the counters were a context.WithValue and a struct.
 const (
 	defaultMiddlewareChainBaselineAllocs = 57
 	defaultMiddlewareChainAllocsMargin   = 7
