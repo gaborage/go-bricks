@@ -18529,7 +18529,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   that fails validation) carries the trace-id as before.
 - apply: repoint a join or dedup key that matched a consumed message's id against a trace-id at
   the message's `traceparent`, and drop any assumption that the id is 32 hex characters. Code
-  that matches replies or deduplicates on `CorrelationId` per publish must use `MessageId`.
+  that matches replies or deduplicates on `CorrelationId` per publish must key on a per-message id instead: `Metadata.DedupKey()` (the outbox event-id stamp, otherwise `MessageId`); a direct streams publish sets neither, so it needs its own id in a header or the payload.
 - verify: publish from an HTTP handler serving a request with `X-Request-ID: order-42`, capture
   the message at the broker, and expect `X-Request-ID` and `CorrelationId` to read `order-42`
   beside a well-formed `traceparent`; the consumer's log line carries `correlation_id=order-42`.

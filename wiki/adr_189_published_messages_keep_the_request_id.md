@@ -92,7 +92,7 @@ only beside the `traceparent` it annotates. The rest of what is unchanged is lis
   `X-Request-ID`, so the id survives every hop.
 - Two publishes from one request now share one `CorrelationId`, where each publish from a context
   with no inbound `traceparent` carried a freshly generated trace-id. Code that matches replies or
-  deduplicates on `CorrelationId` per publish must use `MessageId`; the framework's own confirm,
+  deduplicates on `CorrelationId` per publish must key on a per-message id instead: `Metadata.DedupKey()` (the outbox event-id stamp, otherwise `MessageId`); a direct streams publish sets neither, so it needs its own id in a header or the payload. The framework's own confirm,
   return and dedup matching never keyed on `CorrelationId`.
 
 ## References
