@@ -20,9 +20,9 @@ import (
 type ZeroLogger struct {
 	zlog         *zerolog.Logger
 	filter       *SensitiveDataFilter
-	pretty       bool // tracks if logger uses pretty (console) formatting vs JSON
 	severityHook func(zerolog.Level)
 	ids          lineIDs // the ids WithContext found, written per line by fillIDs
+	pretty       bool    // tracks if logger uses pretty (console) formatting vs JSON
 	owns         idKeys  // the id keys WithFields baked into zlog
 }
 
@@ -83,25 +83,8 @@ func NewWithFilter(level string, pretty bool, filterConfig *FilterConfig) *ZeroL
 	return zl
 }
 
-// WithContext returns a logger with context information attached.
-// It follows a two-phase approach for maximum flexibility:
-//
-// Phase 1 (Explicit): If the context contains an explicit zerolog logger
-// (set via zerolog.Ctx), that logger takes precedence. This maintains
-// backward compatibility with existing code that uses zerolog's context pattern.
-//
-// Phase 2 (Automatic): If no explicit logger is found, every line the bound
-// logger sends carries the ids the context holds: correlation_id (the request id),
-// action_id (the unit of work), and trace_id/span_id when a span is active. A line
-// that sets one of those keys itself keeps its own value; correlation_id and
-// action_id pass the same name masking as any other field, trace_id and span_id
-// are never masked (ADR-190). Rebinding replaces the ids.
-// An explicit logger from Phase 1 gets none of them.
-//
-// This hybrid approach provides:
-//   - Deterministic behavior: same context always produces same logger
-//   - Backward compatibility: existing zerolog.Ctx usage continues to work
-//   - Automatic correlation: trace IDs appear in logs without boilerplate
+// WithContext returns a logger whose lines carry the ids ctx holds (ADR-190). A
+// zerolog logger set in ctx with zerolog.Ctx takes precedence and gets none of them.
 func (l *ZeroLogger) WithContext(ctx any) Logger {
 	if c, ok := ctx.(context.Context); ok {
 		hook := l.severityHook
@@ -119,7 +102,7 @@ func (l *ZeroLogger) WithContext(ctx any) Logger {
 		// OPTION 2: the ids ctx carries, written when each line is sent.
 		bound := *l
 		bound.severityHook = hook
-		bound.ids = idsFromContext(c)
+		bound.ids = idsFromContext(c, l.filter)
 		return &bound
 	}
 	return l

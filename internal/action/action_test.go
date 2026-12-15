@@ -61,6 +61,18 @@ func TestIDIsDrawnOnceAndKept(t *testing.T) {
 // A handler may hand its context to goroutines: whichever asks first draws the id,
 // and every goroutine gets that one. A start gate lines the callers up on fresh
 // units, so a lost race shows on most runs, not a few.
+func TestHasIDSeesTheIDWithoutDrawingIt(t *testing.T) {
+	spanned := From(Start(trace.ContextWithSpanContext(context.Background(), spanContext(t, "b7ad6b7169203331", false))))
+	fresh := From(Start(context.Background()))
+
+	assert.True(t, spanned.HasID(), "a unit holds its span's id from Start")
+	assert.False(t, fresh.HasID(), "a unit with no span holds no id before ID")
+	assert.False(t, fresh.HasID(), "HasID drew the id")
+	fresh.ID()
+	assert.True(t, fresh.HasID())
+	assert.False(t, (*Action)(nil).HasID())
+}
+
 func TestIDAgreesAcrossConcurrentCallers(t *testing.T) {
 	for range 50 {
 		unit := From(Start(context.Background()))

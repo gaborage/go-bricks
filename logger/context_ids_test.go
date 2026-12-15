@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"reflect"
 	"strings"
@@ -146,6 +147,32 @@ func TestContextIDsSkipAnExplicitContextLogger(t *testing.T) {
 	l.WithContext(zerolog.New(buf).WithContext(ctx)).Info().Msg("m")
 
 	assertLineIDs(t, buf.String(), lineIDValues("", "", "", ""))
+}
+
+// A correlation id from the context passes the opaque-payload door like any
+// string value: it can come from a header (ADR-086).
+func TestContextCorrelationIDPassesThePayloadDoor(t *testing.T) {
+	l, buf := newFilteredEventLogger(t, DefaultFilterConfig())
+	ctx := gobrickstrace.WithTraceID(context.Background(), `{"a":1,"password":"pw"}`)
+
+	l.WithContext(ctx).Info().Msg("m")
+
+	assert.Contains(t, buf.String(), `"correlation_id":{"a":1,"password":"***"}`)
+	assert.NotContains(t, buf.String(), `"pw"`)
+}
+
+// A line that is not written leaves a fresh unit's id undrawn: only a line that
+// writes action_id pays for the draw.
+func TestDisabledLineLeavesTheActionIDUndrawn(t *testing.T) {
+	zl := zerolog.New(io.Discard).Level(zerolog.InfoLevel)
+	l := &ZeroLogger{zlog: &zl}
+	ctx := action.Start(context.Background())
+
+	l.WithContext(ctx).Debug().Msg("m")
+
+	assert.False(t, action.From(ctx).HasID(), "the disabled line drew the unit's id")
+	l.WithContext(ctx).Info().Msg("m")
+	assert.True(t, action.From(ctx).HasID(), "the enabled line did not draw the unit's id")
 }
 
 // sampleArg is a non-zero value of each setter's value type, so the line's own
