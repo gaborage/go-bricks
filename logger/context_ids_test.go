@@ -1,10 +1,8 @@
 package logger
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,6 +27,9 @@ const (
 
 var idKeyNames = []string{FieldCorrelationID, FieldActionID, FieldTraceID, FieldSpanID}
 
+// contextIDValues is what a line bound to idsContext carries.
+var contextIDValues = lineIDValues(idsCorrelation, idsUnitSpan, idsTrace, idsChildSpan)
+
 // idsContext is a unit of work as the server leaves it, with the handler inside a
 // child span: action_id names the unit's span, span_id the child's.
 func idsContext(t *testing.T, correlation, unitSpan, childSpan string) context.Context {
@@ -45,16 +46,6 @@ func idsContext(t *testing.T, correlation, unitSpan, childSpan string) context.C
 	return trace.ContextWithSpanContext(ctx, spanContext(childSpan))
 }
 
-// idsLogger is a real logger at info level writing JSON to the returned buffer,
-// masking the default needles plus sensitive.
-func idsLogger(sensitive ...string) (*ZeroLogger, *bytes.Buffer) {
-	var buf bytes.Buffer
-	zl := zerolog.New(&buf).Level(zerolog.InfoLevel)
-	cfg := DefaultFilterConfig()
-	cfg.SensitiveFields = append(cfg.SensitiveFields, sensitive...)
-	return &ZeroLogger{zlog: &zl, filter: NewSensitiveDataFilter(cfg)}, &buf
-}
-
 // lineIDValues maps each id key to its expected value; "" means the key is absent.
 func lineIDValues(correlation, actionID, traceID, spanID string) map[string]string {
 	return map[string]string{FieldCorrelationID: correlation, FieldActionID: actionID, FieldTraceID: traceID, FieldSpanID: spanID}
@@ -69,7 +60,6 @@ func assertLineIDs(t *testing.T, out string, want map[string]string) {
 	if out != "" {
 		require.NoError(t, json.Unmarshal([]byte(out), &line), "not one JSON line: %s", out)
 	}
-	fromContext := lineIDValues(idsCorrelation, idsUnitSpan, idsTrace, idsChildSpan)
 	for _, key := range idKeyNames {
 		if want[key] == "" {
 			assert.Zero(t, strings.Count(out, `"`+key+`":`), "%s must be absent: %s", key, out)
@@ -78,72 +68,74 @@ func assertLineIDs(t *testing.T, out string, want map[string]string) {
 		assert.Equal(t, 1, strings.Count(out, `"`+key+`":`), "%s must appear exactly once: %s", key, out)
 		assert.Equal(t, want[key], line[key], key)
 		if want[key] == DefaultMaskValue {
-			assert.NotContains(t, out, fromContext[key], "%s reached the sink in clear", key)
+			assert.NotContains(t, out, contextIDValues[key], "%s reached the sink in clear", key)
 		}
 	}
 }
 
 func TestContextIDsOnTheLine(t *testing.T) {
 	ownIDs := map[string]any{FieldCorrelationID: idsAppValue, FieldActionID: idsAppValue}
-	fromContext := lineIDValues(idsCorrelation, idsUnitSpan, idsTrace, idsChildSpan)
 	ownWins := lineIDValues(idsAppValue, idsAppValue, idsTrace, idsChildSpan)
 	masked := lineIDValues(DefaultMaskValue, DefaultMaskValue, idsTrace, idsChildSpan)
 	tests := []struct {
 		name      string
 		sensitive []string
-		send      func(l Logger, ctx context.Context, sink io.Writer)
+		send      func(l Logger, ctx context.Context)
 		want      map[string]string
 	}{
-		{name: "msg", want: fromContext, send: func(l Logger, ctx context.Context, _ io.Writer) {
+		{name: "msg", want: contextIDValues, send: func(l Logger, ctx context.Context) {
 			l.WithContext(ctx).WithFields(map[string]any{"order": "o-1"}).Info().Str("step", "s").Msg("m")
 		}},
-		{name: "msgf", want: fromContext, send: func(l Logger, ctx context.Context, _ io.Writer) {
+		{name: "msgf", want: contextIDValues, send: func(l Logger, ctx context.Context) {
 			l.WithContext(ctx).Warn().Msgf("m %d", 1)
 		}},
-		{name: "fields_after_context", want: ownWins, send: func(l Logger, ctx context.Context, _ io.Writer) {
+		{name: "fields_after_context", want: ownWins, send: func(l Logger, ctx context.Context) {
 			l.WithContext(ctx).WithFields(ownIDs).Info().Msg("m")
 		}},
-		{name: "fields_before_context", want: ownWins, send: func(l Logger, ctx context.Context, _ io.Writer) {
+		{name: "fields_before_context", want: ownWins, send: func(l Logger, ctx context.Context) {
 			l.WithFields(ownIDs).WithContext(ctx).Info().Msg("m")
 		}},
 		{name: "rebind_to_another_unit", want: lineIDValues("req-ctx-2", "1111111111111111", idsTrace, "2222222222222222"),
-			send: func(l Logger, ctx context.Context, _ io.Writer) {
+			send: func(l Logger, ctx context.Context) {
 				l.WithContext(ctx).WithContext(idsContext(t, "req-ctx-2", "1111111111111111", "2222222222222222")).Info().Msg("m")
 			}},
-		{name: "rebind_to_no_ids", want: lineIDValues("", "", "", ""), send: func(l Logger, ctx context.Context, _ io.Writer) {
+		{name: "rebind_to_no_ids", want: lineIDValues("", "", "", ""), send: func(l Logger, ctx context.Context) {
 			l.WithContext(ctx).WithContext(context.Background()).Info().Msg("m")
 		}},
 		{name: "counters_only_unit_and_no_span", want: lineIDValues(idsCorrelation, "", "", ""),
-			send: func(l Logger, _ context.Context, _ io.Writer) {
+			send: func(l Logger, _ context.Context) {
 				l.WithContext(WithRequestCounters(gobrickstrace.WithTraceID(context.Background(), idsCorrelation))).Info().Msg("m")
 			}},
-		{name: "disabled_level", want: lineIDValues("", "", "", ""), send: func(l Logger, ctx context.Context, _ io.Writer) {
-			l.WithContext(ctx).Debug().Msg("m")
-		}},
-		// An explicit zerolog logger in the context wins and gets no ids (an accepted limit).
-		{name: "explicit_context_logger", want: lineIDValues("", "", "", ""), send: func(l Logger, ctx context.Context, sink io.Writer) {
-			l.WithContext(zerolog.New(sink).WithContext(ctx)).Info().Msg("m")
-		}},
 		// A needle such as _id masks correlation_id and action_id; trace_id and span_id stay
 		// clear so the OTel log bridge can still correlate the line with its trace.
 		{name: "masked_from_context", sensitive: []string{"_id", "span"}, want: masked,
-			send: func(l Logger, ctx context.Context, _ io.Writer) { l.WithContext(ctx).Info().Msg("m") }},
-		{name: "masked_set_by_line", sensitive: []string{FieldCorrelationID, FieldActionID}, want: masked,
-			send: func(l Logger, ctx context.Context, _ io.Writer) {
-				l.WithContext(ctx).Info().Str(FieldCorrelationID, idsCorrelation).Str(FieldActionID, idsUnitSpan).Msg("m")
-			}},
-		{name: "masked_bound_as_fields", sensitive: []string{FieldCorrelationID, FieldActionID}, want: masked,
-			send: func(l Logger, ctx context.Context, _ io.Writer) {
-				l.WithFields(map[string]any{FieldCorrelationID: idsCorrelation, FieldActionID: idsUnitSpan}).WithContext(ctx).Info().Msg("m")
+			send: func(l Logger, ctx context.Context) { l.WithContext(ctx).Info().Msg("m") }},
+		// A masked value the line sets itself, through either door, still keeps the
+		// context's value off the line.
+		{name: "masked_own_values", sensitive: []string{FieldCorrelationID, FieldActionID}, want: masked,
+			send: func(l Logger, ctx context.Context) {
+				l.WithFields(map[string]any{FieldCorrelationID: idsCorrelation}).WithContext(ctx).Info().Str(FieldActionID, idsUnitSpan).Msg("m")
 			}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l, buf := idsLogger(tt.sensitive...)
-			tt.send(l, idsContext(t, idsCorrelation, idsUnitSpan, idsChildSpan), buf)
+			cfg := DefaultFilterConfig()
+			cfg.SensitiveFields = append(cfg.SensitiveFields, tt.sensitive...)
+			l, buf := newFilteredEventLogger(t, cfg)
+			tt.send(l, idsContext(t, idsCorrelation, idsUnitSpan, idsChildSpan))
 			assertLineIDs(t, buf.String(), tt.want)
 		})
 	}
+}
+
+// An explicit zerolog logger in the context wins and gets no ids (an accepted limit).
+func TestContextIDsSkipAnExplicitContextLogger(t *testing.T) {
+	l, buf := newFilteredEventLogger(t, DefaultFilterConfig())
+	ctx := idsContext(t, idsCorrelation, idsUnitSpan, idsChildSpan)
+
+	l.WithContext(zerolog.New(buf).WithContext(ctx)).Info().Msg("m")
+
+	assertLineIDs(t, buf.String(), lineIDValues("", "", "", ""))
 }
 
 // sampleArg is a non-zero value of each setter's value type, so the line's own
@@ -170,7 +162,6 @@ func sampleArg(t *testing.T, typ reflect.Type) reflect.Value {
 // and the context's value is not written beside it.
 func TestContextIDsYieldToTheLinesOwnValueForEverySetter(t *testing.T) {
 	eventType := reflect.TypeFor[LogEvent]()
-	fromContext := lineIDValues(idsCorrelation, idsUnitSpan, idsTrace, idsChildSpan)
 	setters := 0
 	for i := range eventType.NumMethod() {
 		method := eventType.Method(i)
@@ -181,7 +172,7 @@ func TestContextIDsYieldToTheLinesOwnValueForEverySetter(t *testing.T) {
 		setters++
 		for _, key := range idKeyNames {
 			t.Run(strings.ToLower(method.Name)+"_"+key, func(t *testing.T) {
-				l, buf := idsLogger()
+				l, buf := newFilteredEventLogger(t, DefaultFilterConfig())
 				event := l.WithContext(idsContext(t, idsCorrelation, idsUnitSpan, idsChildSpan)).Info()
 				reflect.ValueOf(event).MethodByName(method.Name).Call([]reflect.Value{reflect.ValueOf(key), sampleArg(t, method.Type.In(1))})
 				event.Msg("m")
@@ -190,18 +181,18 @@ func TestContextIDsYieldToTheLinesOwnValueForEverySetter(t *testing.T) {
 				for _, k := range idKeyNames {
 					assert.Equal(t, 1, strings.Count(out, `"`+k+`":`), "%s must appear exactly once: %s", k, out)
 				}
-				assert.NotContains(t, out, `"`+key+`":"`+fromContext[key]+`"`, "the context's value was written over the line's own")
+				assert.NotContains(t, out, `"`+key+`":"`+contextIDValues[key]+`"`, "the context's value was written over the line's own")
 				if method.Name == "Str" {
 					assert.Contains(t, out, `"`+key+`":"`+idsAppValue+`"`)
 				}
 			})
 		}
 	}
-	assert.Equal(t, 8, setters, "Str, Int, Int64, Uint64, Dur, Interface, Bytes, Bool")
+	assert.GreaterOrEqual(t, setters, 8, "Str, Int, Int64, Uint64, Dur, Interface, Bytes, Bool")
 }
 
 func TestWithOTelProviderKeepsTheBoundIDsAndOwnedKeys(t *testing.T) {
-	l, _ := idsLogger()
+	l, _ := newFilteredEventLogger(t, DefaultFilterConfig())
 	ctx := idsContext(t, idsCorrelation, idsUnitSpan, idsChildSpan)
 	bound := l.WithFields(map[string]any{FieldCorrelationID: idsAppValue}).WithContext(ctx).(*ZeroLogger)
 

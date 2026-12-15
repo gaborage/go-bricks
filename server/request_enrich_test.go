@@ -2,10 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v5"
@@ -107,21 +105,20 @@ func TestRequestEnrichShortCircuitsOnCancelledContext(t *testing.T) {
 
 // A handler's context-bound line and the request's access line carry the same
 // correlation_id and action_id, so the two join, with tracing off (a random action
-// id, drawn when the first line binds it) and on (the server span's id).
+// id, drawn on first use) and on (the server span's id).
 func TestHandlerLineJoinsTheAccessLine(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		tracing bool
 	}{{name: "tracing_off"}, {name: "tracing_on", tracing: true}} {
 		t.Run(tt.name, func(t *testing.T) {
-			tracing := tt.tracing
 			var exporter *tracetest.InMemoryExporter
-			if tracing {
+			if tt.tracing {
 				exporter = installTestTracerProvider(t)
 			}
 			out := captureStdout(t, func() {
 				cfg, err := config.LoadFromMap(map[string]any{
-					"observability.enabled": tracing,
+					"observability.enabled": tt.tracing,
 					"app.name":              testServiceName,
 					"app.env":               "development",
 				})
@@ -138,20 +135,13 @@ func TestHandlerLineJoinsTheAccessLine(t *testing.T) {
 			})
 
 			handler := findLoggedLine(t, out, "handler line")
-			var access map[string]any
-			for raw := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-				var line map[string]any
-				if json.Unmarshal([]byte(raw), &line) == nil && line["log.type"] == "action" {
-					access = line
-				}
-			}
-			require.NotNil(t, access, "no access line in:\n%s", out)
+			access := findActionLine(t, out)
 
 			assert.Equal(t, "req-join-1", handler[logger.FieldCorrelationID])
 			assert.Equal(t, access[logger.FieldCorrelationID], handler[logger.FieldCorrelationID])
 			require.NotEmpty(t, handler[logger.FieldActionID])
 			assert.Equal(t, access[logger.FieldActionID], handler[logger.FieldActionID])
-			if tracing {
+			if tt.tracing {
 				spans := exporter.GetSpans()
 				require.Len(t, spans, 1)
 				assert.Equal(t, spans[0].SpanContext.SpanID().String(), handler[logger.FieldActionID])

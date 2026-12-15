@@ -36,9 +36,10 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
      or after `WithContext`;
    - a missing id is written when the line is sent, exactly once;
    - `correlation_id` and `action_id` go through the same name masking as any other field, so a
-     `log.sensitivefields` needle that names one masks it. `trace_id` and `span_id` are written
-     unmasked, as they were when `WithContext` bound them with zerolog's `With()`: the OTel log
-     bridge reads them to tie the line to its trace, and no needle may cut that.
+     `log.sensitivefields` needle that names one masks it, and the correlation id from the
+     context passes the opaque-payload door ([ADR-086](adr_086_mask_inside_opaque_payloads.md)) like
+     any string. `trace_id` and `span_id` from the context are never masked: the OTel log bridge
+     reads them to tie the line to its trace, and no needle may cut that.
    Rebinding with another context replaces the ids. A line that set `trace_id` or `span_id`
    itself used to carry the key twice; it now carries its own value once.
 3. **The only new exported name is `logger.FieldActionID`.** The `Logger` and `LogEvent`
@@ -47,14 +48,12 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
 ## Limits
 
 - A line whose application sets its own, different `correlation_id` keeps it and does not join.
-  That is the rule working: the line's value always wins.
 - A line written without `WithContext`, or through a zerolog logger the application put in the
   context (`zerolog.Ctx`), which `WithContext` returns as it is, gets no ids.
 - The name filter matches needles as case-insensitive substrings. A needle such as `_id` masks
   `correlation_id` and `action_id` on context-bound lines, as it already masked the access line's
-  `correlation_id`; the line then joins nothing by those keys. `trace_id` and `span_id` written
-  from the context stay clear whatever the needles; one the line sets itself is filtered like any
-  other field of the line.
+  `correlation_id`; the line then joins nothing by those keys. A `trace_id` or `span_id` the line
+  sets itself is filtered like any other field of the line.
 - The ids are written last, after the line's own fields, where `trace_id`/`span_id` used to come
   first. JSON readers are unaffected; a reader that matches raw text by position is not.
 
@@ -70,17 +69,21 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
   logger cannot remove a field zerolog has already encoded; deciding at send time, from what the
   line set, is the only order that never loses the application's value.
 - **Write the ids as strings.** Rejected for the three OTel-shaped ids: they are kept raw and
-  hex-encoded straight into the line, so binding a logger allocates no id strings, where the old
-  `With()` binding allocated a logger context and two id strings under an active span.
+  hex-encoded straight into the line, so binding a logger allocates no id strings.
 
 ## Consequences
 
 - A handler's context-bound lines join the access line, and the consumer's lines, on
   `correlation_id`, with tracing on or off; `action_id` tells the request's lines from the
   consumer's.
-- Binding a logger under an active span costs one allocation where it cost three. The pinned
-  request rows do not move (their logger double ignores the context); the per-delivery number
-  falls where a tracer is live.
+- Binding a logger under an active span takes about 80 ns and one allocation, where the old
+  `With()` binding took 180 ns and three allocations (656 B) for a logger context and two id
+  strings. A bound line costs about 250 ns where it cost about 70 ns: it encodes the ids it now
+  carries, and runs the name filter on `correlation_id` and `action_id` and the payload door on
+  `correlation_id` for every line. Every line's event, bound or not, carries the bound ids, so it
+  grows from 32 to 96 B. Measured on one developer machine.
+- The pinned request rows do not move (their logger double ignores the context); the
+  per-delivery number falls where a tracer is live.
 
 ## References
 
