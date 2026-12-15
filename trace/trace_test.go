@@ -125,19 +125,6 @@ func TestExtractFromHeadersNilHeaders(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestInjectIntoHeadersForceMode(t *testing.T) {
-	// Context with parent and state; force mode aligns X-Request-ID with parent
-	ctx := WithTraceParent(context.Background(), "00-aabbccddeeffaabbccddeeffaabbccdd-1122334455667788-01")
-	ctx = WithTraceState(ctx, "vendor=test")
-
-	acc := &mapAccessor{m: map[string]any{}}
-	InjectIntoHeaders(ctx, acc) // wrapper (force mode)
-
-	assert.Equal(t, "aabbccddeeffaabbccddeeffaabbccdd", acc.m[HeaderXRequestID])
-	assert.Equal(t, "00-aabbccddeeffaabbccddeeffaabbccdd-1122334455667788-01", acc.m[HeaderTraceParent])
-	assert.Equal(t, "vendor=test", acc.m[HeaderTraceState])
-}
-
 // TestInjectIntoHeadersKeepsAValidContextID pins ADR-189: X-Request-ID is the
 // context's own id when ValidateRequestID accepts it, so a handler's log line and
 // the consumer's share one correlation_id. Any other id falls back to the trace-id
@@ -174,10 +161,11 @@ func TestInjectIntoHeadersKeepsAValidContextID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			acc := &mapAccessor{m: map[string]any{}}
 
-			InjectIntoHeaders(WithTraceParent(tt.ctx, parent), acc)
+			InjectIntoHeaders(WithTraceState(WithTraceParent(tt.ctx, parent), "vendor=test"), acc)
 
 			assert.Equal(t, tt.wantID, acc.Get(HeaderXRequestID))
 			assert.Equal(t, parent, acc.Get(HeaderTraceParent), "the traceparent is emitted unchanged")
+			assert.Equal(t, "vendor=test", acc.Get(HeaderTraceState))
 		})
 	}
 }
@@ -224,14 +212,9 @@ func TestHeaderStringAndSafeToString(t *testing.T) {
 	assert.Empty(t, safeToString(p))
 }
 
-func TestExtractTraceIDAndForceAlign(t *testing.T) {
-	// extractTraceIDFromParent
+func TestExtractTraceIDFromParent(t *testing.T) {
 	assert.Equal(t, "0123456789abcdef0123456789abcdef", extractTraceIDFromParent("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"))
 	assert.Empty(t, extractTraceIDFromParent("bad-parent"))
-
-	// alignTraceID
-	assert.Equal(t, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", alignTraceID("orig", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-	assert.Equal(t, "orig", alignTraceID("orig", ""))
 }
 
 // A delivery must belong to ONE trace. The hazard is a context that already
@@ -338,16 +321,30 @@ func TestInjectIntoHeadersDiscardsMalformedHeaderTraceParent(t *testing.T) {
 // let 32 arbitrary bytes become the outbound X-Request-ID, which the publish
 // side then refuses — shipping an empty CorrelationId. The alignment now
 // requires the traceparent charset, so an unusable parent leaves the context's
-// own trace ID in place.
+// own trace ID in place. The id is one ValidateRequestID refuses, so it reaches
+// the fallback rather than being kept outright (ADR-189).
 func TestInjectIntoHeadersDoesNotAlignRequestIDToNonHexTraceID(t *testing.T) {
-	ctx := WithTraceID(context.Background(), "rid-abc")
-	ctx = WithTraceParent(ctx, "00-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ-0011223344556677-01")
+	ctx := WithTraceID(context.Background(), "rid abc")
+	ctx = WithTraceParent(ctx, nonHexTraceParent)
 	acc := &mapAccessor{}
 
 	InjectIntoHeaders(ctx, acc)
 
-	assert.Equal(t, "rid-abc", acc.Get(HeaderXRequestID))
+	assert.Equal(t, "rid abc", acc.Get(HeaderXRequestID))
 }
+
+// With no context id and no usable trace-id, the fallback mints a fresh id.
+func TestInjectIntoHeadersMintsAnIDBesideANonHexTraceID(t *testing.T) {
+	acc := &mapAccessor{}
+
+	InjectIntoHeaders(WithTraceParent(context.Background(), nonHexTraceParent), acc)
+
+	id, _ := acc.Get(HeaderXRequestID).(string)
+	assert.NotEmpty(t, ValidateRequestID(id))
+	assert.NotContains(t, id, "ZZZZ")
+}
+
+const nonHexTraceParent = "00-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ-0011223344556677-01"
 
 // TestInjectIntoHeadersDropsTraceStateBesideARejectedTraceParent pins the other
 // half of the emit-side rule (#1121): a tracestate is only meaningful for the

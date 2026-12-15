@@ -4064,8 +4064,6 @@ before reuse (#1121, `[C61.14]`), and the publish frame's other shortstrs are le
 **Watch:** previously-accepted identifiers are now discarded — see `[C60.8]` and `[C60.17]`; an
 upstream gateway emitting a long or punctuated request id falls through to the id derived from its
 `traceparent`, and only to a framework-minted one when no valid traceparent accompanies it.
-Amended by ADR-189: the outbound `X-Request-ID` is the context's own id when it is valid; the
-alignment onto the emitted `traceparent`'s trace-id is now the fallback.
 
 ### [ADR-069: The Delivery Pipeline Owns Settlement Timing](adr_069_pipeline_owns_settlement_timing.md)
 

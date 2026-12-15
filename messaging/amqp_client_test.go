@@ -838,8 +838,8 @@ func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 	const (
 		httpRequestID = "8f14e45f-ea6d-4b7c-9b1e-2c3d4e5f6071"
 		inboundParent = "00-abcdefabcdefabcdefabcdefabcdefab-1234567890123456-01"
-		inboundTrace  = "abcdefabcdefabcdefabcdefabcdefab"
 	)
+	inboundTrace := inboundParent[3:35]
 
 	consumeDerived := gobrickstrace.ExtractFromHeaders(context.Background(), amqpHeaderAccessor{
 		headers: amqp.Table{gobrickstrace.HeaderTraceParent: inboundParent},
@@ -865,7 +865,7 @@ func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 		// emptying the property; the guard itself is exercised by
 		// TestPreparePublishingRefusesAnUnvalidatedCorrelationID, which defeats the
 		// fallback to reach it.
-		{name: "invalid_ctx_trace_id_replaced_by_alignment", ctx: gobrickstrace.WithTraceID(context.Background(), strings.Repeat("a", 256))},
+		{name: "invalid_ctx_id_falls_back_to_trace_id", ctx: gobrickstrace.WithTraceID(context.Background(), strings.Repeat("a", 256))},
 	}
 
 	for _, tt := range tests {

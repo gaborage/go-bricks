@@ -34,31 +34,23 @@ help either: the handler never logs it under that key.
 ## Decision
 
 1. **Keep a valid context id.** `InjectIntoHeaders` writes `X-Request-ID` as the context's own id
-   (`IDFromContext`) when `ValidateRequestID` accepts it.
-2. **Otherwise, align as before.** With no id on the context, or one `ValidateRequestID` refuses,
-   `X-Request-ID` is the trace-id of the emitted `traceparent`, judged by `ValidateTraceParent`'s
-   charset (ADR-070's 2026-08-28 amendment), and the context's id only when that `traceparent`
-   carries none.
-3. **Re-validate at the emit seam.** Every framework ingress already validated the context's id,
-   but `WithTraceID` and `EnsureTraceID` are exported, so a context id may never have passed a
-   door. Judging it again here means an id the seam would refuse never wins step 1; it takes
-   the fallback it took before, and the publish-side `CorrelationId` guard keeps the reach it had.
-4. **One rule for every lane.** The classic AMQP lane reads `CorrelationId` back from the header
-   the injection wrote, so it follows (the single derivation of `[C60.10]` is unchanged). The
-   outbox persists the id into the row; the relay rehydrates the publish context with
-   `ExtractFromHeaders`, which keeps the carrier's valid `X-Request-ID`, so the relayed message
-   carries the same id. The consume side is unchanged: it already preferred a valid carrier
-   `X-Request-ID` over the `traceparent`-derived id.
+   (`IDFromContext`) when `ValidateRequestID` accepts it. The id is judged again at this seam
+   because `WithTraceID` is exported, so a context id may never have passed an ingress door; one
+   the seam refuses never wins this step.
+2. **Otherwise, align as before, byte for byte.** With no id on the context, or one
+   `ValidateRequestID` refuses, `X-Request-ID` is the trace-id of the emitted `traceparent`, judged
+   by `ValidateTraceParent`'s charset (ADR-070's 2026-08-28 amendment). When that `traceparent`
+   carries none, it is the context's id, or a fresh one when the context has none.
+3. **One rule for every lane.** The three publish lanes in Context all emit through this seam, so
+   each follows it. The classic lane's `CorrelationId` reads the header back (`[C60.10]`'s single
+   derivation is unchanged), and the consume side already preferred a valid carrier
+   `X-Request-ID`.
 
 ### What still holds
 
-- The `traceparent` and `tracestate` rules are unchanged: a valid pre-set `traceparent` outranks
-  the context's, an invalid one is discarded, a generated one fills the gap, and `tracestate`
-  travels only beside the `traceparent` it annotates.
-- `X-Request-ID` is still always overwritten, never preserved from a pre-set header value.
-- `CorrelationId` still equals the `X-Request-ID` header, and is still empty when that id fails
-  `ValidateRequestID`.
-- The fallback is the alignment ADR-070 judged, byte for byte.
+The `traceparent` and `tracestate` rules are unchanged: a valid pre-set `traceparent` outranks the
+context's, an invalid one is discarded, a generated one fills the gap, and `tracestate` travels
+only beside the `traceparent` it annotates. The rest of what is unchanged is listed in `[C75.23]`.
 
 ## Limits
 
@@ -95,7 +87,7 @@ help either: the handler never logs it under that key.
 
 ## References
 
-- `trace/trace.go` (`InjectIntoHeaders`, `alignTraceID`)
+- `trace/trace.go` (`InjectIntoHeaders`)
 - `messaging/amqp_client.go` (`preparePublishing`), `messaging/streams/publisher.go`
   (`buildMessage`), `outbox/publisher.go` (`marshalHeaders`), `outbox/relay.go` (`ship`)
 - See [migrations.md](migrations.md) `[C75.23]`.

@@ -156,9 +156,9 @@ func waitForSend(t *testing.T, handle *fakeProducer) message.StreamMessage {
 }
 
 // publishConfirmed runs one publish through to a successful confirmation.
-func publishConfirmed(t *testing.T, p *Publisher, handle *fakeProducer, msg *PublishMessage) {
+func publishConfirmed(ctx context.Context, t *testing.T, p *Publisher, handle *fakeProducer, msg *PublishMessage) {
 	t.Helper()
-	done := publishAsync(context.Background(), p, msg)
+	done := publishAsync(ctx, p, msg)
 	p.resolveConfirmation(waitForSend(t, handle), true, nil)
 	require.NoError(t, <-done)
 }
@@ -554,7 +554,7 @@ func TestPublisherInjectsTraceHeaders(t *testing.T) {
 	p := boundPublisher(handle)
 	callerProperties := map[string]any{"tenant": "acme"}
 
-	publishConfirmed(t, p, handle, &PublishMessage{Data: []byte(testBody), Properties: callerProperties})
+	publishConfirmed(context.Background(), t, p, handle, &PublishMessage{Data: []byte(testBody), Properties: callerProperties})
 
 	properties := propertiesOf(t, handle.allSent()[0])
 	assert.Equal(t, "acme", properties["tenant"])
@@ -572,7 +572,7 @@ func TestPublisherPreservesACallerSuppliedTraceParent(t *testing.T) {
 	handle := openProducer()
 	p := boundPublisher(handle)
 
-	publishConfirmed(t, p, handle, &PublishMessage{
+	publishConfirmed(context.Background(), t, p, handle, &PublishMessage{
 		Data:       []byte(testBody),
 		Properties: map[string]any{gobrickstrace.HeaderTraceParent: traceparent},
 	})
@@ -595,12 +595,9 @@ func TestPublisherKeepsTheContextRequestID(t *testing.T) {
 	p := boundPublisher(handle)
 	ctx := gobrickstrace.WithTraceParent(gobrickstrace.WithTraceID(context.Background(), requestID), traceparent)
 
-	done := publishAsync(ctx, p, &PublishMessage{Data: []byte(testBody)})
-	sent := waitForSend(t, handle)
-	p.resolveConfirmation(sent, true, nil)
-	require.NoError(t, <-done)
+	publishConfirmed(ctx, t, p, handle, &PublishMessage{Data: []byte(testBody)})
 
-	properties := propertiesOf(t, sent)
+	properties := propertiesOf(t, handle.allSent()[0])
 	assert.Equal(t, requestID, properties[gobrickstrace.HeaderXRequestID])
 	assert.Equal(t, traceparent, properties[gobrickstrace.HeaderTraceParent])
 }
@@ -609,7 +606,7 @@ func TestPublisherPublishesNilPropertiesWithTraceHeadersOnly(t *testing.T) {
 	handle := openProducer()
 	p := boundPublisher(handle)
 
-	publishConfirmed(t, p, handle, &PublishMessage{Data: []byte(testBody)})
+	publishConfirmed(context.Background(), t, p, handle, &PublishMessage{Data: []byte(testBody)})
 
 	properties := propertiesOf(t, handle.allSent()[0])
 	assert.NotEmpty(t, properties[gobrickstrace.HeaderTraceParent])
@@ -751,7 +748,7 @@ func TestPublisherBindReopensAClosedPublisher(t *testing.T) {
 	second := openProducer()
 	p.bind(second)
 
-	publishConfirmed(t, p, second, &PublishMessage{Data: []byte(testBody)})
+	publishConfirmed(context.Background(), t, p, second, &PublishMessage{Data: []byte(testBody)})
 	assert.Zero(t, first.sentCount(), "the revived publisher sends through the new producer")
 }
 

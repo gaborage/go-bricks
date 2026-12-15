@@ -207,16 +207,10 @@ func TestRelayShipsTheRequestIDThePublishContextCarried(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, writer.insertedRecords, 1)
 
-	store := &fakeStore{FetchPendingResult: []Record{{
+	headers := shipAndInject(t, Record{
 		ID: "evt-request-id", EventType: eventTypeOrderCreated, Exchange: "orders", RoutingKey: "created",
 		Headers: writer.insertedRecords[0].Headers,
-	}}}
-	r, amqpLane, _ := newRelayWithLanes(store)
-	require.NoError(t, runRelay(t, r, newFakeJobCtx(dbtesting.NewTestDB("postgresql"))))
-
-	require.Len(t, amqpLane.Ships, 1)
-	headers := amqpLane.Ships[0].Headers
-	gobrickstrace.InjectIntoHeaders(amqpLane.Ctxs[0], &mapHeaderAccessor{headers: headers})
+	})
 
 	assert.Equal(t, requestID, headers[gobrickstrace.HeaderXRequestID])
 	assert.Equal(t, inboundTraceparent, headers[gobrickstrace.HeaderTraceParent])
@@ -232,22 +226,28 @@ func TestRelayShipsTheRequestIDThePublishContextCarried(t *testing.T) {
 // the captured shipment rather than asserting on the raw map.
 func TestRelayDoesNotReEmitAPersistedMalformedTraceParent(t *testing.T) {
 	const persisted = "00-!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!-00f067aa0ba902b7-01"
-	store := &fakeStore{FetchPendingResult: []Record{{
+	headers := shipAndInject(t, Record{
 		ID: "evt-poisoned", EventType: "order.created", Exchange: "orders", RoutingKey: "created",
 		Headers: []byte(`{"traceparent":"` + persisted + `"}`),
-	}}}
-	r, amqpLane, _ := newRelayWithLanes(store)
-
-	require.NoError(t, runRelay(t, r, newFakeJobCtx(dbtesting.NewTestDB("postgresql"))))
-
-	require.Len(t, amqpLane.Ships, 1)
-	headers := amqpLane.Ships[0].Headers
-	gobrickstrace.InjectIntoHeaders(amqpLane.Ctxs[0], &mapHeaderAccessor{headers: headers})
+	})
 
 	emitted, ok := headers[gobrickstrace.HeaderTraceParent].(string)
 	require.True(t, ok)
 	assert.NotEqual(t, persisted, emitted, "the persisted value must not go back on the wire")
 	assert.Equal(t, emitted, gobrickstrace.ValidateTraceParent(emitted), "the emitted traceparent is well-formed")
+}
+
+// shipAndInject relays one record and applies the AMQP client's trace injection to
+// the shipment, returning the headers that would go on the wire.
+func shipAndInject(t *testing.T, record Record) map[string]any {
+	t.Helper()
+	r, amqpLane, _ := newRelayWithLanes(&fakeStore{FetchPendingResult: []Record{record}})
+	require.NoError(t, runRelay(t, r, newFakeJobCtx(dbtesting.NewTestDB("postgresql"))))
+
+	require.Len(t, amqpLane.Ships, 1)
+	headers := amqpLane.Ships[0].Headers
+	gobrickstrace.InjectIntoHeaders(amqpLane.Ctxs[0], &mapHeaderAccessor{headers: headers})
+	return headers
 }
 
 // TestRelayMovesTheShipmentStampOntoTheShipContext is the #1340 property at the relay's own

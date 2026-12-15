@@ -224,7 +224,12 @@ func InjectIntoHeaders(ctx context.Context, headers HeaderAccessor) {
 
 	id, _ := IDFromContext(ctx)
 	if ValidateRequestID(id) == "" {
-		id = alignTraceID(EnsureTraceID(ctx), parent.traceID)
+		switch {
+		case parent.traceID != "":
+			id = parent.traceID
+		case id == "":
+			id = uuid.New().String()
+		}
 	}
 	headers.Set(HeaderXRequestID, id)
 	headers.Set(HeaderTraceParent, parent.value)
@@ -367,14 +372,4 @@ func extractTraceIDFromParent(traceparent string) string {
 		return ""
 	}
 	return splitTraceParent(traceparent).traceID
-}
-
-// alignTraceID prefers the emitted traceparent's own trace-id. It is the fallback
-// for a context with no valid id of its own. An empty parentTraceID means the
-// traceparent carried none this seam will vouch for, and the context's id stands.
-func alignTraceID(traceID, parentTraceID string) string {
-	if parentTraceID == "" {
-		return traceID
-	}
-	return parentTraceID
 }
