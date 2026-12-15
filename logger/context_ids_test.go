@@ -95,27 +95,35 @@ func TestContextIDsOnTheLine(t *testing.T) {
 		{name: "fields_before_context", want: ownWins, send: func(l Logger, ctx context.Context) {
 			l.WithFields(ownIDs).WithContext(ctx).Info().Msg("m")
 		}},
-		{name: "rebind_to_another_unit", want: lineIDValues("req-ctx-2", "1111111111111111", idsTrace, "2222222222222222"),
+		{
+			name: "rebind_to_another_unit", want: lineIDValues("req-ctx-2", "1111111111111111", idsTrace, "2222222222222222"),
 			send: func(l Logger, ctx context.Context) {
 				l.WithContext(ctx).WithContext(idsContext(t, "req-ctx-2", "1111111111111111", "2222222222222222")).Info().Msg("m")
-			}},
+			},
+		},
 		{name: "rebind_to_no_ids", want: lineIDValues("", "", "", ""), send: func(l Logger, ctx context.Context) {
 			l.WithContext(ctx).WithContext(context.Background()).Info().Msg("m")
 		}},
-		{name: "counters_only_unit_and_no_span", want: lineIDValues(idsCorrelation, "", "", ""),
+		{
+			name: "counters_only_unit_and_no_span", want: lineIDValues(idsCorrelation, "", "", ""),
 			send: func(l Logger, _ context.Context) {
 				l.WithContext(WithRequestCounters(gobrickstrace.WithTraceID(context.Background(), idsCorrelation))).Info().Msg("m")
-			}},
+			},
+		},
 		// A needle such as _id masks correlation_id and action_id; trace_id and span_id stay
 		// clear so the OTel log bridge can still correlate the line with its trace.
-		{name: "masked_from_context", sensitive: []string{"_id", "span"}, want: masked,
-			send: func(l Logger, ctx context.Context) { l.WithContext(ctx).Info().Msg("m") }},
+		{
+			name: "masked_from_context", sensitive: []string{"_id", "span"}, want: masked,
+			send: func(l Logger, ctx context.Context) { l.WithContext(ctx).Info().Msg("m") },
+		},
 		// A masked value the line sets itself, through either door, still keeps the
 		// context's value off the line.
-		{name: "masked_own_values", sensitive: []string{FieldCorrelationID, FieldActionID}, want: masked,
+		{
+			name: "masked_own_values", sensitive: []string{FieldCorrelationID, FieldActionID}, want: masked,
 			send: func(l Logger, ctx context.Context) {
 				l.WithFields(map[string]any{FieldCorrelationID: idsCorrelation}).WithContext(ctx).Info().Str(FieldActionID, idsUnitSpan).Msg("m")
-			}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
