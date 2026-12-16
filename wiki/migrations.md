@@ -18503,9 +18503,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   queries, dashboards and consumer code that compare a consumed message's `correlation_id`,
   `amqp_correlation_id`, `X-Request-ID` header or AMQP `CorrelationId`, or a publish or consume
   span's `messaging.message.conversation_id` (which reads `CorrelationId`), with a `traceparent`
-  trace-id or an OpenTelemetry `trace_id`, or that expect one of them to be 32 hex characters: `git
-  grep -nE 'CorrelationId|X-Request-ID|correlation_id' -- '*.go'` in consumer code, and the same
-  terms in the observability backend. Also find code that treats `CorrelationId` as unique per
+  trace-id or an OpenTelemetry `trace_id`, or that expect one of them to be 32 hex characters:
+  `git grep -nE 'CorrelationId|X-Request-ID|correlation_id|conversation_id' -- '*.go'` in consumer
+  code, and the same terms in the observability backend. Also find code that treats `CorrelationId` as unique per
   publish: two publishes from one request now share it, where each publish from a context with no
   inbound `traceparent` carried a freshly generated trace-id.
 - gate: always — every publish the framework prepares on the classic AMQP lane, the streams lane
