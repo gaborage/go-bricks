@@ -696,7 +696,6 @@ func (j *failingJob) wasExecuted() bool {
 	return atomic.LoadInt32(&j.executed) == 1
 }
 
-// panicJob panics during execution
 // countingJob makes one database call and one publish, as the counters see them.
 type countingJob struct{}
 
@@ -720,6 +719,7 @@ func TestJobSummaryCountsTheRunsDatabaseAndPublishCalls(t *testing.T) {
 	assert.Equal(t, int64(1), lines[0].fields["amqp_published"], "the job's publish was not counted")
 }
 
+// panicJob panics during execution
 type panicJob struct {
 	executed int32 // Use atomic int32 instead of bool
 }
