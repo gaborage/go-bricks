@@ -58,9 +58,6 @@ func TestIDIsDrawnOnceAndKept(t *testing.T) {
 	assert.Equal(t, first, unit.ID())
 }
 
-// A handler may hand its context to goroutines: whichever asks first draws the id,
-// and every goroutine gets that one. A start gate lines the callers up on fresh
-// units, so a lost race shows on most runs, not a few.
 func TestHasIDSeesTheIDWithoutDrawingIt(t *testing.T) {
 	spanned := From(Start(trace.ContextWithSpanContext(context.Background(), spanContext(t, "b7ad6b7169203331", false))))
 	fresh := From(Start(context.Background()))
@@ -73,6 +70,9 @@ func TestHasIDSeesTheIDWithoutDrawingIt(t *testing.T) {
 	assert.False(t, (*Action)(nil).HasID())
 }
 
+// A handler may hand its context to goroutines: whichever asks first draws the id,
+// and every goroutine gets that one. A start gate lines the callers up on fresh
+// units, so a lost race shows on most runs, not a few.
 func TestIDAgreesAcrossConcurrentCallers(t *testing.T) {
 	for range 50 {
 		unit := From(Start(context.Background()))

@@ -27,8 +27,8 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
    started. Its id is that span's id when a local span exists, so a handler line under a child
    span still carries the unit's id in `action_id` while `span_id` names the child. Otherwise
    (tracing off, or only a remote parent) it is a random id of the same 16-hex shape, drawn on
-   first use, so a unit whose lines are all disabled draws nothing. A remote parent never supplies it: every
-   consumer of one message would otherwise share the publisher's span id.
+   first use, so a unit whose lines are all disabled draws nothing. A remote parent never
+   supplies it: every consumer of one message would otherwise share the publisher's span id.
 2. **Every `WithContext` line carries the ids the context holds.** `correlation_id` (the request
    id in the context, `trace.IDFromContext`), `action_id`, and `trace_id`/`span_id` when a span
    is active. One rule decides each of the four keys:
