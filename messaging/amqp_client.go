@@ -464,23 +464,13 @@ func (c *AMQPClientImpl) preparePublishing(ctx context.Context, options publishO
 	// AMQP-specific: populate CorrelationId and MessageId.
 	//
 	// CorrelationId reads the id back out of the header the injection just wrote
-	// rather than deriving a second one: InjectIntoHeaders picks the id by ADR-189's
-	// carrier and context rules, and EnsureTraceID knows neither, so two derivations
-	// one call apart disagreed (#1066). The written id is not itself trusted: where the fallback cannot vouch
-	// for a trace-id it emits the context's id unjudged, which is why the guard
-	// below still runs on it.
-	//
-	// The validation seam in trace guards the framework's ingress doors, but
-	// WithTraceID and EnsureTraceID are EXPORTED — a consumer can plant any value
-	// the seam never saw. This is defense in depth rather than redundancy: the
-	// two checks answer different questions, and the cost of being wrong here is
-	// not a bad log line but a torn-down connection. amqp091's writeShortstr
-	// rejects a CorrelationId over 255 bytes, and it answers any frame-write
-	// error by shutting down the whole Connection every publisher in the process
-	// shares (ADR-070).
-	traceID, _ := accessor.Get(gobrickstrace.HeaderXRequestID).(string)
-	if gobrickstrace.ValidateRequestID(traceID) != "" {
-		publishing.CorrelationId = traceID
+	// rather than deriving a second one, which disagreed with it (#1066).
+	// InjectIntoHeaders only writes an id ValidateRequestID accepts; the check is a
+	// cheap backstop, because amqp091 answers a CorrelationId over 255 bytes by
+	// shutting down the Connection every publisher in the process shares (ADR-070).
+	requestID, _ := accessor.Get(gobrickstrace.HeaderXRequestID).(string)
+	if gobrickstrace.ValidateRequestID(requestID) != "" {
+		publishing.CorrelationId = requestID
 	}
 	if publishing.MessageId == "" {
 		publishing.MessageId = uuid.New().String()

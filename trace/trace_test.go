@@ -352,33 +352,38 @@ func TestInjectIntoHeadersDiscardsMalformedHeaderTraceParent(t *testing.T) {
 	assert.Equal(t, "aaaabbbbccccddddeeeeffff00001111", acc.Get(HeaderXRequestID))
 }
 
-// TestInjectIntoHeadersDoesNotAlignRequestIDToNonHexTraceID is the belt to the
-// braces above (#1121): WithTraceParent is exported, so a context value the
-// ingress seam never saw still reaches the alignment. Aligning on length alone
-// let 32 arbitrary bytes become the outbound X-Request-ID, which the publish
-// side then refuses — shipping an empty CorrelationId. The alignment now
-// requires the traceparent charset, so an unusable parent leaves the context's
-// own trace ID in place. The id is one ValidateRequestID refuses, so it reaches
-// the fallback rather than being kept outright (ADR-189).
-func TestInjectIntoHeadersDoesNotAlignRequestIDToNonHexTraceID(t *testing.T) {
-	ctx := WithTraceID(context.Background(), "rid abc")
-	ctx = WithTraceParent(ctx, nonHexTraceParent)
-	acc := &mapAccessor{}
-
-	InjectIntoHeaders(ctx, acc)
-
-	assert.Equal(t, "rid abc", acc.Get(HeaderXRequestID))
-}
-
-// With no context id and no usable trace-id, the fallback mints a fresh id.
+// TestInjectIntoHeadersMintsAnIDBesideANonHexTraceID is the belt to the braces
+// above (#1121): WithTraceParent is exported, so a context value the ingress
+// seam never saw still reaches the alignment. Aligning on length alone let 32
+// arbitrary bytes become the outbound X-Request-ID, which the publish side then
+// refused, shipping an empty CorrelationId. The alignment requires the
+// traceparent charset, so an unusable parent yields no trace-id, and with no
+// valid context id beside it the seam mints a fresh one (ADR-189).
 func TestInjectIntoHeadersMintsAnIDBesideANonHexTraceID(t *testing.T) {
-	acc := &mapAccessor{}
+	tests := []struct {
+		name  string
+		ctxID string
+	}{
+		{name: "no_context_id"},
+		{name: "refused_context_id", ctxID: "rid abc"},
+	}
 
-	InjectIntoHeaders(WithTraceParent(context.Background(), nonHexTraceParent), acc)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := WithTraceParent(context.Background(), nonHexTraceParent)
+			if tt.ctxID != "" {
+				ctx = WithTraceID(ctx, tt.ctxID)
+			}
+			acc := &mapAccessor{}
 
-	id, _ := acc.Get(HeaderXRequestID).(string)
-	assert.NotEmpty(t, ValidateRequestID(id))
-	assert.NotContains(t, id, "ZZZZ")
+			InjectIntoHeaders(ctx, acc)
+
+			id, _ := acc.Get(HeaderXRequestID).(string)
+			assert.NotEmpty(t, ValidateRequestID(id))
+			assert.NotEqual(t, tt.ctxID, id)
+			assert.NotContains(t, id, "ZZZZ")
+		})
+	}
 }
 
 const nonHexTraceParent = "00-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ-0011223344556677-01"

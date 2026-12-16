@@ -205,7 +205,8 @@ func extractTraceState(ctx context.Context, headers HeaderAccessor, carriedParen
 // traceparent: a pre-set traceparent ships with its pre-set id, or its own
 // trace-id when that id is not a valid string; otherwise the context's own id
 // when valid, so the two ends of a hop log one id, else the trace-id of the
-// traceparent being emitted.
+// traceparent being emitted, else a fresh id. The id written is always one
+// ValidateRequestID accepts.
 //
 // HeaderXRequestID is always written, always as a Go string: a caller needing
 // the outbound trace identity — the AMQP publish path does, for the message's
@@ -238,16 +239,13 @@ func outboundRequestID(ctx context.Context, headers HeaderAccessor, parent outbo
 		}
 		return parent.traceID
 	}
-	id, _ := IDFromContext(ctx)
-	if ValidateRequestID(id) == "" {
-		switch {
-		case parent.traceID != "":
-			id = parent.traceID
-		case id == "":
-			id = uuid.New().String()
-		}
+	if id, _ := IDFromContext(ctx); ValidateRequestID(id) != "" {
+		return id
 	}
-	return id
+	if parent.traceID != "" {
+		return parent.traceID
+	}
+	return uuid.New().String()
 }
 
 // outboundParent is the traceparent this hop will emit, with what the decision

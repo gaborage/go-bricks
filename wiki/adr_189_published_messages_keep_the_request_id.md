@@ -40,7 +40,8 @@ help either: the handler never logs it under that key.
 2. **Otherwise, align as before, byte for byte.** With no id on the context, or one
    `ValidateRequestID` refuses, `X-Request-ID` is the trace-id of the emitted `traceparent`, judged
    by `ValidateTraceParent`'s charset (ADR-070's 2026-08-28 amendment). When that `traceparent`
-   carries none, it is the context's id, or a fresh one when the context has none.
+   carries none, it is a fresh id: the seam never writes an id `ValidateRequestID` refuses, so the
+   classic lane's `CorrelationId` is never left empty.
 3. **One rule for every lane.** The three publish lanes in Context all emit through this seam, so
    each follows it. The classic lane's `CorrelationId` reads the header back (`[C60.10]`'s single
    derivation is unchanged), and the consume side already preferred a valid carrier

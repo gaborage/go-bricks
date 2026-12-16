@@ -3785,7 +3785,8 @@ None of them is exhaustive — all three are line-oriented and blind to an impor
   blanks it never saw. *(Superseded by `[C75.23]`, ADR-189: the header and the property carry
   the publishing context's own id when it is valid, so an HTTP-originated publish carries the
   request's id again; the aligned trace-id is now the fallback for a context with no valid id.
-  The single derivation and the empty-property guard described here still hold.)*
+  The single derivation and the empty-property guard described here still hold, but the
+  injection no longer writes an id the guard refuses, so the property is never left empty.)*
 - gate: always — every AMQP publish the framework prepares, the outbox relay's included. The
   native streams publisher sets no `CorrelationId` and is untouched.
 - apply: nothing in your code. Repoint any consumer-side join, dedup key or saved query that
@@ -18516,8 +18517,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `X-Request-ID` preset beside it when that is a string `ValidateRequestID` accepts, otherwise its
   trace-id. The classic lane's `CorrelationId` reads the header back, so it follows.
   **Unchanged**: the `traceparent` and `tracestate` emitted, the overwrite of a pre-set
-  `X-Request-ID` header with no valid pre-set `traceparent` beside it, the empty
-  `CorrelationId` for an id `ValidateRequestID` refuses, and the consume-side extraction.
+  `X-Request-ID` header with no valid pre-set `traceparent` beside it, and the consume-side
+  extraction. A context id `ValidateRequestID` refuses, beside a `traceparent` with no usable
+  trace-id, now ships a fresh id, where it shipped unchanged in the header and left
+  `CorrelationId` empty.
   Supersedes the aligned value of `[C60.10]`.
 - before: on v0.74.0, a POST handler serving `X-Request-ID: order-42` logged
   `correlation_id=order-42`, published a message whose `X-Request-ID` (and `CorrelationId`) was

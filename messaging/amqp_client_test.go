@@ -862,9 +862,8 @@ func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 		{name: "consume_derived_ctx", ctx: consumeDerived, wantID: inboundTrace},
 		{name: "bare_ctx", ctx: context.Background()},
 		// An id the seam would refuse is replaced by the trace-id rather than
-		// emptying the property; the guard itself is exercised by
-		// TestPreparePublishingRefusesAnUnvalidatedCorrelationID, which defeats the
-		// fallback to reach it.
+		// emptying the property; with no trace-id to fall back on, see
+		// TestPreparePublishingReplacesAnUnvalidatedRequestID.
 		{name: "invalid_ctx_id_falls_back_to_trace_id", ctx: gobrickstrace.WithTraceID(context.Background(), strings.Repeat("a", 256))},
 	}
 
@@ -891,54 +890,41 @@ func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 	}
 }
 
-// ADR-070's guard outlives the single-derivation fix. CorrelationId is an AMQP
-// shortstr and amqp091 answers an oversized one by tearing down the Connection
-// every publisher in the process shares, so the property refuses what the seam
-// refuses while the header, a longstr field, still carries it.
+// ADR-070's guard on CorrelationId, an AMQP shortstr, still runs, but the
+// injection no longer hands it an id it would refuse: amqp091 answers an
+// oversized shortstr by tearing down the Connection every publisher in the
+// process shares, and an empty property left consumers nothing to join on.
 //
 // #1121 closed the HEADER door — a caller-supplied traceparent in
 // options.Headers is now validated before it is reused — so both shapes below
-// reach the guard through the door that is still open by design: WithTraceParent
-// is exported, and a context value the ingress seam never saw is taken as-is.
-func TestPreparePublishingRefusesAnUnvalidatedCorrelationID(t *testing.T) {
+// arrive through the door that is still open by design: WithTraceParent is
+// exported, and a context value the ingress seam never saw is taken as-is.
+// Neither traceparent yields a trace-id and the context id is refused, so the
+// publish carries a fresh id in both the header and the property.
+func TestPreparePublishingReplacesAnUnvalidatedRequestID(t *testing.T) {
 	oversized := strings.Repeat("a", 256)
-	nonHexTraceID := strings.Repeat("!", 32)
 
 	tests := []struct {
 		name        string
-		ctxTraceID  string
 		traceparent string
-		wantHeader  string
 	}{
-		// A malformed traceparent yields no trace-id, so the alignment falls back
-		// to the context's own id — here one past the 255-byte shortstr ceiling.
-		{
-			name:        "alignment_falls_back_to_an_oversized_context_id",
-			ctxTraceID:  oversized,
-			traceparent: "00-zzzz-1234567890123456-01",
-			wantHeader:  oversized,
-		},
-		// A trace-id of the right LENGTH but the wrong charset no longer aligns:
-		// the extraction requires hex, so the alignment falls back to the
-		// context's id — which the guard then refuses on its own merits. This is
-		// the shape that keeps the guard from being dead code.
-		{
-			name:        "alignment_refuses_a_non_hex_trace_id",
-			ctxTraceID:  oversized,
-			traceparent: "00-" + nonHexTraceID + "-1234567890123456-01",
-			wantHeader:  oversized,
-		},
+		{name: "malformed_traceparent", traceparent: "00-zzzz-1234567890123456-01"},
+		// Right LENGTH, wrong charset: the extraction requires hex, so it yields
+		// no trace-id either.
+		{name: "non_hex_trace_id", traceparent: "00-" + strings.Repeat("!", 32) + "-1234567890123456-01"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := gobrickstrace.WithTraceID(context.Background(), tt.ctxTraceID)
+			ctx := gobrickstrace.WithTraceID(context.Background(), oversized)
 			ctx = gobrickstrace.WithTraceParent(ctx, tt.traceparent)
 
 			pub := (&AMQPClientImpl{}).preparePublishing(ctx, publishOptions{}, []byte(testMessageBody))
 
-			assert.Empty(t, pub.CorrelationId, "an id the seam refuses never reaches the shortstr")
-			assert.Equal(t, tt.wantHeader, pub.Headers[gobrickstrace.HeaderXRequestID])
+			header, _ := pub.Headers[gobrickstrace.HeaderXRequestID].(string)
+			assert.NotEqual(t, oversized, header, "an id the seam refuses never ships")
+			assert.NotEmpty(t, gobrickstrace.ValidateRequestID(header), "the fresh id is a valid request id")
+			assert.Equal(t, header, pub.CorrelationId, "header and property carry the same id")
 		})
 	}
 }
