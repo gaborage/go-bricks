@@ -3695,10 +3695,12 @@ None of them is exhaustive — all three are line-oriented and blind to an impor
   1. **Oversized `X-Request-ID`.** Header `X-Request-ID` = 300 characters (the bound is
      `^[A-Za-z0-9_-]{1,128}$`), no `traceparent`. Expect the consumer's `correlation_id` to be
      a fresh UUID, NOT the sent value, and the outbound publish to carry a short valid id in
-     `X-Request-ID` rather than the 300-character string. Do not expect the logged UUID there
-     verbatim: `InjectIntoHeaders` aligns the outbound id to the outbound `traceparent`, so it
-     emits that traceparent's 32-hex trace-id. The assertion is that the oversized value is
-     gone, not which valid id replaced it. Before this change the oversized value reached
+     `X-Request-ID` rather than the 300-character string. Which valid id replaced it depends on
+     the version under test: before v0.75.0 `InjectIntoHeaders` aligns the outbound id to the
+     outbound `traceparent`, so it emits that traceparent's 32-hex trace-id; from v0.75.0
+     ([C75.23]) it emits the logged UUID, the consumer's valid context id, unless the publish's
+     own headers pre-set a valid `traceparent`. Either way the assertion is that the oversized
+     value is gone. Before this change the oversized value reached
      `amqp.Publishing.CorrelationId`, which amqp091 refuses over 255 bytes, tearing down the
      shared connection on the next publish.
   2. **Malformed `traceparent`.** Header `traceparent` =
@@ -4794,9 +4796,10 @@ None of them is exhaustive — all three are line-oriented and blind to an impor
 
      If the service also publishes, point the request at a handler that performs one
      downstream publish and additionally expect a published message whose `traceparent` is
-     likewise minted, an `X-Request-ID` equal to the request's own id (the `X-Request-ID` the
-     response carries, whether you sent one or the server minted it; [C75.23], ADR-189 — before
-     v0.75.0 it was that minted traceparent's 32-hex trace-id), and, on a classic AMQP publish,
+     likewise minted, an `X-Request-ID` that depends on the version under test — before v0.75.0
+     that minted traceparent's 32-hex trace-id, and from v0.75.0 ([C75.23], ADR-189) the
+     request's own id, the `X-Request-ID` the response carries, whether you sent one or the
+     server minted it — and, on a classic AMQP publish,
      a POPULATED `CorrelationId` (the streams publisher sets none) — before this change the
      aligned id was 32 exclamation marks, which the publish-side guard refused, so
      `CorrelationId` shipped empty.
