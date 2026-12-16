@@ -146,14 +146,15 @@ func (l *ZeroLogger) WithFields(fields map[string]any) Logger {
 func marshalNilErrors(fields map[string]any) {
 	for key, value := range fields {
 		if err, ok := value.(error); ok && isNilPointer(err) {
-			fields[key] = marshalNilError(err)
+			fields[key] = marshalError(err)
 		}
 	}
 }
 
-// marshalNilError calls ErrorMarshalFunc once and hands Fields a value it
-// renders as zerolog's error arm would, so Fields never calls it again.
-func marshalNilError(err error) any {
+// marshalError calls ErrorMarshalFunc once and returns what zerolog's AnErr would
+// write for err: nil for no field, else a string, an object or raw JSON, which
+// Fields and Interface render without calling ErrorMarshalFunc again.
+func marshalError(err error) any {
 	marshaled := zerolog.ErrorMarshalFunc(err)
 	if marshaled == nil {
 		return nil

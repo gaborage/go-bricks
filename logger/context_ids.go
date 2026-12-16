@@ -19,6 +19,21 @@ type lineIDs struct {
 	span        trace.SpanID
 }
 
+// supplies reports whether fillIDs has a value to write for the id key k.
+func (ids *lineIDs) supplies(k idKeys) bool {
+	switch k {
+	case idCorrelation:
+		return ids.correlation != ""
+	case idAction:
+		return ids.action.IsValid()
+	case idTrace:
+		return ids.trace.IsValid()
+	case idSpan:
+		return ids.span.IsValid()
+	}
+	return false
+}
+
 func idsFromContext(ctx context.Context) lineIDs {
 	ids := lineIDs{action: action.From(ctx).ID()}
 	ids.correlation, _ = gobrickstrace.IDFromContext(ctx)

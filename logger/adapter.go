@@ -2,6 +2,7 @@
 package logger
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -60,8 +61,40 @@ func (lea *LogEventAdapter) Err(err error) LogEvent {
 	if err != nil && lea.event != nil && lea.filter != nil && lea.rewriteErr(err) {
 		return lea
 	}
+	if lea.event != nil && lea.ids.supplies(idKeyOf(zerolog.ErrorFieldName)) {
+		lea.errUnderIDKey(err)
+		return lea
+	}
 	lea.event = lea.event.Err(err)
 	return lea
+}
+
+// claimErrorField records the error field as the line's own when an application
+// has named zerolog's error field after an id key, so fillIDs does not add the
+// context's value beside the error.
+func (lea *LogEventAdapter) claimErrorField() {
+	lea.set |= idKeyOf(zerolog.ErrorFieldName)
+}
+
+// errUnderIDKey writes Err's field when an application has named zerolog's error
+// field after an id key the bound context supplies. It calls ErrorMarshalFunc once,
+// through marshalError, and claims the key exactly when a field is written, so
+// fillIDs neither repeats the key nor drops the context's value from a line whose
+// error wrote nothing. It writes no stack field, which only a zerolog logger with
+// Stack() enabled would add: the framework never enables it, and a zerolog logger
+// put in the context gets no ids, so it never reaches here.
+func (lea *LogEventAdapter) errUnderIDKey(err error) {
+	switch value := marshalError(err).(type) {
+	case nil:
+		return
+	case string:
+		lea.event = lea.event.Str(zerolog.ErrorFieldName, value)
+	case json.RawMessage:
+		lea.event = lea.event.RawJSON(zerolog.ErrorFieldName, value)
+	default: // an object: Interface renders a LogObjectMarshaler as one
+		lea.event = lea.event.Interface(zerolog.ErrorFieldName, value)
+	}
+	lea.claimErrorField()
 }
 
 // rewriteErr writes Err's field itself when a redactor is set or "error" is a
@@ -82,6 +115,7 @@ func (lea *LogEventAdapter) rewriteErr(err error) bool {
 		if masked, hit := lea.filter.maskField(zerolog.ErrorFieldName, redacted); hit {
 			redacted = masked
 		}
+		lea.claimErrorField()
 		lea.event = lea.event.Str(zerolog.ErrorFieldName, redacted)
 		return true
 	}
@@ -93,6 +127,7 @@ func (lea *LogEventAdapter) rewriteErr(err error) bool {
 	// configuration, where "error" is not a needle, keeps its byte-identical
 	// rendering and its ErrorMarshalFunc.
 	if sensitive {
+		lea.claimErrorField()
 		lea.event = lea.event.Str(zerolog.ErrorFieldName, lea.filter.maskString(err.Error()))
 		return true
 	}

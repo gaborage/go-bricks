@@ -3,6 +3,8 @@ package logger
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -197,6 +199,100 @@ func TestContextIDsYieldToTheLinesOwnValueForEverySetter(t *testing.T) {
 		}
 	}
 	assert.GreaterOrEqual(t, setters, 8, "Str, Int, Int64, Uint64, Dur, Interface, Bytes, Bool")
+}
+
+// An application may set zerolog.ErrorFieldName to an id key. Whatever Err writes
+// under it, on the plain, masked or redacted path, is then the line's own value and
+// the context's is not written beside it; an Err that writes no field leaves the
+// context's value in place.
+func TestContextIDsYieldToAnErrorFieldNamedAfterAnIDKey(t *testing.T) {
+	mask := func(cfg *FilterConfig, key string) { cfg.SensitiveFields = append(cfg.SensitiveFields, key) }
+	redact := func(cfg *FilterConfig, _ string) { cfg.ErrorRedactor = func(error) string { return idsAppValue } }
+	tests := []struct {
+		name      string
+		err       error
+		configure func(cfg *FilterConfig, key string)
+		marshal   func(error) any // a custom zerolog.ErrorMarshalFunc
+		own       string          // the value Err leaves under the key; "" keeps the context's
+	}{
+		{name: "plain", err: errors.New(idsAppValue), own: idsAppValue},
+		{name: "masked", err: errors.New(idsAppValue), configure: mask, own: DefaultMaskValue},
+		{name: "redacted", err: errors.New(idsAppValue), configure: redact, own: idsAppValue},
+		{name: "nil_error", err: nil},
+		{name: "typed_nil_error", err: errTypedNil},
+		// A custom marshaler decides on zerolog's plain path: it can write a field for a
+		// nil or typed-nil error, or none for a real one.
+		{name: "marshaled_nil_error", err: nil, marshal: func(error) any { return idsAppValue }, own: idsAppValue},
+		{name: "marshaled_typed_nil_error", err: errTypedNil, marshal: func(error) any { return idsAppValue }, own: idsAppValue},
+		{name: "marshaler_drops_the_error", err: errors.New(idsAppValue), marshal: func(error) any { return nil }},
+	}
+	for _, key := range idKeyNames {
+		for _, tt := range tests {
+			t.Run(key+"_"+tt.name, func(t *testing.T) {
+				calls := 0
+				marshal := tt.marshal
+				if marshal == nil {
+					marshal = zerolog.ErrorMarshalFunc
+				}
+				setZerologErrorField(t, key, func(err error) any { calls++; return marshal(err) })
+				cfg := DefaultFilterConfig()
+				if tt.configure != nil {
+					tt.configure(cfg, key)
+				}
+				l, buf := newFilteredEventLogger(t, cfg)
+
+				l.WithContext(idsContext(t, idsCorrelation, idsUnitSpan, idsChildSpan)).Info().Err(tt.err).Msg("m")
+
+				want := maps.Clone(contextIDValues)
+				if tt.own != "" {
+					want[key] = tt.own
+				}
+				assertLineIDs(t, buf.String(), want)
+				assert.LessOrEqual(t, calls, 1, "ErrorMarshalFunc should run at most once per Err")
+			})
+		}
+	}
+}
+
+// A marshaler may turn even a typed-nil error into an object; Err writes it under
+// the id-named field once, and the context's value is not written beside it.
+func TestContextIDsYieldToAnObjectErrorFieldNamedAfterAnIDKey(t *testing.T) {
+	for _, key := range idKeyNames {
+		t.Run(key, func(t *testing.T) {
+			setZerologErrorField(t, key, func(error) any { return objectError{} })
+			l, buf := newFilteredEventLogger(t, DefaultFilterConfig())
+
+			l.WithContext(idsContext(t, idsCorrelation, idsUnitSpan, idsChildSpan)).Info().Err(errTypedNil).Msg("m")
+
+			out := buf.String()
+			assert.Equal(t, 1, strings.Count(out, `"`+key+`":`), "%s must appear exactly once: %s", key, out)
+			assert.Contains(t, out, `"`+key+`":{"code":"x"}`)
+		})
+	}
+}
+
+// A line with no ids bound leaves Err to zerolog, which writes the field as before.
+func TestUnboundLineLeavesAnIDNamedErrorFieldToZerolog(t *testing.T) {
+	for _, key := range idKeyNames {
+		t.Run(key, func(t *testing.T) {
+			setZerologErrorField(t, key, zerolog.ErrorMarshalFunc)
+			l, buf := newFilteredEventLogger(t, DefaultFilterConfig())
+
+			l.Info().Err(errors.New(idsAppValue)).Msg("m")
+
+			assert.Equal(t, 1, strings.Count(buf.String(), `"`+key+`":"`+idsAppValue+`"`), buf.String())
+		})
+	}
+}
+
+// setZerologErrorField names zerolog's error field and installs marshal as its
+// ErrorMarshalFunc for the rest of the test.
+func setZerologErrorField(t *testing.T, name string, marshal func(error) any) {
+	t.Helper()
+	previous := zerolog.ErrorFieldName
+	t.Cleanup(func() { zerolog.ErrorFieldName = previous })
+	zerolog.ErrorFieldName = name
+	swapErrorMarshalFunc(t, marshal)
 }
 
 func TestWithOTelProviderKeepsTheBoundIDsAndOwnedKeys(t *testing.T) {
