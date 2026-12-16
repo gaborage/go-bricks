@@ -1124,7 +1124,8 @@ func TestWithOTelProviderDisableStdoutModes(t *testing.T) {
 	}
 }
 
-// TestWithContext_TraceCorrelation tests automatic injection of trace_id and span_id
+// TestWithContextTraceCorrelation tests that a bound logger writes the span's trace_id
+// and span_id. It rebinds the bound logger's output, keeping the ids WithContext found.
 func TestWithContextTraceCorrelation(t *testing.T) {
 	logger := New("info", false)
 
@@ -1133,22 +1134,19 @@ func TestWithContextTraceCorrelation(t *testing.T) {
 	spanIDHex := "0123456789abcdef"
 	ctx := createContextWithSpan(t, traceIDHex, spanIDHex)
 
-	// Get logger with context
-	contextLogger := logger.WithContext(ctx)
-
-	// Capture output
+	// Get logger with context, then send its lines to a buffer
 	var buf bytes.Buffer
-	zl := contextLogger.(*ZeroLogger).zlog
-	newZLog := zl.Output(&buf)
-	testLogger := &ZeroLogger{zlog: &newZLog, filter: contextLogger.(*ZeroLogger).filter, pretty: false}
+	testLogger := *logger.WithContext(ctx).(*ZeroLogger)
+	newZLog := testLogger.zlog.Output(&buf)
+	testLogger.zlog = &newZLog
 
 	// Log a message
 	testLogger.Info().Msg(testMessage)
 
 	// Verify trace_id and span_id are in output
 	output := buf.String()
-	assert.Contains(t, output, traceIDHex, "Should include trace_id")
-	assert.Contains(t, output, spanIDHex, "Should include span_id")
+	assert.Contains(t, output, `"trace_id":"`+traceIDHex+`"`, "Should include trace_id")
+	assert.Contains(t, output, `"span_id":"`+spanIDHex+`"`, "Should include span_id")
 	assert.Contains(t, output, testMessage, "Should include message")
 }
 

@@ -4417,7 +4417,9 @@ func TestRegistryProcessMessagePerDeliveryLoggerAllocs(t *testing.T) {
 	// meter/tracer globals), and to 23.0 once the lane stopped boxing its header carrier
 	// and building the metric destination through fmt. Each delivery now starts its own
 	// unit of work (internal/action, one context node): 29.0 -> 30.0 run alone, and 38.0
-	// -> 38.0-39.0 in the full -race package run.
+	// -> 38.0-39.0 in the full -race package run. ADR-190 then made binding the logger
+	// under a live span (which an earlier test leaves) one allocation instead of three:
+	// 36.0-37.0 there.
 	assert.Less(t, stampsOff, 42.0, "the per-delivery WithFields layer is back")
 
 	// The stamp's own cost is asserted as a DELTA, not an absolute: both figures move

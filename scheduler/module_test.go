@@ -210,21 +210,24 @@ func TestJobPanicMetricCarriesExemplarNamingTheJobSpan(t *testing.T) {
 
 // TestJobPanicLogCarriesTraceCorrelation pins the stack-trace line to the job
 // trace. It is the artifact an operator pivots to from the exemplar, and it used
-// to be the one line in the traced region logged without correlation.
+// to be the one line in the traced region logged without correlation. Its action_id
+// is the job.execute span's id: the run is its unit of work.
 func TestJobPanicLogCarriesTraceCorrelation(t *testing.T) {
-	var recorded trace.TraceID
+	var recorded trace.SpanContext
 
 	out := captureStdout(t, func() {
 		module, tp, _ := newTracedMeteredScheduler(t)
 
 		runJobOnce(module, "panic-correlation-job", &panicJob{})
 
-		recorded = jobExecuteSpan(t, tp).SpanContext.TraceID()
+		recorded = jobExecuteSpan(t, tp).SpanContext
 	})
 
 	panicLine := logLineWith(t, out, "Job panicked - recovered and marked as failed")
-	assert.Contains(t, panicLine, `"trace_id":"`+recorded.String()+`"`,
+	assert.Contains(t, panicLine, `"trace_id":"`+recorded.TraceID().String()+`"`,
 		"the stack-trace line must carry the job's trace, like the summary line does")
+	assert.Contains(t, panicLine, `"action_id":"`+recorded.SpanID().String()+`"`,
+		"the stack-trace line must name the job run as its unit of work")
 }
 
 // TestJobExecutionPanicEmitsActionLogSummary verifies that a panicking job still emits
