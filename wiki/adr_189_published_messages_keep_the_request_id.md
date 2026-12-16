@@ -88,7 +88,9 @@ only beside the `traceparent` it annotates. The rest of what is unchanged is lis
   `correlation_id` are the publishing context's id. A query, dedup key or test that expected them
   to equal the `traceparent`'s trace-id must read the `traceparent` instead.
 - A handler's log line and the log line of a consumer of a message it published share one
-  `correlation_id`, on all three lanes, the outbox relay included.
+  `correlation_id`, on all three lanes, the outbox relay included, unless the handler's own
+  headers or properties pre-set a valid `traceparent`: that carrier brings its own id (Decision
+  4), so the consumer logs its valid pre-set `X-Request-ID`, or else its trace-id.
 - A consumer that republishes keeps the id it consumed: its context id is the carrier's valid
   `X-Request-ID`, so the id survives every hop.
 - Two publishes from one request now share one `CorrelationId`, where each publish from a context

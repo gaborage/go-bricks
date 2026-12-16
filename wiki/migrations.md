@@ -18508,7 +18508,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gate: always — every publish the framework prepares on the classic AMQP lane, the streams lane
   and the outbox relay, from a context carrying a valid id, which is every publish out of an HTTP
   handler. Only a join or query that matches a consumed message's id to a trace-id, or assumes
-  its shape, needs work; one on `correlation_id` now matches across the hop.
+  its shape, needs work; one on `correlation_id` now matches across the hop, except where the
+  publisher's own headers or properties pre-set a valid `traceparent`, which brings its own id
+  (see scope).
 - scope: `trace.InjectIntoHeaders`, the emit seam of the classic AMQP publish, the streams
   publisher and the outbox (persisted into the row, rehydrated by the relay). It writes
   `X-Request-ID` as the context's own id when `ValidateRequestID` accepts it, and otherwise as the

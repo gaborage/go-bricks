@@ -183,7 +183,8 @@ Outbox publishes are **trace-equivalent to direct AMQP publishes**: the W3C trac
 context (`traceparent` / `X-Request-ID`, plus `tracestate` when the inbound
 request carries it) is propagated end-to-end so one id spans the originating HTTP
 request, the persisted outbox row, and the downstream consumer's per-message log.
-The handler and the consumer log the same `correlation_id`
+The handler and the consumer log the same `correlation_id`, unless the event's own
+`Headers` pre-set a valid `traceparent`, which brings its own id
 ([ADR-189](adr_189_published_messages_keep_the_request_id.md)).
 
 This requires capture at two points, because the relay runs as a *detached*
