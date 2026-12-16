@@ -92,9 +92,14 @@ only beside the `traceparent` it annotates. The rest of what is unchanged is lis
 - A consumer that republishes keeps the id it consumed: its context id is the carrier's valid
   `X-Request-ID`, so the id survives every hop.
 - Two publishes from one request now share one `CorrelationId`, where each publish from a context
-  with no inbound `traceparent` carried a freshly generated trace-id. Code that matches replies or
-  deduplicates on `CorrelationId` per publish must key on a per-message id instead: `Metadata.DedupKey()` (the outbox event-id stamp, otherwise `MessageId`); a direct streams publish sets neither, so it needs its own id in a header or the payload. The framework's own confirm,
-  return and dedup matching never keyed on `CorrelationId`.
+  with no inbound `traceparent` carried a freshly generated trace-id, so code that relied on
+  `CorrelationId` being unique per publish needs a per-message id instead. To deduplicate on the
+  classic lane, use `Metadata.DedupKey()` (the outbox event-id stamp, otherwise `MessageId`). To
+  match a reply to its request, the requester sends its own per-request id in a header or the
+  payload and the replier echoes it back: a reply's `DedupKey()` names the reply, not the request.
+  A streams handler gets no `Metadata`, so on that lane the publisher puts its own id in a header
+  or the payload for either use. The framework's own confirm, return and dedup matching never
+  keyed on `CorrelationId`.
 
 ## References
 
