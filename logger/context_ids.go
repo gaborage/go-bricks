@@ -9,23 +9,31 @@ import (
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
-// lineIDs are the ids WithContext found in its context. The three OTel-shaped
-// ids stay raw and are hex-encoded straight into the line, so binding a logger
-// allocates no id strings.
+// lineIDs are the ids WithContext found in its context, resolved once per bind,
+// so a line pays no masking decision for them. trace and span stay raw and are
+// hex-encoded straight into the line. unit is asked for its id only when an
+// enabled line writes action_id, so a unit with no span draws its random id on
+// first use, not at bind.
 type lineIDs struct {
-	correlation string
-	action      trace.SpanID
-	trace       trace.TraceID
-	span        trace.SpanID
+	unit *action.Action
+	// correlation is what the line writes for correlation_id: the context's
+	// value, or the mask when a needle matches the key. A non-nil
+	// correlationPayload replaces it: the opaque-payload door took the value
+	// (ADR-086), and that door never hands back nil.
+	correlation        string
+	correlationPayload any
+	trace              trace.TraceID
+	span               trace.SpanID
 }
 
-// supplies reports whether fillIDs has a value to write for the id key k.
+// supplies reports whether fillIDs has a value to write for the id key k. Asking
+// about action_id draws the unit's id when it has none yet.
 func (ids *lineIDs) supplies(k idKeys) bool {
 	switch k {
 	case idCorrelation:
 		return ids.correlation != ""
 	case idAction:
-		return ids.action.IsValid()
+		return ids.unit.ID().IsValid()
 	case idTrace:
 		return ids.trace.IsValid()
 	case idSpan:
@@ -34,9 +42,17 @@ func (ids *lineIDs) supplies(k idKeys) bool {
 	return false
 }
 
-func idsFromContext(ctx context.Context) lineIDs {
-	ids := lineIDs{action: action.From(ctx).ID()}
+func idsFromContext(ctx context.Context, f *SensitiveDataFilter) lineIDs {
+	ids := lineIDs{unit: action.From(ctx)}
 	ids.correlation, _ = gobrickstrace.IDFromContext(ctx)
+	if ids.correlation != "" {
+		// The name decides first, and alone, as in LogEventAdapter.Str.
+		if f.masksID(idCorrelation) {
+			ids.correlation = f.maskString(ids.correlation)
+		} else {
+			ids.correlationPayload, _ = opaquePayloadValue(f, ids.correlation)
+		}
+	}
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		ids.trace, ids.span = sc.TraceID(), sc.SpanID()
 	}
@@ -79,25 +95,43 @@ func idKeysOf(fields map[string]any) idKeys {
 
 // fillIDs writes each id the bound context supplied and the line does not carry
 // yet, once, just before the line is sent: a value the line set itself wins.
-// correlation_id and action_id pass the same name masking as any other field;
-// trace_id and span_id never do, as when they were bound with zerolog's With(), so
-// no needle can cut a line off from its trace in the OTel log bridge.
+// correlation_id and action_id are masked when a needle matches the key;
+// trace_id and span_id never are (ADR-190).
 func (lea *LogEventAdapter) fillIDs() {
 	if !lea.event.Enabled() {
 		return
 	}
-	if lea.ids.correlation != "" && lea.set&idCorrelation == 0 {
-		lea.Str(FieldCorrelationID, lea.ids.correlation)
+	ids := &lea.log.ids
+	if ids.correlation != "" && lea.set&idCorrelation == 0 {
+		lea.fillCorrelationID(ids)
 	}
-	if lea.ids.action.IsValid() && lea.set&idAction == 0 {
-		if _, masked := lea.maskIfSensitive(FieldActionID); !masked {
-			lea.event = lea.event.Hex(FieldActionID, lea.ids.action[:])
-		}
+	if lea.set&idAction == 0 {
+		lea.fillActionID(ids)
 	}
-	if lea.ids.trace.IsValid() && lea.set&idTrace == 0 {
-		lea.event = lea.event.Hex(FieldTraceID, lea.ids.trace[:])
+	if ids.trace.IsValid() && lea.set&idTrace == 0 {
+		lea.event = lea.event.Hex(FieldTraceID, ids.trace[:])
 	}
-	if lea.ids.span.IsValid() && lea.set&idSpan == 0 {
-		lea.event = lea.event.Hex(FieldSpanID, lea.ids.span[:])
+	if ids.span.IsValid() && lea.set&idSpan == 0 {
+		lea.event = lea.event.Hex(FieldSpanID, ids.span[:])
 	}
+}
+
+func (lea *LogEventAdapter) fillCorrelationID(ids *lineIDs) {
+	if ids.correlationPayload != nil {
+		lea.event = lea.event.Interface(FieldCorrelationID, ids.correlationPayload)
+		return
+	}
+	lea.event = lea.event.Str(FieldCorrelationID, ids.correlation)
+}
+
+func (lea *LogEventAdapter) fillActionID(ids *lineIDs) {
+	id := ids.unit.ID()
+	if !id.IsValid() {
+		return
+	}
+	if lea.log.filter.masksID(idAction) {
+		lea.event = lea.event.Interface(FieldActionID, lea.log.filter.config.MaskValue)
+		return
+	}
+	lea.event = lea.event.Hex(FieldActionID, id[:])
 }

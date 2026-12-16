@@ -94,6 +94,11 @@ func (a *Action) ID() trace.SpanID {
 	return id
 }
 
+// HasID reports whether the unit holds its id yet, its span's or one ID drew, without drawing one.
+func (a *Action) HasID() bool {
+	return a != nil && a.id.Load() != 0
+}
+
 // mint draws a non-zero id. It must be unique, not secret: the OTel SDK's own
 // span ids come from math/rand too.
 func mint() uint64 {

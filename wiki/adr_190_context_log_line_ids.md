@@ -27,8 +27,8 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
    started. Its id is that span's id when a local span exists, so a handler line under a child
    span still carries the unit's id in `action_id` while `span_id` names the child. Otherwise
    (tracing off, or only a remote parent) it is a random id of the same 16-hex shape, drawn on
-   first use, so a unit no line binds draws nothing. A remote parent never supplies it: every
-   consumer of one message would otherwise share the publisher's span id.
+   first use, so a unit whose lines are all disabled draws nothing. A remote parent never
+   supplies it: every consumer of one message would otherwise share the publisher's span id.
 2. **Every `WithContext` line carries the ids the context holds.** `correlation_id` (the request
    id in the context, `trace.IDFromContext`), `action_id`, and `trace_id`/`span_id` when a span
    is active. One rule decides each of the four keys:
@@ -76,12 +76,16 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
 - A handler's context-bound lines join the access line, and the consumer's lines, on
   `correlation_id`, with tracing on or off; `action_id` tells the request's lines from the
   consumer's.
-- Binding a logger under an active span takes about 80 ns and one allocation, where the old
-  `With()` binding took 180 ns and three allocations (656 B) for a logger context and two id
-  strings. A bound line costs about 250 ns where it cost about 70 ns: it encodes the ids it now
-  carries, and runs the name filter on `correlation_id` and `action_id` and the payload door on
-  `correlation_id` for every line. Every line's event, bound or not, carries the bound ids, so it
-  grows from 32 to 96 B. Measured on one developer machine.
+- Binding a logger is one 96-byte allocation with or without a span, and takes about 90 ns. The
+  old binding took 40 ns without a span, and 180 ns and three allocations (656 B) under one, for a
+  logger context and two id strings from `With()`. The masking decisions for `correlation_id` and
+  `action_id` are made once per filter, and the correlation id passes the payload door once per
+  bind, so a line repeats neither. A bound line costs about 100 ns without a span and 130 ns under
+  one, against 70 ns before, which is the time spent encoding the ids it now carries. An unbound
+  line keeps its cost, and its one event allocation shrinks from 32 to 24 B. Measured on one
+  developer machine.
+- A bound logger holds its unit of work, and so the unit's context, for as long as the logger
+  lives.
 - The pinned request rows do not move (their logger double ignores the context); the
   per-delivery number falls where a tracer is live.
 
