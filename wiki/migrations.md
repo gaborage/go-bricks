@@ -3800,7 +3800,9 @@ None of them is exhaustive — all three are line-oriented and blind to an impor
   header and the `traceparent`'s trace-id are one string. Before this change the property held
   the request's UUID while the header held the trace-id. Then repeat with a `traceparent`
   whose trace-id field is 32 non-hex characters — `00-` plus 32 `!` — and expect the header and
-  the `traceparent` to carry it while `CorrelationId` is EMPTY.
+  the `traceparent` to carry it while `CorrelationId` is EMPTY. *(Both probes describe v0.60.0:
+  since `[C75.23]` the one string is the request's own id rather than the trace-id, and a
+  malformed `traceparent` is dropped at ingress (`[C60.17]`), so verify with `[C75.23]`'s probe.)*
 - ref: [ADR-070](adr_070_inbound_trace_identifier_validation.md) ·
   `messaging/amqp_client.go` (`preparePublishing`) · `trace/trace.go` (`InjectIntoHeaders`)
 
@@ -4791,9 +4793,11 @@ None of them is exhaustive — all three are line-oriented and blind to an impor
 
      If the service also publishes, point the request at a handler that performs one
      downstream publish and additionally expect a published message whose `traceparent` is
-     likewise minted, an `X-Request-ID` equal to that minted traceparent's 32-hex trace-id,
-     and a POPULATED `CorrelationId` — before this change the aligned id was 32 exclamation
-     marks, which the publish-side guard refused, so `CorrelationId` shipped empty.
+     likewise minted, an `X-Request-ID` equal to the request's own id (the `X-Request-ID` the
+     response carries, whether you sent one or the server minted it; [C75.23], ADR-189 — before
+     v0.75.0 it was that minted traceparent's 32-hex trace-id), and a POPULATED `CorrelationId`
+     — before this change the aligned id was 32 exclamation marks, which the publish-side guard
+     refused, so `CorrelationId` shipped empty.
 
      Repeat both with a valid `traceparent` and confirm it propagates end to end unchanged.
   2. **AMQP delivery identity.** Publish to a consumed queue with `correlation_id` set to
@@ -18504,10 +18508,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `amqp_correlation_id`, `X-Request-ID` header or AMQP `CorrelationId`, or a publish or consume
   span's `messaging.message.conversation_id` (which reads `CorrelationId`), with a `traceparent`
   trace-id or an OpenTelemetry `trace_id`, or that expect one of them to be 32 hex characters:
-  `git grep -nE 'CorrelationId|X-Request-ID|correlation_id|conversation_id' -- '*.go'` in consumer
-  code, and the same terms in the observability backend. Also find code that treats `CorrelationId` as unique per
-  publish: two publishes from one request now share it, where each publish from a context with no
-  inbound `traceparent` carried a freshly generated trace-id.
+  `git grep -nE 'CorrelationId|X-Request-ID|HeaderXRequestID|correlation_id|conversation_id' -- '*.go'`
+  in consumer code, and the same terms in the observability backend. Also find code that treats
+  `CorrelationId` as unique per publish: two publishes from one request now share it, where each
+  publish from a context with no inbound `traceparent` carried a freshly generated trace-id.
 - gate: always — every publish the framework prepares on the classic AMQP lane, the streams lane
   and the outbox relay, from a context carrying a valid id, which is every publish out of an HTTP
   handler. Only a join or query that matches a consumed message's id to a trace-id or assumes
