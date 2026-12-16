@@ -129,6 +129,9 @@ type SensitiveDataFilter struct {
 	// list is a snapshot: mutating the caller's FilterConfig.SensitiveFields
 	// after NewSensitiveDataFilter returns has no effect.
 	needles *loweredNeedles
+	// maskedIDs is which of the context id keys the needles mask. The key names
+	// are fixed and the needles a snapshot, so the answer is too (ADR-190).
+	maskedIDs idKeys
 }
 
 // NewSensitiveDataFilter creates a new filter with the given configuration
@@ -144,7 +147,19 @@ func NewSensitiveDataFilter(config *FilterConfig) *SensitiveDataFilter {
 	for _, n := range lowered {
 		needles.byFirstByte[n[0]] = append(needles.byFirstByte[n[0]], n)
 	}
-	return &SensitiveDataFilter{config: config, needles: needles}
+	f := &SensitiveDataFilter{config: config, needles: needles}
+	for _, key := range []string{FieldCorrelationID, FieldActionID} {
+		if f.isSensitiveField(key) {
+			f.maskedIDs |= idKeyOf(key)
+		}
+	}
+	return f
+}
+
+// masksID reports whether the needles mask the context id key k. Nil-receiver
+// safe: a logger built without a filter masks nothing.
+func (f *SensitiveDataFilter) masksID(k idKeys) bool {
+	return f != nil && f.maskedIDs&k != 0
 }
 
 // redactError applies the configured ErrorRedactor, reporting whether one ran.

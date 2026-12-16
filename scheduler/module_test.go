@@ -210,21 +210,24 @@ func TestJobPanicMetricCarriesExemplarNamingTheJobSpan(t *testing.T) {
 
 // TestJobPanicLogCarriesTraceCorrelation pins the stack-trace line to the job
 // trace. It is the artifact an operator pivots to from the exemplar, and it used
-// to be the one line in the traced region logged without correlation.
+// to be the one line in the traced region logged without correlation. Its action_id
+// is the job.execute span's id: the run is its unit of work.
 func TestJobPanicLogCarriesTraceCorrelation(t *testing.T) {
-	var recorded trace.TraceID
+	var recorded trace.SpanContext
 
 	out := captureStdout(t, func() {
 		module, tp, _ := newTracedMeteredScheduler(t)
 
 		runJobOnce(module, "panic-correlation-job", &panicJob{})
 
-		recorded = jobExecuteSpan(t, tp).SpanContext.TraceID()
+		recorded = jobExecuteSpan(t, tp).SpanContext
 	})
 
 	panicLine := logLineWith(t, out, "Job panicked - recovered and marked as failed")
-	assert.Contains(t, panicLine, `"trace_id":"`+recorded.String()+`"`,
+	assert.Contains(t, panicLine, `"trace_id":"`+recorded.TraceID().String()+`"`,
 		"the stack-trace line must carry the job's trace, like the summary line does")
+	assert.Contains(t, panicLine, `"action_id":"`+recorded.SpanID().String()+`"`,
+		"the stack-trace line must name the job run as its unit of work")
 }
 
 // TestJobExecutionPanicEmitsActionLogSummary verifies that a panicking job still emits
@@ -694,6 +697,29 @@ func (j *failingJob) Execute(_ JobContext) error {
 
 func (j *failingJob) wasExecuted() bool {
 	return atomic.LoadInt32(&j.executed) == 1
+}
+
+// countingJob makes one database call and one publish, as the counters see them.
+type countingJob struct{}
+
+func (countingJob) Execute(ctx JobContext) error {
+	logger.IncrementDBCounter(ctx)
+	logger.IncrementAMQPCounter(ctx)
+	return nil
+}
+
+// A job run is its own unit of work: the database and publish calls it makes reach
+// its summary line, as a request's reach its access line.
+func TestJobSummaryCountsTheRunsDatabaseAndPublishCalls(t *testing.T) {
+	log := newRecordingLogger()
+	module, _ := newTestScheduler(t, 5*time.Second, withLogger(log))
+
+	runJobOnce(module, "counting-job", countingJob{})
+
+	lines := log.actionLines()
+	require.Len(t, lines, 1)
+	assert.Equal(t, int64(1), lines[0].fields["db_queries"], "the job's database call was not counted")
+	assert.Equal(t, int64(1), lines[0].fields["amqp_published"], "the job's publish was not counted")
 }
 
 // panicJob panics during execution

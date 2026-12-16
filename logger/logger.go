@@ -13,7 +13,6 @@ import (
 
 	"github.com/rs/zerolog"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // ZeroLogger wraps zerolog.Logger to implement the Logger interface.
@@ -21,8 +20,10 @@ import (
 type ZeroLogger struct {
 	zlog         *zerolog.Logger
 	filter       *SensitiveDataFilter
-	pretty       bool // tracks if logger uses pretty (console) formatting vs JSON
 	severityHook func(zerolog.Level)
+	ids          lineIDs // the ids WithContext found, written per line by fillIDs
+	pretty       bool    // tracks if logger uses pretty (console) formatting vs JSON
+	owns         idKeys  // the id keys WithFields baked into zlog
 }
 
 // Ensure ZeroLogger implements the interface
@@ -82,22 +83,8 @@ func NewWithFilter(level string, pretty bool, filterConfig *FilterConfig) *ZeroL
 	return zl
 }
 
-// WithContext returns a logger with context information attached.
-// It follows a two-phase approach for maximum flexibility:
-//
-// Phase 1 (Explicit): If the context contains an explicit zerolog logger
-// (set via zerolog.Ctx), that logger takes precedence. This maintains
-// backward compatibility with existing code that uses zerolog's context pattern.
-//
-// Phase 2 (Automatic): If no explicit logger is found, automatically extracts
-// trace_id and span_id from the OpenTelemetry span context and adds them as
-// fields. This enables automatic trace correlation without requiring explicit
-// logger management in every handler.
-//
-// This hybrid approach provides:
-//   - Deterministic behavior: same context always produces same logger
-//   - Backward compatibility: existing zerolog.Ctx usage continues to work
-//   - Automatic correlation: trace IDs appear in logs without boilerplate
+// WithContext returns a logger whose lines carry the ids ctx holds (ADR-190). A
+// zerolog logger set in ctx with zerolog.Ctx takes precedence and gets none of them.
 func (l *ZeroLogger) WithContext(ctx any) Logger {
 	if c, ok := ctx.(context.Context); ok {
 		hook := l.severityHook
@@ -112,30 +99,11 @@ func (l *ZeroLogger) WithContext(ctx any) Logger {
 			return &ZeroLogger{zlog: zl, filter: l.filter, pretty: l.pretty, severityHook: hook}
 		}
 
-		// OPTION 2: Extract trace context for automatic correlation
-		// If there's an active span in the context, inject trace_id and span_id
-		// as structured fields. This enables log-trace correlation in observability
-		// backends (e.g., clicking trace_id in Grafana jumps to Jaeger trace).
-		span := trace.SpanFromContext(c)
-		if span.SpanContext().IsValid() {
-			log := l.zlog.With().
-				Str(FieldTraceID, span.SpanContext().TraceID().String()).
-				Str(FieldSpanID, span.SpanContext().SpanID().String()).
-				Logger()
-			return &ZeroLogger{
-				zlog:         &log,
-				filter:       l.filter,
-				pretty:       l.pretty,
-				severityHook: hook,
-			}
-		}
-
-		return &ZeroLogger{
-			zlog:         l.zlog,
-			filter:       l.filter,
-			pretty:       l.pretty,
-			severityHook: hook,
-		}
+		// OPTION 2: the ids ctx carries, written when each line is sent.
+		bound := *l
+		bound.severityHook = hook
+		bound.ids = idsFromContext(c, l.filter)
+		return &bound
 	}
 	return l
 }
@@ -148,7 +116,10 @@ func (l *ZeroLogger) WithFields(fields map[string]any) Logger {
 		marshalNilErrors(fields)
 	}
 	log := l.zlog.With().Fields(fields).Logger()
-	return &ZeroLogger{zlog: &log, filter: l.filter, pretty: l.pretty, severityHook: l.severityHook}
+	derived := *l
+	derived.zlog = &log
+	derived.owns |= idKeysOf(fields)
+	return &derived
 }
 
 // marshalNilErrors replaces each typed-nil pointer error with what zerolog's
@@ -158,14 +129,15 @@ func (l *ZeroLogger) WithFields(fields map[string]any) Logger {
 func marshalNilErrors(fields map[string]any) {
 	for key, value := range fields {
 		if err, ok := value.(error); ok && isNilPointer(err) {
-			fields[key] = marshalNilError(err)
+			fields[key] = marshalError(err)
 		}
 	}
 }
 
-// marshalNilError calls ErrorMarshalFunc once and hands Fields a value it
-// renders as zerolog's error arm would, so Fields never calls it again.
-func marshalNilError(err error) any {
+// marshalError calls ErrorMarshalFunc once and returns what zerolog's AnErr would
+// write for err: nil for no field, else a string, an object or raw JSON, which
+// Fields and Interface render without calling ErrorMarshalFunc again.
+func marshalError(err error) any {
 	marshaled := zerolog.ErrorMarshalFunc(err)
 	if marshaled == nil {
 		return nil
@@ -256,10 +228,7 @@ func (l *ZeroLogger) WithOTelProvider(provider OTelProvider) *ZeroLogger {
 	// Using Output() instead of zerolog.New() maintains the logger's accumulated state
 	newLog := l.zlog.Output(output)
 
-	return &ZeroLogger{
-		zlog:         &newLog,
-		filter:       l.filter,
-		pretty:       false, // Always false - validated above
-		severityHook: l.severityHook,
-	}
+	out := *l // keeps the bound ids and the id keys zlog already carries
+	out.zlog = &newLog
+	return &out
 }

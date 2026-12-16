@@ -23,6 +23,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/gaborage/go-bricks/internal/action"
 	"github.com/gaborage/go-bricks/internal/leasescope"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging/internal/tenantstamp"
@@ -621,6 +622,42 @@ func TestRunRecordsAFailedDeliveryWithItsErrorType(t *testing.T) {
 	require.Len(t, sumData.DataPoints, 1)
 	assert.Equal(t, int64(1), sumData.DataPoints[0].Value)
 	assertAttribute(t, sumData.DataPoints[0].Attributes.ToSlice(), "error.type", "*errors.errorString")
+}
+
+// The message is its own unit of work: a database or publish call inside the
+// handler counts against it, and never against a unit the caller's context carried.
+func TestRunCountsTheHandlersWorkAgainstItsOwnUnit(t *testing.T) {
+	h := newHarness(t)
+	parent := action.Start(context.Background())
+
+	var unit *action.Action
+	var dbCount, amqpCount int64
+	req := h.request(func(ctx context.Context, _ logger.Logger, _ string) error {
+		logger.IncrementDBCounter(ctx)
+		logger.IncrementAMQPCounter(ctx)
+		unit, dbCount, amqpCount = action.From(ctx), logger.GetDBCounter(ctx), logger.GetAMQPCounter(ctx)
+		return nil
+	})
+	Run(parent, req)
+
+	assert.Equal(t, int64(1), dbCount, "the handler's database call was not counted")
+	assert.Equal(t, int64(1), amqpCount, "the handler's publish was not counted")
+	assert.NotSame(t, action.From(parent), unit, "the delivery must start its own unit")
+	assert.Zero(t, logger.GetDBCounter(parent), "the delivery's work leaked into the caller's unit")
+}
+
+func TestRunTakesTheActionIDFromTheConsumeSpan(t *testing.T) {
+	h := newHarness(t)
+
+	var id trace.SpanID
+	h.run(func(ctx context.Context, _ logger.Logger, _ string) error {
+		id = action.From(ctx).ID()
+		return nil
+	})
+
+	spans := h.exporter.GetSpans()
+	require.Len(t, spans, 1)
+	assert.Equal(t, spans[0].SpanContext.SpanID(), id)
 }
 
 func TestRunInstallsALeaseScopeAndDrainsItAfterTheHandler(t *testing.T) {

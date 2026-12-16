@@ -2,6 +2,7 @@
 package logger
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -9,10 +10,15 @@ import (
 
 // LogEventAdapter adapts zerolog events to our logger interface
 type LogEventAdapter struct {
-	event  *zerolog.Event
-	filter *SensitiveDataFilter
-	level  zerolog.Level
-	hook   func(zerolog.Level)
+	event *zerolog.Event
+	log   *ZeroLogger // the logger writing the line: its filter, severity hook and bound ids
+	level zerolog.Level
+	set   idKeys // the id keys this line already carries
+}
+
+// note records an id key the line sets itself, so fillIDs does not write it again.
+func (lea *LogEventAdapter) note(key string) {
+	lea.set |= idKeyOf(key)
 }
 
 // maskIfSensitive masks the key in place when it is sensitive, signaling via ok.
@@ -21,8 +27,8 @@ type LogEventAdapter struct {
 // zerolog's *Event.Interface mutates the event in place and returns the same pointer, so
 // reusing the receiver here avoids allocating a wrapper per masked field.
 func (lea *LogEventAdapter) maskIfSensitive(key string) (LogEvent, bool) {
-	if lea.filter != nil && lea.filter.isSensitiveField(key) {
-		lea.event = lea.event.Interface(key, lea.filter.config.MaskValue)
+	if lea.log.filter != nil && lea.log.filter.isSensitiveField(key) {
+		lea.event = lea.event.Interface(key, lea.log.filter.config.MaskValue)
 		return lea, true
 	}
 	return nil, false
@@ -31,12 +37,14 @@ func (lea *LogEventAdapter) maskIfSensitive(key string) (LogEvent, bool) {
 // Msg logs the message
 func (lea *LogEventAdapter) Msg(msg string) {
 	lea.trackSeverity()
+	lea.fillIDs()
 	lea.event.Msg(msg)
 }
 
 // Msgf logs a formatted message
 func (lea *LogEventAdapter) Msgf(format string, args ...any) {
 	lea.trackSeverity()
+	lea.fillIDs()
 	lea.event.Msgf(format, args...)
 }
 
@@ -51,31 +59,64 @@ func (lea *LogEventAdapter) Err(err error) LogEvent {
 	// there and drops the field, but a redactor is unbounded consumer code, so
 	// the framework checks before paying for it rather than after — unlike the
 	// bounded needle lookups the other typed methods run.
-	if err != nil && lea.event != nil && lea.filter != nil && lea.rewriteErr(err) {
+	if err != nil && lea.event != nil && lea.log.filter != nil && lea.rewriteErr(err) {
+		return lea
+	}
+	if lea.event != nil && lea.log.ids.supplies(idKeyOf(zerolog.ErrorFieldName)) {
+		lea.errUnderIDKey(err)
 		return lea
 	}
 	lea.event = lea.event.Err(err)
 	return lea
 }
 
+// claimErrorField records the error field as the line's own when an application
+// has named zerolog's error field after an id key, so fillIDs does not add the
+// context's value beside the error.
+func (lea *LogEventAdapter) claimErrorField() {
+	lea.set |= idKeyOf(zerolog.ErrorFieldName)
+}
+
+// errUnderIDKey writes Err's field when an application has named zerolog's error
+// field after an id key the bound context supplies. It calls ErrorMarshalFunc once,
+// through marshalError, and claims the key exactly when a field is written, so
+// fillIDs neither repeats the key nor drops the context's value from a line whose
+// error wrote nothing. It writes no stack field, which only a zerolog logger with
+// Stack() enabled would add: the framework never enables it, and a zerolog logger
+// put in the context gets no ids, so it never reaches here.
+func (lea *LogEventAdapter) errUnderIDKey(err error) {
+	switch value := marshalError(err).(type) {
+	case nil:
+		return
+	case string:
+		lea.event = lea.event.Str(zerolog.ErrorFieldName, value)
+	case json.RawMessage:
+		lea.event = lea.event.RawJSON(zerolog.ErrorFieldName, value)
+	default: // an object: Interface renders a LogObjectMarshaler as one
+		lea.event = lea.event.Interface(zerolog.ErrorFieldName, value)
+	}
+	lea.claimErrorField()
+}
+
 // rewriteErr writes Err's field itself when a redactor is set or "error" is a
 // needle, reporting whether it took over; false leaves zerolog's own Err to it.
 func (lea *LogEventAdapter) rewriteErr(err error) bool {
-	sensitive := lea.filter.isSensitiveField(zerolog.ErrorFieldName)
+	sensitive := lea.log.filter.isSensitiveField(zerolog.ErrorFieldName)
 	// Where the adapter writes the field itself, it drops a typed nil the way
 	// zerolog does on the plain path: its Error() may dereference nil, and a
 	// redactor is consumer code that would render it.
-	if (sensitive || lea.filter.hasErrorRedactor()) && isNilPointer(err) {
+	if (sensitive || lea.log.filter.hasErrorRedactor()) && isNilPointer(err) {
 		return true
 	}
-	if redacted, ok := lea.filter.redactError(err); ok {
+	if redacted, ok := lea.log.filter.redactError(err); ok {
 		// The redactor's output goes under zerolog's own field name. Masking
 		// runs on it, not instead of it: both configured is the
 		// stricter-of-the-two case, and the redacted string is still a value
 		// under a field name the operator called sensitive.
-		if masked, hit := lea.filter.maskField(zerolog.ErrorFieldName, redacted); hit {
+		if masked, hit := lea.log.filter.maskField(zerolog.ErrorFieldName, redacted); hit {
 			redacted = masked
 		}
+		lea.claimErrorField()
 		lea.event = lea.event.Str(zerolog.ErrorFieldName, redacted)
 		return true
 	}
@@ -87,7 +128,8 @@ func (lea *LogEventAdapter) rewriteErr(err error) bool {
 	// configuration, where "error" is not a needle, keeps its byte-identical
 	// rendering and its ErrorMarshalFunc.
 	if sensitive {
-		lea.event = lea.event.Str(zerolog.ErrorFieldName, lea.filter.maskString(err.Error()))
+		lea.claimErrorField()
+		lea.event = lea.event.Str(zerolog.ErrorFieldName, lea.log.filter.maskString(err.Error()))
 		return true
 	}
 	return false
@@ -95,11 +137,12 @@ func (lea *LogEventAdapter) rewriteErr(err error) bool {
 
 // Str adds a string field to the log event
 func (lea *LogEventAdapter) Str(key, value string) LogEvent {
-	if lea.filter != nil {
+	lea.note(key)
+	if lea.log.filter != nil {
 		// The name decides first, and it decides alone: a sensitive key masks
 		// whatever the value holds, payload or not.
-		if lea.filter.isSensitiveField(key) {
-			lea.event = lea.event.Str(key, lea.filter.maskString(value))
+		if lea.log.filter.isSensitiveField(key) {
+			lea.event = lea.event.Str(key, lea.log.filter.maskString(value))
 			return lea
 		}
 		// Then the payload door, called with the CONCRETE string rather than
@@ -107,7 +150,7 @@ func (lea *LogEventAdapter) Str(key, value string) LogEvent {
 		// an allocation on every string field logged, paid before the door's
 		// cheap not-a-payload rejection has even run. Benchmarked against an
 		// unfiltered logger: this door now costs what zerolog's own Str costs.
-		if filtered, handled := opaquePayloadValue(lea.filter, value); handled {
+		if filtered, handled := opaquePayloadValue(lea.log.filter, value); handled {
 			lea.event = lea.event.Interface(key, filtered)
 			return lea
 		}
@@ -118,6 +161,7 @@ func (lea *LogEventAdapter) Str(key, value string) LogEvent {
 
 // Int adds an integer field to the log event
 func (lea *LogEventAdapter) Int(key string, value int) LogEvent {
+	lea.note(key)
 	if masked, ok := lea.maskIfSensitive(key); ok {
 		return masked
 	}
@@ -127,6 +171,7 @@ func (lea *LogEventAdapter) Int(key string, value int) LogEvent {
 
 // Int64 adds an int64 field to the log event
 func (lea *LogEventAdapter) Int64(key string, value int64) LogEvent {
+	lea.note(key)
 	if masked, ok := lea.maskIfSensitive(key); ok {
 		return masked
 	}
@@ -136,6 +181,7 @@ func (lea *LogEventAdapter) Int64(key string, value int64) LogEvent {
 
 // Uint64 adds a uint64 field to the log event
 func (lea *LogEventAdapter) Uint64(key string, value uint64) LogEvent {
+	lea.note(key)
 	if masked, ok := lea.maskIfSensitive(key); ok {
 		return masked
 	}
@@ -145,6 +191,7 @@ func (lea *LogEventAdapter) Uint64(key string, value uint64) LogEvent {
 
 // Dur adds a duration field to the log event
 func (lea *LogEventAdapter) Dur(key string, d time.Duration) LogEvent {
+	lea.note(key)
 	if masked, ok := lea.maskIfSensitive(key); ok {
 		return masked
 	}
@@ -154,8 +201,9 @@ func (lea *LogEventAdapter) Dur(key string, d time.Duration) LogEvent {
 
 // Interface adds an any field to the log event
 func (lea *LogEventAdapter) Interface(key string, i any) LogEvent {
-	if lea.filter != nil {
-		i = lea.filter.FilterValue(key, i)
+	lea.note(key)
+	if lea.log.filter != nil {
+		i = lea.log.filter.FilterValue(key, i)
 	}
 	lea.event = lea.event.Interface(key, i)
 	return lea
@@ -176,11 +224,12 @@ func (lea *LogEventAdapter) Interface(key string, i any) LogEvent {
 // the cheap not-JSON rejection inside the door has even run. The door answers
 // without boxing on the untouched path, which is the common one.
 func (lea *LogEventAdapter) Bytes(key string, val []byte) LogEvent {
+	lea.note(key)
 	if masked, ok := lea.maskIfSensitive(key); ok {
 		return masked
 	}
-	if lea.filter != nil {
-		if filtered, handled := opaquePayloadValue(lea.filter, val); handled {
+	if lea.log.filter != nil {
+		if filtered, handled := opaquePayloadValue(lea.log.filter, val); handled {
 			lea.event = lea.event.Interface(key, filtered)
 			return lea
 		}
@@ -191,8 +240,9 @@ func (lea *LogEventAdapter) Bytes(key string, val []byte) LogEvent {
 
 // Bool adds a boolean field to the log event
 func (lea *LogEventAdapter) Bool(key string, value bool) LogEvent {
-	if lea.filter != nil {
-		filtered := lea.filter.FilterValue(key, value)
+	lea.note(key)
+	if lea.log.filter != nil {
+		filtered := lea.log.filter.FilterValue(key, value)
 		if b, ok := filtered.(bool); ok {
 			lea.event = lea.event.Bool(key, b)
 			return lea
@@ -213,31 +263,36 @@ func (lea *LogEventAdapter) Enabled() bool {
 }
 
 func (lea *LogEventAdapter) trackSeverity() {
-	if lea.hook != nil && lea.level >= zerolog.WarnLevel {
-		lea.hook(lea.level)
+	if hook := lea.log.severityHook; hook != nil && lea.level >= zerolog.WarnLevel {
+		hook(lea.level)
 	}
+}
+
+// newEvent wraps one zerolog event as a line l writes.
+func (l *ZeroLogger) newEvent(event *zerolog.Event, level zerolog.Level) LogEvent {
+	return &LogEventAdapter{event: event, log: l, level: level, set: l.owns}
 }
 
 // Info creates an info-level log event
 func (l *ZeroLogger) Info() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Info(), filter: l.filter, level: zerolog.InfoLevel, hook: l.severityHook}
+	return l.newEvent(l.zlog.Info(), zerolog.InfoLevel)
 }
 
 func (l *ZeroLogger) Error() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Error(), filter: l.filter, level: zerolog.ErrorLevel, hook: l.severityHook}
+	return l.newEvent(l.zlog.Error(), zerolog.ErrorLevel)
 }
 
 // Debug creates a debug-level log event
 func (l *ZeroLogger) Debug() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Debug(), filter: l.filter, level: zerolog.DebugLevel, hook: l.severityHook}
+	return l.newEvent(l.zlog.Debug(), zerolog.DebugLevel)
 }
 
 // Warn creates a warning-level log event
 func (l *ZeroLogger) Warn() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Warn(), filter: l.filter, level: zerolog.WarnLevel, hook: l.severityHook}
+	return l.newEvent(l.zlog.Warn(), zerolog.WarnLevel)
 }
 
 // Fatal creates a fatal-level log event
 func (l *ZeroLogger) Fatal() LogEvent {
-	return &LogEventAdapter{event: l.zlog.Fatal(), filter: l.filter, level: zerolog.FatalLevel, hook: l.severityHook}
+	return l.newEvent(l.zlog.Fatal(), zerolog.FatalLevel)
 }

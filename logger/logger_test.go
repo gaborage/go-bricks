@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/testutil"
 )
@@ -1124,34 +1123,6 @@ func TestWithOTelProviderDisableStdoutModes(t *testing.T) {
 	}
 }
 
-// TestWithContext_TraceCorrelation tests automatic injection of trace_id and span_id
-func TestWithContextTraceCorrelation(t *testing.T) {
-	logger := New("info", false)
-
-	// Create context with mock span
-	traceIDHex := "0123456789abcdef0123456789abcdef"
-	spanIDHex := "0123456789abcdef"
-	ctx := createContextWithSpan(t, traceIDHex, spanIDHex)
-
-	// Get logger with context
-	contextLogger := logger.WithContext(ctx)
-
-	// Capture output
-	var buf bytes.Buffer
-	zl := contextLogger.(*ZeroLogger).zlog
-	newZLog := zl.Output(&buf)
-	testLogger := &ZeroLogger{zlog: &newZLog, filter: contextLogger.(*ZeroLogger).filter, pretty: false}
-
-	// Log a message
-	testLogger.Info().Msg(testMessage)
-
-	// Verify trace_id and span_id are in output
-	output := buf.String()
-	assert.Contains(t, output, traceIDHex, "Should include trace_id")
-	assert.Contains(t, output, spanIDHex, "Should include span_id")
-	assert.Contains(t, output, testMessage, "Should include message")
-}
-
 // TestWithContext_NoSpan tests behavior when context has no span
 func TestWithContextNoSpan(t *testing.T) {
 	logger := New("info", false)
@@ -1199,25 +1170,6 @@ func (m *mockOTelProvider) LoggerProvider() *sdklog.LoggerProvider {
 
 func (m *mockOTelProvider) ShouldDisableStdout() bool {
 	return m.disableStdout
-}
-
-// Helper function to create context with mock span for trace correlation testing
-func createContextWithSpan(t *testing.T, traceIDHex, spanIDHex string) context.Context {
-	t.Helper()
-
-	traceID, err := trace.TraceIDFromHex(traceIDHex)
-	require.NoError(t, err)
-
-	spanID, err := trace.SpanIDFromHex(spanIDHex)
-	require.NoError(t, err)
-
-	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID:    traceID,
-		SpanID:     spanID,
-		TraceFlags: trace.FlagsSampled,
-	})
-
-	return trace.ContextWithSpanContext(context.Background(), spanCtx)
 }
 
 // TestNewWithFilterWarnsWhenEveryNeedleNormalizesAway pins that the
