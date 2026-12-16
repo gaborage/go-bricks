@@ -18533,14 +18533,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `CorrelationId` empty.
   Supersedes the aligned value of `[C60.10]`.
 - before: on v0.74.0, a POST handler serving `X-Request-ID: order-42` logged
-  `correlation_id=order-42`, published a message whose `X-Request-ID` (and `CorrelationId`) was
-  the `traceparent`'s 32-hex trace-id, and the service's own consumer logged that trace-id as its
-  `correlation_id`. The two lines could not be joined.
-- after: the message's `X-Request-ID` and `CorrelationId` are `order-42`, its `traceparent` is
-  the one it carried before, and the consumer logs `correlation_id=order-42`. A publish from a
-  context with no valid id (a scheduled job with no trace, or an id planted with `WithTraceID`
-  that fails validation) carries the trace-id as before, or a fresh id beside a `traceparent` with
-  no usable trace-id.
+  `correlation_id=order-42`, published a message whose `X-Request-ID` (and, on the classic lane,
+  `CorrelationId`) was the `traceparent`'s 32-hex trace-id, and the service's own consumer logged
+  that trace-id as its `correlation_id`. The two lines could not be joined.
+- after: the message's `X-Request-ID` (and, on the classic lane, `CorrelationId`) is `order-42`,
+  its `traceparent` is the one it carried before, and the consumer logs `correlation_id=order-42`.
+  A publish from a context with no valid id (a scheduled job with no trace, or an id planted with
+  `WithTraceID` that fails validation) carries the trace-id as before, or a fresh id beside a
+  `traceparent` with no usable trace-id.
 - apply: repoint a join or query that matched a consumed message's id against a trace-id at the
   message's `traceparent`, and drop any assumption that the id is 32 hex characters. Code that
   relied on `CorrelationId` being unique per publish needs a per-message id instead: deduplicate on
@@ -18549,8 +18549,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   and the replier echoes back, since a reply's `DedupKey()` names the reply; on the streams lane,
   whose handler gets no `Metadata`, the publisher puts its own id in a header or the payload.
 - verify: publish from an HTTP handler serving a request with `X-Request-ID: order-42`, capture
-  the message at the broker, and expect `X-Request-ID` and `CorrelationId` to read `order-42`
-  beside a well-formed `traceparent`; the consumer's log line carries `correlation_id=order-42`.
+  the message at the broker, and expect `X-Request-ID` to read `order-42` beside a well-formed
+  `traceparent`, with `CorrelationId` reading it too on a classic AMQP publish (the streams
+  publisher sets no `CorrelationId`); the consumer's log line carries `correlation_id=order-42`.
 - ref: [ADR-189](adr_189_published_messages_keep_the_request_id.md) · ADR-070, amended ·
   `trace/trace.go` (`InjectIntoHeaders`) · `messaging/amqp_client.go` (`preparePublishing`) ·
   `messaging/streams/publisher.go` · `outbox/publisher.go`
