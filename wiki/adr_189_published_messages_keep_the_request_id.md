@@ -99,12 +99,15 @@ only beside the `traceparent` it annotates. The rest of what is unchanged is lis
 - Two publishes from one request now share one `CorrelationId`, where each publish from a context
   with no inbound `traceparent` carried a freshly generated trace-id, so code that relied on
   `CorrelationId` being unique per publish needs a per-message id instead. To deduplicate on the
-  classic lane, use `Metadata.DedupKey()` (a sealed event's `jti`, else the outbox event-id stamp,
-  else `MessageId`). To match a reply to its request, the requester sends its own per-request id in
-  a header or the payload and the replier echoes it back: a reply's `DedupKey()` names the reply,
-  not the request. A streams handler gets no `Metadata`, so on that lane the publisher puts its own
-  id in a header or the payload for either use. The framework's own confirm, return and dedup
-  matching never keyed on `CorrelationId`.
+  classic lane, use `Metadata.DedupKey()` (a sealed event's `<sign family>:<jti>` key, else the
+  outbox event-id stamp, else `MessageId`). The `MessageId` fallback is checked for shape, not
+  uniqueness: a producer that reuses one `MessageId` across distinct events makes the ledger skip
+  the later ones, so such a queue needs the outbox stamp or a key of the consumer's own. To match a
+  reply to its request, the requester sends its own per-request id in a header or the payload and
+  the replier echoes it back: a reply's `DedupKey()` names the reply, not the request. A streams
+  handler gets no `Metadata`, so on that lane the publisher puts its own id in a header or the
+  payload for either use. The framework's own confirm, return and dedup matching never keyed on
+  `CorrelationId`.
 
 ## References
 

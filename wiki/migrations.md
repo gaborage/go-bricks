@@ -18544,10 +18544,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - apply: repoint a join or query that matched a consumed message's id against a trace-id at the
   message's `traceparent`, and drop any assumption that the id is 32 hex characters. Code that
   relied on `CorrelationId` being unique per publish needs a per-message id instead: deduplicate on
-  `Metadata.DedupKey()` (a sealed event's `jti`, else the outbox event-id stamp, else `MessageId`);
-  match a reply to its request on a per-request id the requester sends in a header or the payload
-  and the replier echoes back, since a reply's `DedupKey()` names the reply; on the streams lane,
-  whose handler gets no `Metadata`, the publisher puts its own id in a header or the payload.
+  `Metadata.DedupKey()` (a sealed event's `<sign family>:<jti>` key, else the outbox event-id
+  stamp, else `MessageId`), whose `MessageId` fallback is checked for shape, not uniqueness, so a
+  producer reusing one `MessageId` across distinct events needs the outbox stamp or a key of the
+  consumer's own; match a reply to its request on a per-request id the requester sends in a header
+  or the payload and the replier echoes back, since a reply's `DedupKey()` names the reply; on the
+  streams lane, whose handler gets no `Metadata`, the publisher puts its own id in a header or the
+  payload.
 - verify: publish from an HTTP handler serving a request with `X-Request-ID: order-42`, capture
   the message at the broker, and expect `X-Request-ID` to read `order-42` beside a well-formed
   `traceparent`, with `CorrelationId` reading it too on a classic AMQP publish (the streams
