@@ -3,8 +3,8 @@ package server
 import (
 	"github.com/labstack/echo/v5"
 
+	"github.com/gaborage/go-bricks/internal/action"
 	"github.com/gaborage/go-bricks/internal/leasescope"
-	"github.com/gaborage/go-bricks/logger"
 )
 
 // RequestEnrich combines the two adjacent pure-value request enrichers —
@@ -15,9 +15,10 @@ import (
 // individually; setupMiddlewares wires this combined form on the hot path.
 //
 // Behavior is the union of both originals: the resolved trace ID and any inbound
-// W3C trace headers are attached for outbound propagation, and the shared AMQP/DB
-// counters are seeded. TraceContext's canceled-context early-return is adopted so
-// an already-canceled inbound request short-circuits before any enrichment.
+// W3C trace headers are attached for outbound propagation, and the request's unit
+// of work (internal/action: its id and the AMQP/DB counters) is started.
+// TraceContext's canceled-context early-return is adopted so an already-canceled
+// inbound request short-circuits before any enrichment.
 //
 // It also installs the per-request lease scope (ADR-032): per-tenant resource handles
 // borrowed via deps.DB/Cache/Messaging during the request register their release here and
@@ -51,9 +52,11 @@ func requestEnrichEcho() echo.MiddlewareFunc {
 			}
 
 			// Trace ID + W3C header propagation (shared with TraceContext), plus the
-			// per-request AMQP/DB counters (from PerformanceStats) — one shared struct.
+			// request's unit of work: its id and the AMQP/DB counters PerformanceStats
+			// seeds alone. The OTel middleware runs before this one, so the request's
+			// span has started and its id becomes the unit's id.
 			ctx := enrichTraceContext(c)
-			ctx = logger.WithRequestCounters(ctx)
+			ctx = action.Start(ctx)
 			ctx, scope := leasescope.Install(ctx)
 			defer scope.ReleaseAll()
 

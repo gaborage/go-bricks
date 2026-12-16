@@ -2,57 +2,29 @@ package logger
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/rs/zerolog"
+
+	"github.com/gaborage/go-bricks/internal/action"
 )
 
 // contextKey is the type for context keys to avoid collisions
 type contextKey string
 
 const (
-	// countersKey is the context key for the shared per-request counters struct
-	// (AMQP/DB operation counts and elapsed time). A single key holds all four
-	// values so request enrichment costs one context.WithValue instead of four.
-	countersKey contextKey = "request_counters"
 	// severityHookKey stores a callback for request-level severity tracking
 	severityHookKey contextKey = "severity_hook"
 )
 
-// requestCounters holds the per-request AMQP/DB operation counts and elapsed
-// times behind a single context value. Fields are atomic.Int64 (rather than bare
-// int64) so 64-bit atomic access is correctly aligned by construction on every
-// platform. Always stored and passed by pointer — never copy a requestCounters.
-type requestCounters struct {
-	amqpCount   atomic.Int64
-	amqpElapsed atomic.Int64
-	dbCount     atomic.Int64
-	dbElapsed   atomic.Int64
-}
-
-// countersFromContext returns the shared counters struct, or nil when the
-// context is nil or was never seeded (preserving nil-safe zero-value reads).
-func countersFromContext(ctx context.Context) *requestCounters {
-	if ctx == nil {
-		return nil
-	}
-	if c, ok := ctx.Value(countersKey).(*requestCounters); ok {
-		return c
-	}
-	return nil
-}
+// countersFromContext returns the unit of work's counters, or nil for a nil or unseeded context.
+func countersFromContext(ctx context.Context) *action.Action { return action.From(ctx) }
 
 // WithRequestCounters attaches the shared per-request counters struct (AMQP and
 // DB operation counts and elapsed times) exactly once. It is idempotent — a second
 // call returns the context unchanged, never resetting recorded values — and
 // nil-safe (a nil context is returned as-is). A seeded context exposes all four
 // counters.
-func WithRequestCounters(ctx context.Context) context.Context {
-	if ctx == nil || countersFromContext(ctx) != nil {
-		return ctx
-	}
-	return context.WithValue(ctx, countersKey, &requestCounters{})
-}
+func WithRequestCounters(ctx context.Context) context.Context { return action.SeedCounters(ctx) }
 
 // WithSeverityHook attaches a severity hook to the context. The logging adapter calls it for
 // every WARN/ERROR line logged through the context, enabled or not, and the request
@@ -78,14 +50,14 @@ func severityHookFromContext(ctx context.Context) func(zerolog.Level) {
 // IncrementAMQPCounter increments the AMQP message counter in the context
 func IncrementAMQPCounter(ctx context.Context) {
 	if c := countersFromContext(ctx); c != nil {
-		c.amqpCount.Add(1)
+		c.AMQPCount.Add(1)
 	}
 }
 
 // GetAMQPCounter returns the current AMQP message count from the context
 func GetAMQPCounter(ctx context.Context) int64 {
 	if c := countersFromContext(ctx); c != nil {
-		return c.amqpCount.Load()
+		return c.AMQPCount.Load()
 	}
 	return 0
 }
@@ -93,14 +65,14 @@ func GetAMQPCounter(ctx context.Context) int64 {
 // AddAMQPElapsed adds elapsed nanoseconds to the AMQP elapsed time in the context
 func AddAMQPElapsed(ctx context.Context, nanos int64) {
 	if c := countersFromContext(ctx); c != nil {
-		c.amqpElapsed.Add(nanos)
+		c.AMQPElapsed.Add(nanos)
 	}
 }
 
 // GetAMQPElapsed returns the current AMQP elapsed time in nanoseconds from the context
 func GetAMQPElapsed(ctx context.Context) int64 {
 	if c := countersFromContext(ctx); c != nil {
-		return c.amqpElapsed.Load()
+		return c.AMQPElapsed.Load()
 	}
 	return 0
 }
@@ -108,14 +80,14 @@ func GetAMQPElapsed(ctx context.Context) int64 {
 // IncrementDBCounter increments the database operation counter in the context
 func IncrementDBCounter(ctx context.Context) {
 	if c := countersFromContext(ctx); c != nil {
-		c.dbCount.Add(1)
+		c.DBCount.Add(1)
 	}
 }
 
 // GetDBCounter returns the current database operation count from the context
 func GetDBCounter(ctx context.Context) int64 {
 	if c := countersFromContext(ctx); c != nil {
-		return c.dbCount.Load()
+		return c.DBCount.Load()
 	}
 	return 0
 }
@@ -123,14 +95,14 @@ func GetDBCounter(ctx context.Context) int64 {
 // AddDBElapsed adds elapsed nanoseconds to the database elapsed time in the context
 func AddDBElapsed(ctx context.Context, nanos int64) {
 	if c := countersFromContext(ctx); c != nil {
-		c.dbElapsed.Add(nanos)
+		c.DBElapsed.Add(nanos)
 	}
 }
 
 // GetDBElapsed returns the current database elapsed time in nanoseconds from the context
 func GetDBElapsed(ctx context.Context) int64 {
 	if c := countersFromContext(ctx); c != nil {
-		return c.dbElapsed.Load()
+		return c.DBElapsed.Load()
 	}
 	return 0
 }

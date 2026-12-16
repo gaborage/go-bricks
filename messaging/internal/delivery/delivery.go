@@ -1,7 +1,8 @@
 // Package delivery runs the delivery pipeline both messaging lanes share:
 // everything that happens to one consumed message between "bytes arrived" and
 // "outcome recorded" — trace extraction from the lane's carrier, the consumer
-// span, the per-message lease scope, handler invocation, panic-to-error, one
+// span, the message's unit of work (its id and counters), the
+// per-message lease scope, handler invocation, panic-to-error, one
 // consumed record at completion, and the lane's own outcome line.
 //
 // Settlement is not here. Turning an outcome into a broker action — ack or
@@ -23,6 +24,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/gaborage/go-bricks/internal/action"
 	"github.com/gaborage/go-bricks/internal/leasescope"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging/internal/tenantstamp"
@@ -231,6 +233,12 @@ func Run(ctx context.Context, req *Request) (res *Result) {
 	}
 	msgCtx, span := tracer().Start(msgCtx, req.Destination+" "+spanOperationReceive, spanOpts...)
 	span.SetAttributes(spanAttributes(req)...)
+
+	// The message is its own unit of work: its counters, so a database or publish
+	// call inside the handler is counted (the server alone seeded them, so these
+	// calls went uncounted), and its id, which is the consume span's id — hence
+	// after tracer().Start, and before the logger is bound below.
+	msgCtx = action.Start(msgCtx)
 
 	// Install the per-message lease scope (ADR-032): per-tenant handles borrowed
 	// via deps.DB/Cache/Messaging while this message is handled (including inbox

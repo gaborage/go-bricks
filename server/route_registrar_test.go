@@ -437,7 +437,9 @@ func (e *guardLogEvent) Enabled() bool { return true }
 // the five allocations that left were the #682 testLogEvent values map. About nine harness
 // allocations remain at 57 (the per-call event struct, fields-slice growth and Msg
 // bookkeeping), so this number is not all chain. ADR-026's amendment decomposes the growth
-// from the original 53.
+// from the original 53. Before the request's unit of work (internal/action) the chain
+// measured 58 against this pin of 57, inside the margin; the unit measures 57, one fewer,
+// because it is one context node where the counters were a context.WithValue and a struct.
 const (
 	defaultMiddlewareChainBaselineAllocs = 57
 	defaultMiddlewareChainAllocsMargin   = 7
@@ -657,17 +659,20 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 
 	// The rows moved by one with #2218 return an error through the OTel instrumentation, which
 	// is handed it wrapped in a spanTypeError.
+	//
+	// Every row dropped by one with internal/action: the request's unit of work (its id and
+	// counters) is one context node, where the counters were a WithValue and a struct.
 	cases := []observedRow{
 		{
-			name: "plain_matched_route", baseline: 113, wantStatus: http.StatusOK,
+			name: "plain_matched_route", baseline: 112, wantStatus: http.StatusOK,
 			req: observedRequest(http.MethodGet, "/orders", observedHeaderTenant, nil),
 		},
 		{
-			name: "path_param_and_wildcard_tail", baseline: 113, wantStatus: http.StatusOK,
+			name: "path_param_and_wildcard_tail", baseline: 112, wantStatus: http.StatusOK,
 			req: observedRequest(http.MethodGet, "/files/42/a/b/c.txt", observedHeaderTenant, nil),
 		},
 		{
-			name: "method_not_allowed_on_registered_route", baseline: 123, wantStatus: http.StatusMethodNotAllowed,
+			name: "method_not_allowed_on_registered_route", baseline: 122, wantStatus: http.StatusMethodNotAllowed,
 			warn: warnAccessLog4xx,
 			req:  observedRequest(http.MethodPost, "/orders", observedHeaderTenant, nil),
 		},
@@ -675,35 +680,35 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 		// Error rows dropped by up to 4 with #2213: error classification reads with
 		// errors.AsType, whose target does not escape, where errors.As targets allocated.
 		{
-			name: "unmatched_route", baseline: 120, wantStatus: http.StatusNotFound,
+			name: "unmatched_route", baseline: 119, wantStatus: http.StatusNotFound,
 			warn: warnAccessLog4xx,
 			req:  observedRequest(http.MethodGet, "/nowhere", observedHeaderTenant, nil),
 		},
 		{
-			name: "group_catch_all", baseline: 122, wantStatus: http.StatusNotFound,
+			name: "group_catch_all", baseline: 121, wantStatus: http.StatusNotFound,
 			warn: warnAccessLog4xx,
 			req:  observedRequest(http.MethodGet, "/admin/nowhere", observedHeaderTenant, nil),
 		},
 		// Recover turns the panic into a 500, which the request logger reports at ERROR.
 		{
-			name: "handler_panic_recovered", baseline: 148, wantStatus: http.StatusInternalServerError,
+			name: "handler_panic_recovered", baseline: 147, wantStatus: http.StatusInternalServerError,
 			req: observedRequest(http.MethodGet, "/boom", observedHeaderTenant, nil),
 		},
 		// The header resolver runs first, so it wins even where the path carries a tenant.
 		{
-			name: "header_won_tenant", baseline: 113, wantStatus: http.StatusOK,
+			name: "header_won_tenant", baseline: 112, wantStatus: http.StatusOK,
 			req: observedRequest(http.MethodGet, observedPathTenant, observedHeaderTenant, nil),
 		},
 		// No header: the composite falls through the header resolver to the path segment.
 		{
-			name: "path_won_tenant", baseline: 114, wantStatus: http.StatusOK,
+			name: "path_won_tenant", baseline: 113, wantStatus: http.StatusOK,
 			req: observedRequest(http.MethodGet, observedPathTenant, "", nil),
 		},
 		// A private-range proxy relays the client in X-Forwarded-For, so every RealIP walks
 		// the chain: the limiter extracts the address and the access line reuses it (A1m,
 		// 126 -> 123: the access line's second walk is gone; the pre-guard's walk stays).
 		{
-			name: "xff_path_won_tenant", baseline: 123, wantStatus: http.StatusOK,
+			name: "xff_path_won_tenant", baseline: 122, wantStatus: http.StatusOK,
 			req: viaTrustedProxy(observedRequest(http.MethodGet, observedPathTenant, "", map[string][]string{
 				HeaderXForwardedFor: {"203.0.113.7"},
 			})),
@@ -712,13 +717,13 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 		// adapter answers the unknown-tenant 400 with the seat's WARN, and the access line
 		// still WARNs the 4xx (ADR-170).
 		{
-			name: "path_won_unknown_tenant", baseline: 133, wantStatus: http.StatusBadRequest,
+			name: "path_won_unknown_tenant", baseline: 132, wantStatus: http.StatusBadRequest,
 			warn: warnTenantRejected, alsoWarn: warnAccessLog4xx,
 			req: observedRequest(http.MethodGet, observedUnknownPathTenant, "", nil),
 		},
 		// The same behind a trusted proxy: the WARN's client reuses the limiter's address.
 		{
-			name: "xff_path_won_unknown_tenant", baseline: 142, wantStatus: http.StatusBadRequest,
+			name: "xff_path_won_unknown_tenant", baseline: 141, wantStatus: http.StatusBadRequest,
 			warn: warnTenantRejected, alsoWarn: warnAccessLog4xx,
 			req: viaTrustedProxy(observedRequest(http.MethodGet, observedUnknownPathTenant, "", map[string][]string{
 				HeaderXForwardedFor: {"203.0.113.7"},
@@ -727,20 +732,20 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 		// Neither resolver finds a tenant: rejected before route matching. 98 -> 97 with
 		// #2213: echoErrorStatus reads with errors.AsType.
 		{
-			name: "tenant_rejected", baseline: 97, wantStatus: http.StatusBadRequest,
+			name: "tenant_rejected", baseline: 96, wantStatus: http.StatusBadRequest,
 			warn: warnTenantRejected,
 			req:  observedRequest(http.MethodGet, "/orders", "", nil),
 		},
 		// Both forwarded-client-cert WARNs fire on a 200 (require is off).
 		{
-			name: "fcc_duplicate_header_warn", baseline: 139, wantStatus: http.StatusOK,
+			name: "fcc_duplicate_header_warn", baseline: 138, wantStatus: http.StatusOK,
 			warn: warnFCCDuplicate,
 			req: observedRequest(http.MethodGet, "/orders", observedHeaderTenant, map[string][]string{
 				headerClientCertSubject: {"CN=one", "CN=two"},
 			}),
 		},
 		{
-			name: "fcc_leaf_parse_warn", baseline: 142, wantStatus: http.StatusOK,
+			name: "fcc_leaf_parse_warn", baseline: 141, wantStatus: http.StatusOK,
 			warn: warnFCCLeaf,
 			req: observedRequest(http.MethodGet, "/orders", observedHeaderTenant, map[string][]string{
 				headerClientCertSubject: {"CN=client"},
@@ -749,18 +754,18 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 		},
 		// A route outside the family on a server with one: the seat's ownership check is free.
 		{
-			name: "non_family_route_beside_family", baseline: 113, family: true, wantStatus: http.StatusOK,
+			name: "non_family_route_beside_family", baseline: 112, family: true, wantStatus: http.StatusOK,
 			req: observedRequest(http.MethodGet, "/orders", observedHeaderTenant, nil),
 		},
 		// The seat skips the family's route, so no X-Tenant-ID: the family's steps publish.
 		{
-			name: "family_route_matched", baseline: 118, family: true, wantStatus: http.StatusOK,
+			name: "family_route_matched", baseline: 117, family: true, wantStatus: http.StatusOK,
 			req: observedRequest(http.MethodGet, observedFamilyPrefix+"/orders", "", nil),
 		},
 		// Deny answers the client fault with a bodyless 403, which the access logger WARNs.
 		// 115 -> 111 with #2213: errorStatus reads with errors.AsType.
 		{
-			name: "family_route_denied", baseline: 111, family: true, wantStatus: http.StatusForbidden,
+			name: "family_route_denied", baseline: 110, family: true, wantStatus: http.StatusForbidden,
 			warn: warnAccessLog4xx,
 			req: observedRequest(http.MethodGet, observedFamilyPrefix+"/orders", "", map[string][]string{
 				observedDenyHeader: {"1"},
@@ -768,14 +773,14 @@ func TestObservedRequestAllocsStable(t *testing.T) {
 		},
 		// The family's catch-all: the steps publish, then the framework 404.
 		{
-			name: "family_unknown_sub_path_not_found", baseline: 126, family: true, wantStatus: http.StatusNotFound,
+			name: "family_unknown_sub_path_not_found", baseline: 125, family: true, wantStatus: http.StatusNotFound,
 			warn: warnAccessLog4xx,
 			req:  observedRequest(http.MethodGet, observedFamilyPrefix+"/nowhere", "", nil),
 		},
 		// Rate 1/s, burst 2 under a frozen clock: the warm-ups spend the burst and no token
 		// ever refills, so every measured request is denied and WARNs.
 		{
-			name: "ip_preguard_denied", baseline: 83, denyIP: true, wantStatus: http.StatusTooManyRequests,
+			name: "ip_preguard_denied", baseline: 82, denyIP: true, wantStatus: http.StatusTooManyRequests,
 			warn: warnIPPreGuard,
 			req:  observedRequest(http.MethodGet, "/orders", observedHeaderTenant, nil),
 		},

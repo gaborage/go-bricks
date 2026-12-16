@@ -17,6 +17,7 @@ import (
 	"github.com/gaborage/go-bricks/app"
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database/types"
+	"github.com/gaborage/go-bricks/internal/action"
 	"github.com/gaborage/go-bricks/internal/leasescope"
 	"github.com/gaborage/go-bricks/internal/pathutil"
 	"github.com/gaborage/go-bricks/internal/sysroute"
@@ -789,6 +790,13 @@ func (m *Module) executeJob(entry *jobEntry, ctx *jobContextImpl) {
 		defer span.End()
 		ctx = ctx.withContext(tracedCtx)
 	}
+
+	// The run is its own unit of work: its counters, which the summary line reports
+	// (nothing seeded a job's context, so they read 0 even for a relay that
+	// published), and its id, which is the job.execute span's id when there is one.
+	// Per-tenant scopes inside the job must not Start again: that would reset the
+	// run's totals.
+	ctx = ctx.withContext(action.Start(ctx.Context))
 
 	// The run's framework correlation id, minted before the recovery defer so
 	// both summary calls report the same value.

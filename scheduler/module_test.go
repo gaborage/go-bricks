@@ -696,6 +696,29 @@ func (j *failingJob) wasExecuted() bool {
 	return atomic.LoadInt32(&j.executed) == 1
 }
 
+// countingJob makes one database call and one publish, as the counters see them.
+type countingJob struct{}
+
+func (countingJob) Execute(ctx JobContext) error {
+	logger.IncrementDBCounter(ctx)
+	logger.IncrementAMQPCounter(ctx)
+	return nil
+}
+
+// A job run is its own unit of work: the database and publish calls it makes reach
+// its summary line, as a request's reach its access line.
+func TestJobSummaryCountsTheRunsDatabaseAndPublishCalls(t *testing.T) {
+	log := newRecordingLogger()
+	module, _ := newTestScheduler(t, 5*time.Second, withLogger(log))
+
+	runJobOnce(module, "counting-job", countingJob{})
+
+	lines := log.actionLines()
+	require.Len(t, lines, 1)
+	assert.Equal(t, int64(1), lines[0].fields["db_queries"], "the job's database call was not counted")
+	assert.Equal(t, int64(1), lines[0].fields["amqp_published"], "the job's publish was not counted")
+}
+
 // panicJob panics during execution
 type panicJob struct {
 	executed int32 // Use atomic int32 instead of bool
