@@ -3287,19 +3287,20 @@ and a relay marker can now only remove a loopback grant, never create one.
 
 ### [ADR-189: Published Messages Keep the Request's Id](adr_189_published_messages_keep_the_request_id.md)
 
-**Date:** 2026-12-15 | **Status:** Accepted | **Breaking:** silently, a message published from a context with a valid id carries that id as `X-Request-ID` and `CorrelationId`, where it carried the emitted `traceparent`'s trace-id
+**Date:** 2026-12-15 | **Status:** Accepted | **Breaking:** silently, a message published from a context with a valid id carries that id as `X-Request-ID` and, on the classic lane, `CorrelationId`, where it carried the emitted `traceparent`'s trace-id, unless a valid pre-set `traceparent` brings its own
 
 `trace.InjectIntoHeaders` wrote the outbound `X-Request-ID` as the trace-id of the `traceparent`
 it emits, so when a POST handler published a message the same service consumes, the handler
 logged the request's id and the consumer logged a trace-id, and the two lines could not be
 joined on `correlation_id`. The seam now keeps the context's own id when `ValidateRequestID`
-accepts it, and falls back to the old alignment otherwise. One rule covers the classic AMQP
+accepts it, unless a valid pre-set `traceparent` brings its own, and falls back to the old
+alignment otherwise. One rule covers the classic AMQP
 publish (whose `CorrelationId` reads the header back), the streams publisher and the outbox
 (whose relay rehydrates the id from the row). The `traceparent` and `tracestate` rules are
 unchanged. Real W3C trace propagation over RabbitMQ is left to a possible future ADR. Amends
 ADR-070. See [migrations.md](migrations.md) `[C75.23]`.
 
-**Key Benefits:** both ends of a hop log one `correlation_id`, on every publish lane.
+**Key Benefits:** both ends of a hop log one `correlation_id`, on every publish lane, unless the publisher pre-sets a valid `traceparent`.
 
 ---
 

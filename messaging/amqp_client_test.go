@@ -833,7 +833,8 @@ func TestPublishNotReadyReturnsErrNotConnected(t *testing.T) {
 // property from ONE value. Two derivations one call apart made them disagree on
 // every publish out of an HTTP-originated context: the injection rewrote the id,
 // the property took the raw context id (#1066). Under ADR-189 that one value is
-// the context's own id when it is valid, and the traceparent's trace-id otherwise.
+// the context's own id when it is valid, the traceparent's trace-id otherwise, or
+// a fresh id when there is none.
 func TestPreparePublishingAlignsCorrelationIDWithRequestIDHeader(t *testing.T) {
 	const (
 		httpRequestID = "8f14e45f-ea6d-4b7c-9b1e-2c3d4e5f6071"

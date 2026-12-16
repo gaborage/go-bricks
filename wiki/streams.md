@@ -560,9 +560,9 @@ The framework injects W3C trace context into those properties through its own
 `X-Request-ID` — so both messaging lanes write the same header names. A
 `traceparent` the caller put in `Properties` itself is preserved, and `X-Request-ID`
 comes from the same carrier: the one preset beside it when that is a valid string id,
-otherwise its trace-id. With no preset `traceparent`, `X-Request-ID` is the publishing
+otherwise its trace-id. With no valid preset `traceparent`, `X-Request-ID` is the publishing
 context's own id when it is valid, so the consumer logs the publisher's
-`correlation_id`, and otherwise the `traceparent`'s trace-id
+`correlation_id`, and otherwise the `traceparent`'s trace-id, or a fresh id when it has none
 ([ADR-189](adr_189_published_messages_keep_the_request_id.md)). The consume
 side now reads them back: this lane runs on the shared delivery pipeline
 ([ADR-068](adr_068_delivery_pipeline.md), [ADR-069](adr_069_pipeline_owns_settlement_timing.md)),

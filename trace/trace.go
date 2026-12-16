@@ -152,9 +152,9 @@ func extractTraceParent(ctx context.Context, headers HeaderAccessor, carriedID b
 	}
 
 	// Validate before storing anything: the raw traceparent was previously kept
-	// verbatim and re-emitted on every outbound hop, and the outbound alignment
-	// re-emits the raw request id whenever the traceparent is malformed — the one
-	// condition under which a poisoned value escapes onto the next hop.
+	// verbatim and re-emitted on every outbound hop, and computeTraceParent still
+	// emits a context traceparent without re-judging it, so this check is what
+	// keeps a poisoned value off the next hop.
 	tp := ValidateTraceParent(safeToString(v))
 	if tp == "" {
 		return ctx, false
@@ -377,8 +377,8 @@ func safeToString(value any) string {
 // The field must be 32 LOWERCASE HEX digits — ValidateTraceParent's charset, not
 // its length alone. WithTraceParent is exported, so a value the ingress seam
 // never saw still reaches this alignment, and a length-only check let 32
-// arbitrary bytes become the outbound X-Request-ID that the publish side then
-// refuses, shipping an empty CorrelationId (ADR-070, #1121).
+// arbitrary bytes become the outbound X-Request-ID (ADR-070, #1121):
+// outboundRequestID writes the trace-id returned here without re-validating it.
 func extractTraceIDFromParent(traceparent string) string {
 	if ValidateTraceParent(traceparent) == "" {
 		return ""
