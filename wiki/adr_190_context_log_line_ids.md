@@ -75,7 +75,9 @@ a `correlation_id` by design, so that id cannot tell the request's lines from th
 
 - A handler's context-bound lines join the access line, and the consumer's lines, on
   `correlation_id`, with tracing on or off; `action_id` tells the request's lines from the
-  consumer's.
+  consumer's. The exception is a publish whose own headers pre-set a valid `traceparent`: it
+  brings its own id (the `X-Request-ID` preset beside it when valid, else its trace-id), so the
+  consumer's lines carry that id instead ([ADR-189](adr_189_published_messages_keep_the_request_id.md)).
 - Binding a logger is one 96-byte allocation with or without a span, and takes about 90 ns. The
   old binding took 40 ns without a span, and 180 ns and three allocations (656 B) under one, for a
   logger context and two id strings from `With()`. The masking decisions for `correlation_id` and

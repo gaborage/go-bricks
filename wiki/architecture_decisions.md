@@ -3321,7 +3321,8 @@ A value the line sets itself wins and a missing id is written once when the line
 [migrations.md](migrations.md) `[C75.24]`.
 
 **Key Benefits:** a handler's lines join the access line and the consumer's lines with tracing
-on or off, and binding a logger under a span no longer allocates id strings.
+on or off (except a publish whose own headers pre-set a valid `traceparent`, which brings its own
+id), and binding a logger under a span no longer allocates id strings.
 
 ---
 

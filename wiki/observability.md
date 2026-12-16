@@ -315,7 +315,10 @@ the value you see.
 carries every id the context holds: `correlation_id` (the request id), `action_id`, and
 `trace_id`/`span_id` under an active span. So a POST handler's own lines join its access line,
 and the lines of a message it published and the same service consumed, on `correlation_id`,
-with tracing on or off; `action_id` tells the request's lines from the consumer's. A key the
+with tracing on or off; `action_id` tells the request's lines from the consumer's. A publish
+whose own headers pre-set a valid `traceparent` is the exception: it brings its own id (the
+`X-Request-ID` preset beside it when valid, else its trace-id), so the consumer's lines carry
+that id instead. A key the
 line sets itself, through any setter or a `WithFields` binding, keeps the line's value and is
 not written again. `correlation_id` and `action_id` pass the same name masking as any other
 field, so a `log.sensitivefields` needle naming one masks it; `trace_id` and `span_id` are
