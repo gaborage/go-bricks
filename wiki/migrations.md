@@ -18661,7 +18661,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `db_queries` equals the queries its handler ran. On a streams-only service, or under
   `log.level: warn`, which write no success line, make one handler fail on purpose and expect its
   failure line to carry `log.type: action`, `result_code: ERROR` and
-  `action: consume:<queue or stream>`.
+  `action: consume:<queue or stream>`. Under a `log.sensitivefields` needle that matches
+  `action`, expect `action` to hold the mask value (`***` by default) instead.
 - ref: [ADR-192](adr_192_one_action_record_per_consumed_message.md) · `internal/actionline` ·
   `messaging/internal/delivery/delivery.go` (`AppendOutcome`)
 
