@@ -52,9 +52,11 @@ would let the three drift apart in exactly the keys a log query joins them on.
 - **Cost.** One record per consumed message on the classic lane, and one per failure on the
   streams lane. Where the consumer's logger exports over OTLP, `log.type: action` routes it past
   sampling, so it is exported at every `observability.logs.samplingrate`. `log.level: warn`
-  turns off the success records; failure records stay. A `log.sensitivefields` needle that
-  matches `log.type` (`type`, say) masks its value, and a masked record is routed as a trace
-  record, so its success records are sampled like any INFO line.
+  turns off the success records; failure records stay. A sensitive-field needle, from
+  `log.sensitivefields` or `app.Options.LoggerFilterConfig`, that matches one of the record's keys
+  masks that field: a masked size or counter holds the mask string, and a masked `log.type`
+  (`type`, say) routes the record as a trace record, so its success records are sampled like any
+  INFO line. No default needle matches.
 - The access line's keys keep their set, but `tenant`, `log.type`, `result_code` and the four
   counters now come before `request_id`. JSON readers are unaffected.
 

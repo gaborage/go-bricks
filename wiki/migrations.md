@@ -18618,17 +18618,20 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 ### [C75.28] A consumed message's outcome line is its action record · silent-behavior · when: match
 
 - detect: in every repository that holds your log pipeline, alert and query definitions,
-  `git grep -nE 'Message processed successfully|discarding without requeue|offset not committed|Hold replay failed|log\.type|result_code|samplingrate'`,
+  `git grep -nE 'Message processed successfully|discarding without requeue|offset not committed|Hold replay failed|log\.type|result_code|samplingrate|sensitivefields|SensitiveFields|LoggerFilterConfig'`,
   plus definitions kept in the log backend, and the log volume and cost budget of each service
   that consumes RabbitMQ messages.
 - gate: match = a parser, index template, schema or test that expects a messaging outcome line to
   hold a fixed key set; a query, dashboard or alert that counts `log.type: action` records as HTTP
   requests or filters `result_code` without an `action` or `http.route` condition; a reader of the
   access line's raw text by key position; a service whose consumer's logger exports over OTLP
-  and that consumes enough messages for one record each to matter; or a `log.sensitivefields`
-  needle that is a case-insensitive substring of `log.type`, `result_code`, `action` or a counter
-  key (`type`, `action`, `code`): it masks that field, and a masked `log.type` routes the record
-  as a trace record. no-match = you read lines as JSON and filter by key and message text.
+  and that consumes enough messages for one record each to matter; or a sensitive-field needle,
+  from `log.sensitivefields` or from `app.Options.LoggerFilterConfig`'s `SensitiveFields`, that is
+  a case-insensitive substring of one of the record's keys (`log.type`, `result_code`, `action`,
+  `tenant`, `messaging.message.body.size` or a counter key; `type`, `code`, `action`, `tenant`,
+  `size` and `queries` all match): it masks that field, a masked size or counter holds the mask
+  string instead of a number, and a masked `log.type` routes the record as a trace record. No
+  default needle matches. no-match = you read lines as JSON and filter by key and message text.
 - scope: the classic lane's `Message processed successfully`, `Message processing failed -
   discarding without requeue` and `Panic recovered in message handler - discarding without
   requeue`; the streams lane's `Stream message handling failed - offset not committed`, `Panic
@@ -18646,7 +18649,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   export.
 - after: `{"level":"info","correlation_id":"req-1","processing_time":12.3,"tenant":"acme","log.type":"action","result_code":"INFO","amqp_published":0,"amqp_elapsed":0,"db_queries":2,"db_elapsed":4,"action":"consume:orders","messaging.message.body.size":512,"message_id":"m-1","action_id":"…","message":"Message processed successfully"}`.
   Where the consumer's logger exports over OTLP, `log.type: action` exports it at every sampling
-  rate, one record per consumed message, unless a `log.sensitivefields` needle masks `log.type`;
+  rate, one record per consumed message, unless a sensitive-field needle masks `log.type`;
   `log.level: warn` turns off the success records.
   `result_code` follows the outcome alone: a WARN the handler logs does not raise it, as it
   raises the access line's. A panic while writing the outcome line leaves that delivery with no
@@ -18654,14 +18657,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - apply: add the keys to a strict schema; add an `action` or `http.route` condition to a query
   that must count requests or messages alone; repoint a positional reader of the access line;
   set a budget or a backend drop rule for the success records, or `log.level: warn` to turn them
-  off; narrow a `log.sensitivefields` needle that matches one of the record's keys unless masking
+  off; narrow a sensitive-field needle (YAML or code) that matches one of the record's keys unless masking
   it is meant.
 - verify: on the classic lane with success lines enabled, a consumed message's `Message processed
   successfully` line carries `log.type: action` and `action: consume:<queue>`, and its
   `db_queries` equals the queries its handler ran. On a streams-only service, or under
   `log.level: warn`, which write no success line, make one handler fail on purpose and expect its
   failure line to carry `log.type: action`, `result_code: ERROR` and
-  `action: consume:<queue or stream>`. A key that a `log.sensitivefields` needle matches
+  `action: consume:<queue or stream>`. A key that a sensitive-field needle matches
   (`type` masks `log.type`, `code` masks `result_code`, `action` masks `action`, `queries` masks
   `db_queries`) holds the mask value (`***` by default) instead. A masked `log.type` routes the
   record as a trace record, which OTLP sampling can drop, so check that line on stdout, or run
