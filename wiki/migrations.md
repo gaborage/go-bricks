@@ -18684,8 +18684,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 ### [C75.29] Both dual-mode log routes share one log queue · silent-behavior · when: match
 
 - detect: in every configuration source, `git grep -niE 'logs[._]max[._](queue|batch)[._]size'` (case-insensitive: the env loader takes `observability_logs_max_queue_size` as well as the upper-case name),
-  plus a `max:` block under `observability.logs` in YAML; whether the service logs bursts
-  faster than its collector accepts them (a backend gap in `log.type=action` lines under load);
+  plus a `max:` block under `observability.logs` in YAML; every `observability.Config` built in Go
+  and passed to `observability.NewProvider` or `NewProviderWithContext`, read directly, since a
+  nested composite literal sets `Logs.Max.Queue.Size` or `Logs.Max.Batch.Size` without the text
+  that grep matches; whether the service logs bursts faster than its collector accepts them (a backend gap in `log.type=action` lines under load);
   and the peak log rate of both routes together against what one worker exports, about
   `logs.max.batch.size` records per export latency.
 - gate: match = `observability.logs.enabled` and either `logs.max.queue.size` is set explicitly,
