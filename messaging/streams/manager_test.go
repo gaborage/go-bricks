@@ -2085,7 +2085,7 @@ func TestManagerRebindRevivesAPublisherAfterAStopCycle(t *testing.T) {
 	startOnFake(t, m, secondEnv, decls)
 
 	assert.True(t, m.Ready(), "the second start comes up ready")
-	publishConfirmed(t, p, second, &PublishMessage{Data: []byte(testBody)})
+	publishConfirmed(context.Background(), t, p, second, &PublishMessage{Data: []byte(testBody)})
 	assert.Zero(t, first.sentCount(), "the revived publisher sends through the new producer, not the disposed one")
 }
 

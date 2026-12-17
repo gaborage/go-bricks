@@ -478,8 +478,10 @@ func TestTraceContextIngressYieldsAPublishableIdentity(t *testing.T) {
 	assert.NotEqual(t, poisonedTraceParent, traceparent, "the poisoned value escaped onto the next hop")
 	assert.Equal(t, traceparent, gobrickstrace.ValidateTraceParent(traceparent),
 		"the outbound traceparent must be spec-exact")
-	assert.Equal(t, traceparent[3:35], requestID,
-		"X-Request-ID must align onto the minted traceparent's trace-id")
+	contextID, ok := gobrickstrace.IDFromContext(capturedContext)
+	require.True(t, ok, "the ingress resolves a request id")
+	assert.Equal(t, contextID, requestID,
+		"X-Request-ID must be the request's own id, so the handler and the consumer log one correlation_id")
 	assert.Equal(t, requestID, gobrickstrace.ValidateRequestID(requestID),
-		"the publish-side guard must accept the aligned id, so CorrelationId is populated rather than blank")
+		"the publish-side guard must accept the id, so CorrelationId is populated rather than blank")
 }

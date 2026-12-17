@@ -125,17 +125,86 @@ func TestExtractFromHeadersNilHeaders(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestInjectIntoHeadersForceMode(t *testing.T) {
-	// Context with parent and state; force mode aligns X-Request-ID with parent
-	ctx := WithTraceParent(context.Background(), "00-aabbccddeeffaabbccddeeffaabbccdd-1122334455667788-01")
-	ctx = WithTraceState(ctx, "vendor=test")
+// TestInjectIntoHeadersKeepsAValidContextID pins ADR-189: X-Request-ID is the
+// context's own id when ValidateRequestID accepts it, so a handler's log line and
+// the consumer's share one correlation_id. Any other id falls back to the trace-id
+// of the emitted traceparent, which is itself never altered.
+func TestInjectIntoHeadersKeepsAValidContextID(t *testing.T) {
+	const (
+		parent      = "00-aabbccddeeffaabbccddeeffaabbccdd-1122334455667788-01"
+		parentTrace = "aabbccddeeffaabbccddeeffaabbccdd"
+	)
 
-	acc := &mapAccessor{m: map[string]any{}}
-	InjectIntoHeaders(ctx, acc) // wrapper (force mode)
+	tests := []struct {
+		name   string
+		ctx    context.Context
+		wantID string
+	}{
+		{
+			name:   "valid_id_kept",
+			ctx:    WithTraceID(context.Background(), "req-7f3a9c"),
+			wantID: "req-7f3a9c",
+		},
+		{
+			name:   "invalid_id_falls_back",
+			ctx:    WithTraceID(context.Background(), strings.Repeat("a", 256)),
+			wantID: parentTrace,
+		},
+		{
+			name:   "absent_id_falls_back",
+			ctx:    context.Background(),
+			wantID: parentTrace,
+		},
+	}
 
-	assert.Equal(t, "aabbccddeeffaabbccddeeffaabbccdd", acc.m[HeaderXRequestID])
-	assert.Equal(t, "00-aabbccddeeffaabbccddeeffaabbccdd-1122334455667788-01", acc.m[HeaderTraceParent])
-	assert.Equal(t, "vendor=test", acc.m[HeaderTraceState])
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			acc := &mapAccessor{m: map[string]any{}}
+
+			InjectIntoHeaders(WithTraceState(WithTraceParent(tt.ctx, parent), "vendor=test"), acc)
+
+			assert.Equal(t, tt.wantID, acc.Get(HeaderXRequestID))
+			assert.Equal(t, parent, acc.Get(HeaderTraceParent), "the traceparent is emitted unchanged")
+			assert.Equal(t, "vendor=test", acc.Get(HeaderTraceState))
+		})
+	}
+}
+
+// TestInjectIntoHeadersTakesTheRequestIDFromTheTraceParentsCarrier pins the carrier
+// scoping of ADR-189: a preset traceparent ships with the id preset beside it, or
+// its own trace-id when that id is not a valid Go string, never the context's id.
+func TestInjectIntoHeadersTakesTheRequestIDFromTheTraceParentsCarrier(t *testing.T) {
+	const (
+		presetParent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+		presetTrace  = "0123456789abcdef0123456789abcdef"
+		contextID    = "ctx-req-1"
+	)
+
+	tests := []struct {
+		name    string
+		headers map[string]any
+		wantID  string
+	}{
+		{name: "preset_parent_with_valid_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: "carrier-req-1"}, wantID: "carrier-req-1"},
+		{name: "preset_parent_without_id", headers: map[string]any{HeaderTraceParent: presetParent}, wantID: presetTrace},
+		{name: "preset_parent_with_invalid_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: "not valid!"}, wantID: presetTrace},
+		{name: "preset_parent_with_byte_slice_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: []byte("bytes-id")}, wantID: presetTrace},
+		{name: "preset_parent_with_int_id", headers: map[string]any{HeaderTraceParent: presetParent, HeaderXRequestID: 42}, wantID: presetTrace},
+		{name: "preset_id_without_parent", headers: map[string]any{HeaderXRequestID: "carrier-req-1"}, wantID: contextID},
+		{name: "nothing_preset", headers: map[string]any{}, wantID: contextID},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			acc := &mapAccessor{m: tt.headers}
+
+			InjectIntoHeaders(WithTraceID(context.Background(), contextID), acc)
+
+			id, ok := acc.Get(HeaderXRequestID).(string)
+			require.True(t, ok, "the id is always written as a Go string")
+			assert.Equal(t, tt.wantID, id)
+		})
+	}
 }
 
 func TestComputeHelpers(t *testing.T) {
@@ -180,14 +249,9 @@ func TestHeaderStringAndSafeToString(t *testing.T) {
 	assert.Empty(t, safeToString(p))
 }
 
-func TestExtractTraceIDAndForceAlign(t *testing.T) {
-	// extractTraceIDFromParent
+func TestExtractTraceIDFromParent(t *testing.T) {
 	assert.Equal(t, "0123456789abcdef0123456789abcdef", extractTraceIDFromParent("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"))
 	assert.Empty(t, extractTraceIDFromParent("bad-parent"))
-
-	// alignTraceID
-	assert.Equal(t, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", alignTraceID("orig", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-	assert.Equal(t, "orig", alignTraceID("orig", ""))
 }
 
 // A delivery must belong to ONE trace. The hazard is a context that already
@@ -288,22 +352,41 @@ func TestInjectIntoHeadersDiscardsMalformedHeaderTraceParent(t *testing.T) {
 	assert.Equal(t, "aaaabbbbccccddddeeeeffff00001111", acc.Get(HeaderXRequestID))
 }
 
-// TestInjectIntoHeadersDoesNotAlignRequestIDToNonHexTraceID is the belt to the
-// braces above (#1121): WithTraceParent is exported, so a context value the
-// ingress seam never saw still reaches the alignment. Aligning on length alone
-// let 32 arbitrary bytes become the outbound X-Request-ID, which the publish
-// side then refuses — shipping an empty CorrelationId. The alignment now
-// requires the traceparent charset, so an unusable parent leaves the context's
-// own trace ID in place.
-func TestInjectIntoHeadersDoesNotAlignRequestIDToNonHexTraceID(t *testing.T) {
-	ctx := WithTraceID(context.Background(), "rid-abc")
-	ctx = WithTraceParent(ctx, "00-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ-0011223344556677-01")
-	acc := &mapAccessor{}
+// TestInjectIntoHeadersMintsAnIDBesideANonHexTraceID is the belt to the braces
+// above (#1121): WithTraceParent is exported, so a context value the ingress
+// seam never saw still reaches the alignment. Aligning on length alone let 32
+// arbitrary bytes become the outbound X-Request-ID, which the publish side then
+// refused, shipping an empty CorrelationId. The alignment requires the
+// traceparent charset, so an unusable parent yields no trace-id, and with no
+// valid context id beside it the seam mints a fresh one (ADR-189).
+func TestInjectIntoHeadersMintsAnIDBesideANonHexTraceID(t *testing.T) {
+	tests := []struct {
+		name  string
+		ctxID string
+	}{
+		{name: "no_context_id"},
+		{name: "refused_context_id", ctxID: "rid abc"},
+	}
 
-	InjectIntoHeaders(ctx, acc)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := WithTraceParent(context.Background(), nonHexTraceParent)
+			if tt.ctxID != "" {
+				ctx = WithTraceID(ctx, tt.ctxID)
+			}
+			acc := &mapAccessor{}
 
-	assert.Equal(t, "rid-abc", acc.Get(HeaderXRequestID))
+			InjectIntoHeaders(ctx, acc)
+
+			id, _ := acc.Get(HeaderXRequestID).(string)
+			assert.NotEmpty(t, ValidateRequestID(id))
+			assert.NotEqual(t, tt.ctxID, id)
+			assert.NotContains(t, id, "ZZZZ")
+		})
+	}
 }
+
+const nonHexTraceParent = "00-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ-0011223344556677-01"
 
 // TestInjectIntoHeadersDropsTraceStateBesideARejectedTraceParent pins the other
 // half of the emit-side rule (#1121): a tracestate is only meaningful for the

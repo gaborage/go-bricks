@@ -3285,6 +3285,23 @@ socket in its network namespace reaches it. Amends ADR-002 and ADR-187. See
 **Key Benefits:** the zero-config scheduler API no longer trusts a mesh sidecar as a local caller,
 and a relay marker can now only remove a loopback grant, never create one.
 
+### [ADR-189: Published Messages Keep the Request's Id](adr_189_published_messages_keep_the_request_id.md)
+
+**Date:** 2026-12-15 | **Status:** Accepted | **Breaking:** silently, a message published from a context with a valid id carries that id as `X-Request-ID` and, on the classic lane, `CorrelationId`, where it carried the emitted `traceparent`'s trace-id, unless a valid pre-set `traceparent` brings its own
+
+`trace.InjectIntoHeaders` wrote the outbound `X-Request-ID` as the trace-id of the `traceparent`
+it emits, so when a POST handler published a message the same service consumes, the handler
+logged the request's id and the consumer logged a trace-id, and the two lines could not be
+joined on `correlation_id`. The seam now keeps the context's own id when `ValidateRequestID`
+accepts it, unless a valid pre-set `traceparent` brings its own, and falls back to the old
+alignment otherwise. One rule covers the classic AMQP
+publish (whose `CorrelationId` reads the header back), the streams publisher and the outbox
+(whose relay rehydrates the id from the row). The `traceparent` and `tracestate` rules are
+unchanged. Real W3C trace propagation over RabbitMQ is left to a possible future ADR. Amends
+ADR-070. See [migrations.md](migrations.md) `[C75.23]`.
+
+**Key Benefits:** both ends of a hop log one `correlation_id`, on every publish lane, unless the publisher pre-sets a valid `traceparent`.
+
 ---
 
 ### [ADR-190: Context-Bound Log Lines Carry the Correlation and Action Ids](adr_190_context_log_line_ids.md)
@@ -3304,7 +3321,8 @@ A value the line sets itself wins and a missing id is written once when the line
 [migrations.md](migrations.md) `[C75.24]`.
 
 **Key Benefits:** a handler's lines join the access line and the consumer's lines with tracing
-on or off, and binding a logger under a span no longer allocates id strings.
+on or off (except a publish whose own headers pre-set a valid `traceparent`, which brings its own
+id), and binding a logger under a span no longer allocates id strings.
 
 ---
 
@@ -4033,7 +4051,7 @@ fold also flips two shipped outcomes, `[C59.7]` accepting a cross-spelling pairi
 
 ### [ADR-070: Inbound Trace Identifiers Are Validated at the Trace Seam](adr_070_inbound_trace_identifier_validation.md)
 
-**Date:** 2026-08-19 | **Status:** Accepted
+**Date:** 2026-08-19 (amended 2026-12-15, ADR-189) | **Status:** Accepted
 
 `trace.ExtractFromHeaders` stored every inbound identifier verbatim, tested only for non-emptiness.
 That is a remote availability attack on a shared resource: an `X-Request-ID` over 255 bytes reaches

@@ -308,7 +308,7 @@ func TestPublisherPublishPersistsTraceContext(t *testing.T) {
 	assert.Equal(t, inboundTraceparent, headers[gobrickstrace.HeaderTraceParent],
 		"persisted traceparent must match the inbound request traceparent")
 	assert.Equal(t, inboundTraceID, headers[gobrickstrace.HeaderXRequestID],
-		"persisted X-Request-ID must be force-aligned to the traceparent trace-id")
+		"with no id on the context, the persisted X-Request-ID falls back to the traceparent trace-id")
 }
 
 // TestPublisherPublishPreservesCallerHeadersWithTrace verifies trace capture does

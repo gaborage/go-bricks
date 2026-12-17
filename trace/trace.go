@@ -152,9 +152,9 @@ func extractTraceParent(ctx context.Context, headers HeaderAccessor, carriedID b
 	}
 
 	// Validate before storing anything: the raw traceparent was previously kept
-	// verbatim and re-emitted on every outbound hop, and the outbound alignment
-	// re-emits the raw request id whenever the traceparent is malformed — the one
-	// condition under which a poisoned value escapes onto the next hop.
+	// verbatim and re-emitted on every outbound hop, and computeTraceParent still
+	// emits a context traceparent without re-judging it, so this check is what
+	// keeps a poisoned value off the next hop.
 	tp := ValidateTraceParent(safeToString(v))
 	if tp == "" {
 		return ctx, false
@@ -201,13 +201,17 @@ func extractTraceState(ctx context.Context, headers HeaderAccessor, carriedParen
 
 // InjectIntoHeaders writes the trace context (X-Request-ID, traceparent, and
 // optionally tracestate) into the given transport headers. Always overwrites
-// any existing values — the trace ID is forced to align with the traceparent
-// so log/metric correlation across services stays consistent.
+// any existing values. X-Request-ID comes from the same carrier as the emitted
+// traceparent: a pre-set traceparent ships with its pre-set id, or its own
+// trace-id when that id is not a valid string; otherwise the context's own id
+// when valid, so the two ends of a hop log one id, else the trace-id of the
+// traceparent being emitted, else a fresh id. The id written is always one
+// ValidateRequestID accepts.
 //
 // HeaderXRequestID is always written, always as a Go string: a caller needing
 // the outbound trace identity — the AMQP publish path does, for the message's
 // CorrelationId — reads it back from that header rather than deriving its own,
-// which would skip the alignment above.
+// which would skip the rule above.
 //
 // Historically this routed through an InjectIntoHeadersWithOptions variant
 // that supported a Preserve mode (set-if-missing). Preserve mode had zero
@@ -221,9 +225,27 @@ func InjectIntoHeaders(ctx context.Context, headers HeaderAccessor) {
 
 	parent := computeTraceParent(ctx, headers)
 
-	headers.Set(HeaderXRequestID, alignTraceID(EnsureTraceID(ctx), parent.traceID))
+	headers.Set(HeaderXRequestID, outboundRequestID(ctx, headers, parent))
 	headers.Set(HeaderTraceParent, parent.value)
 	injectTraceState(ctx, headers, parent)
+}
+
+// outboundRequestID takes the id from the carrier that supplied the emitted
+// traceparent, so a forwarded message never straddles two traces (ADR-070).
+func outboundRequestID(ctx context.Context, headers HeaderAccessor, parent outboundParent) string {
+	if parent.fromHeader {
+		if id, _ := headers.Get(HeaderXRequestID).(string); ValidateRequestID(id) != "" {
+			return id
+		}
+		return parent.traceID
+	}
+	if id, _ := IDFromContext(ctx); ValidateRequestID(id) != "" {
+		return id
+	}
+	if parent.traceID != "" {
+		return parent.traceID
+	}
+	return uuid.New().String()
 }
 
 // outboundParent is the traceparent this hop will emit, with what the decision
@@ -355,21 +377,11 @@ func safeToString(value any) string {
 // The field must be 32 LOWERCASE HEX digits — ValidateTraceParent's charset, not
 // its length alone. WithTraceParent is exported, so a value the ingress seam
 // never saw still reaches this alignment, and a length-only check let 32
-// arbitrary bytes become the outbound X-Request-ID that the publish side then
-// refuses, shipping an empty CorrelationId (ADR-070, #1121).
+// arbitrary bytes become the outbound X-Request-ID (ADR-070, #1121):
+// outboundRequestID writes the trace-id returned here without re-validating it.
 func extractTraceIDFromParent(traceparent string) string {
 	if ValidateTraceParent(traceparent) == "" {
 		return ""
 	}
 	return splitTraceParent(traceparent).traceID
-}
-
-// alignTraceID prefers the emitted traceparent's own trace-id so the outbound
-// X-Request-ID and traceparent cannot disagree. An empty parentTraceID means the
-// traceparent carried none this seam will vouch for, and the context's id stands.
-func alignTraceID(traceID, parentTraceID string) string {
-	if parentTraceID == "" {
-		return traceID
-	}
-	return parentTraceID
 }

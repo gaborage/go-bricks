@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/gaborage/go-bricks/app"
 	"github.com/gaborage/go-bricks/config"
 	dbtesting "github.com/gaborage/go-bricks/database/testing"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
@@ -189,6 +190,34 @@ func TestRelayRehydratesTheTraceContextForTheShip(t *testing.T) {
 		"the ship context's trace id must be the originating trace id, not a fresh one")
 }
 
+// TestRelayShipsTheRequestIDThePublishContextCarried pins ADR-189 on the outbox lane,
+// end to end: a handler's context with a valid id and a traceparent publishes into the
+// row, the relay rehydrates the ship context from it, and the AMQP client's injection
+// over the shipment emits that same id as X-Request-ID beside the original traceparent.
+// The consumer therefore logs the handler's correlation_id.
+func TestRelayShipsTheRequestIDThePublishContextCarried(t *testing.T) {
+	const requestID = "req-7f3a9c"
+	writer := &mockStore{}
+	ctx := gobrickstrace.WithTraceParent(gobrickstrace.WithTraceID(context.Background(), requestID), inboundTraceparent)
+	_, err := newPublisher(writer, "", nil).Publish(ctx, &mockTx{}, &app.OutboxEvent{
+		EventType:   eventTypeOrderCreated,
+		AggregateID: aggregateOrderID,
+		Payload:     []byte("{}"),
+	})
+	require.NoError(t, err)
+	require.Len(t, writer.insertedRecords, 1)
+
+	headers := shipAndInject(t, &Record{
+		ID: "evt-request-id", EventType: eventTypeOrderCreated, Exchange: "orders", RoutingKey: "created",
+		Headers: writer.insertedRecords[0].Headers,
+	})
+
+	assert.Equal(t, requestID, headers[gobrickstrace.HeaderXRequestID])
+	assert.Equal(t, inboundTraceparent, headers[gobrickstrace.HeaderTraceParent])
+	consumerCtx := gobrickstrace.ExtractFromHeaders(context.Background(), &mapHeaderAccessor{headers: headers})
+	assert.Equal(t, requestID, gobrickstrace.EnsureTraceID(consumerCtx), "the consumer logs the handler's id")
+}
+
 // TestRelayDoesNotReEmitAPersistedMalformedTraceParent is #1121's second reacher: a row
 // written before the ingress seam existed carries whatever traceparent the caller planted,
 // and the relay ships that persisted map verbatim — ExtractFromHeaders only sanitizes the
@@ -197,22 +226,28 @@ func TestRelayRehydratesTheTraceContextForTheShip(t *testing.T) {
 // the captured shipment rather than asserting on the raw map.
 func TestRelayDoesNotReEmitAPersistedMalformedTraceParent(t *testing.T) {
 	const persisted = "00-!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!-00f067aa0ba902b7-01"
-	store := &fakeStore{FetchPendingResult: []Record{{
+	headers := shipAndInject(t, &Record{
 		ID: "evt-poisoned", EventType: "order.created", Exchange: "orders", RoutingKey: "created",
 		Headers: []byte(`{"traceparent":"` + persisted + `"}`),
-	}}}
-	r, amqpLane, _ := newRelayWithLanes(store)
-
-	require.NoError(t, runRelay(t, r, newFakeJobCtx(dbtesting.NewTestDB("postgresql"))))
-
-	require.Len(t, amqpLane.Ships, 1)
-	headers := amqpLane.Ships[0].Headers
-	gobrickstrace.InjectIntoHeaders(amqpLane.Ctxs[0], &mapHeaderAccessor{headers: headers})
+	})
 
 	emitted, ok := headers[gobrickstrace.HeaderTraceParent].(string)
 	require.True(t, ok)
 	assert.NotEqual(t, persisted, emitted, "the persisted value must not go back on the wire")
 	assert.Equal(t, emitted, gobrickstrace.ValidateTraceParent(emitted), "the emitted traceparent is well-formed")
+}
+
+// shipAndInject relays one record and applies the AMQP client's trace injection to
+// the shipment, returning the headers that would go on the wire.
+func shipAndInject(t *testing.T, record *Record) map[string]any {
+	t.Helper()
+	r, amqpLane, _ := newRelayWithLanes(&fakeStore{FetchPendingResult: []Record{*record}})
+	require.NoError(t, runRelay(t, r, newFakeJobCtx(dbtesting.NewTestDB("postgresql"))))
+
+	require.Len(t, amqpLane.Ships, 1)
+	headers := amqpLane.Ships[0].Headers
+	gobrickstrace.InjectIntoHeaders(amqpLane.Ctxs[0], &mapHeaderAccessor{headers: headers})
+	return headers
 }
 
 // TestRelayMovesTheShipmentStampOntoTheShipContext is the #1340 property at the relay's own

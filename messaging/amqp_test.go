@@ -48,7 +48,7 @@ func TestAMQPTraceInjectionGeneratesDefaults(t *testing.T) {
 	assert.False(t, existsTS)
 }
 
-func TestAMQPTraceInjectionForceAlignment(t *testing.T) {
+func TestAMQPTraceInjectionKeepsThePresetTraceParentsRequestID(t *testing.T) {
 	pub := amqp.Publishing{Headers: amqp.Table{
 		gobrickstrace.HeaderXRequestID:  "preexisting-xid",
 		gobrickstrace.HeaderTraceParent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
@@ -56,14 +56,22 @@ func TestAMQPTraceInjectionForceAlignment(t *testing.T) {
 	}}
 
 	ctx := gobrickstrace.WithTraceID(context.Background(), "ctx-trace")
-	// Use centralized trace injection (force mode will align trace ID with traceparent)
 	accessor := amqpHeaderAccessor{headers: pub.Headers}
 	gobrickstrace.InjectIntoHeaders(ctx, accessor)
 
-	// With force mode, trace ID should be aligned with traceparent
-	assert.Equal(t, "0123456789abcdef0123456789abcdef", pub.Headers[gobrickstrace.HeaderXRequestID])
+	// The preset traceparent ships with the id and tracestate carried beside it,
+	// not the context's id (ADR-189).
+	assert.Equal(t, "preexisting-xid", pub.Headers[gobrickstrace.HeaderXRequestID])
 	assert.Equal(t, "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01", pub.Headers[gobrickstrace.HeaderTraceParent])
 	assert.Equal(t, "vendor=foo", pub.Headers[gobrickstrace.HeaderTraceState])
+}
+
+func TestAMQPTraceInjectionOverwritesAPresetRequestIDWithoutItsTraceParent(t *testing.T) {
+	pub := amqp.Publishing{Headers: amqp.Table{gobrickstrace.HeaderXRequestID: "preexisting-xid"}}
+
+	gobrickstrace.InjectIntoHeaders(gobrickstrace.WithTraceID(context.Background(), "ctx-trace"), amqpHeaderAccessor{headers: pub.Headers})
+
+	assert.Equal(t, "ctx-trace", pub.Headers[gobrickstrace.HeaderXRequestID])
 }
 
 func TestAMQPTraceInjectionPropagatesFromContext(t *testing.T) {
@@ -154,7 +162,8 @@ func TestAMQPHeaderHardeningVariousTypes(t *testing.T) {
 		[]byte(testMessageBody),
 	)
 
-	// Force alignment outranks both the context id and the inbound header value.
+	// The preset traceparent wins, and its []byte id is not a Go string, so the
+	// traceparent's own trace-id ships rather than that id or the context's (ADR-189).
 	assert.Equal(t, "abcdefabcdefabcdefabcdefabcdefab", pub.Headers[gobrickstrace.HeaderXRequestID])
 	assert.Equal(t, "00-abcdefabcdefabcdefabcdefabcdefab-1234567890123456-01", pub.Headers[gobrickstrace.HeaderTraceParent])
 
@@ -164,8 +173,8 @@ func TestAMQPHeaderHardeningVariousTypes(t *testing.T) {
 	assert.Nil(t, pub.Headers["nil-header"])
 	assert.Equal(t, []byte{}, pub.Headers["empty-byte-header"])
 
-	// AMQP-specific fields: CorrelationId carries the same aligned id as the
-	// header; MessageId is a separate, unique value.
+	// AMQP-specific fields: CorrelationId carries the same id as the header;
+	// MessageId is a separate, unique value.
 	assert.Equal(t, "abcdefabcdefabcdefabcdefabcdefab", pub.CorrelationId)
 	assert.NotEmpty(t, pub.MessageId)
 	assert.NotEqual(t, pub.CorrelationId, pub.MessageId)
@@ -259,11 +268,12 @@ func TestAMQPHeaderHardeningByteSliceInjection(t *testing.T) {
 }
 
 // =============================================================================
-// AMQP Force Alignment Tests
+// AMQP Preset Carrier Tests
 // =============================================================================
 
-func TestAMQPForceAlignmentConsistency(t *testing.T) {
-	// Demonstrate that trace IDs are consistently aligned with traceparent
+func TestAMQPPresetCarrierRequestID(t *testing.T) {
+	// A preset traceparent ships with its own carrier's id: a valid string id
+	// beside it, otherwise its trace-id.
 	testCases := []struct {
 		name            string
 		initialTraceID  any // Could be []byte or string
@@ -274,7 +284,7 @@ func TestAMQPForceAlignmentConsistency(t *testing.T) {
 			name:            "string_headers_with_uuid_trace_id",
 			initialTraceID:  "550e8400-e29b-41d4-a716-446655440000",
 			traceparent:     "00-fedcbafedcbafedcbafedcbafedcbaaa-1111222233334444-01",
-			expectedTraceID: "fedcbafedcbafedcbafedcbafedcbaaa",
+			expectedTraceID: "550e8400-e29b-41d4-a716-446655440000",
 		},
 		{
 			name:            "byte_slice_headers",
@@ -283,10 +293,10 @@ func TestAMQPForceAlignmentConsistency(t *testing.T) {
 			expectedTraceID: "1a2b3c4d5e6f7a8b1a2b3c4d5e6f7a8b",
 		},
 		{
-			name:            "mixed_types_force_alignment",
+			name:            "string_id_beside_byte_slice_traceparent",
 			initialTraceID:  "ffffffffffffffffffffffffffffffff", // 32-char hex
 			traceparent:     []byte("00-1234567890abcdef1234567890abcdef-0123456789abcdef-01"),
-			expectedTraceID: "1234567890abcdef1234567890abcdef", // Force mode always aligns
+			expectedTraceID: "ffffffffffffffffffffffffffffffff",
 		},
 	}
 
@@ -303,7 +313,6 @@ func TestAMQPForceAlignmentConsistency(t *testing.T) {
 			accessor := amqpHeaderAccessor{headers: pub.Headers}
 			gobrickstrace.InjectIntoHeaders(ctx, accessor)
 
-			// Verify force alignment worked as expected
 			assert.Equal(t, tc.expectedTraceID, pub.Headers[gobrickstrace.HeaderXRequestID])
 		})
 	}

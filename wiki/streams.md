@@ -558,13 +558,20 @@ caller's map is **copied**, never aliased, so publishing does not write into it.
 The framework injects W3C trace context into those properties through its own
 `trace` package — `traceparent`, `tracestate` when the context carries one, and
 `X-Request-ID` — so both messaging lanes write the same header names. A
-`traceparent` the caller put in `Properties` itself is preserved, while
-`X-Request-ID` is always overwritten with the trace ID aligned to it. The consume
+`traceparent` the caller put in `Properties` itself is preserved, and `X-Request-ID`
+comes from the same carrier: the one preset beside it when that is a valid string id,
+otherwise its trace-id. With no valid preset `traceparent`, `X-Request-ID` is the publishing
+context's own id when it is valid, so the consumer logs the publisher's
+`correlation_id`, and otherwise the `traceparent`'s trace-id, or a fresh id when it has none
+([ADR-189](adr_189_published_messages_keep_the_request_id.md)). The consume
 side now reads them back: this lane runs on the shared delivery pipeline
 ([ADR-068](adr_068_delivery_pipeline.md), [ADR-069](adr_069_pipeline_owns_settlement_timing.md)),
 which extracts the carrier into the per-message context, so a handler gets the
-originating trace ID from `trace.IDFromContext(ctx)` rather than parsing
-`msg.Properties` itself. Inbound identifiers are validated at that seam
+publisher's correlation id from `trace.IDFromContext(ctx)` and the validated
+incoming `traceparent` from `trace.ParentFromContext(ctx)`, rather than parsing
+`msg.Properties` itself. That `traceparent` is a context value, not the consumer
+span's parent: with no OpenTelemetry parent already in `ctx`, the span starts a
+trace of its own. Inbound identifiers are validated at that seam
 ([ADR-070](adr_070_inbound_trace_identifier_validation.md)) — a non-conforming
 one is discarded and replaced rather than carried.
 
