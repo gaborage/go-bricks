@@ -18625,7 +18625,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gate: match = a parser, index template, schema or test that expects a messaging outcome line to
   hold a fixed key set; a query, dashboard or alert that counts `log.type: action` records as HTTP
   requests or filters `result_code` without an `action` or `http.route` condition; a reader of the
-  access line's raw text by key position; a service whose consumer's logger exports over OTLP
+  raw text of the access line or of a messaging outcome line by key position; a service whose consumer's logger exports over OTLP
   and that consumes enough messages for one record each to matter; or a sensitive-field needle,
   from `log.sensitivefields` or from `app.Options.LoggerFilterConfig`'s `SensitiveFields`, that is,
   once trimmed of surrounding whitespace as the filter trims it, a case-insensitive substring of
@@ -18659,7 +18659,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   raises the access line's. A panic while writing the outcome line leaves that delivery with no
   record; it still settles as a failure.
 - apply: add the keys to a strict schema; add an `action` or `http.route` condition to a query
-  that must count requests or messages alone; repoint a positional reader of the access line;
+  that must count requests or messages alone; move a positional reader of the access line or an outcome line to key-based access;
   set a budget or a backend drop rule for the success records, or `log.level: warn` to turn them
   off; narrow a sensitive-field needle (YAML or code) that matches one of the record's keys unless masking
   it is meant.
