@@ -4795,7 +4795,8 @@ None of them is exhaustive — all three are line-oriented and blind to an impor
      you sent. That much is runnable by every HTTP service, with or without a broker.
 
      If the service also publishes, point the request at a handler that performs one
-     downstream publish and additionally expect a published message whose `traceparent` is
+     downstream publish without pre-setting a `traceparent` in that publish's own headers (a
+     valid pre-set one brings its own id, as in [C75.23]) and additionally expect a published message whose `traceparent` is
      likewise minted, an `X-Request-ID` that depends on the version under test — before v0.75.0
      that minted traceparent's 32-hex trace-id, and from v0.75.0 ([C75.23], ADR-189) the
      request's own id, the `X-Request-ID` the response carries, whether you sent one or the
