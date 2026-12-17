@@ -18627,8 +18627,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   requests or filters `result_code` without an `action` or `http.route` condition; a reader of the
   access line's raw text by key position; a service whose consumer's logger exports over OTLP
   and that consumes enough messages for one record each to matter; or a sensitive-field needle,
-  from `log.sensitivefields` or from `app.Options.LoggerFilterConfig`'s `SensitiveFields`, that is
-  a case-insensitive substring of one of the record's keys (`log.type`, `result_code`, `action`,
+  from `log.sensitivefields` or from `app.Options.LoggerFilterConfig`'s `SensitiveFields`, that is,
+  once trimmed of surrounding whitespace as the filter trims it, a case-insensitive substring of
+  one of the record's keys (`log.type`, `result_code`, `action`,
   `tenant`, `messaging.message.body.size` or a counter key; `type`, `code`, `action`, `tenant`,
   `size` and `queries` all match): it masks that field, a masked size or counter holds the mask
   string instead of a number, and a masked `log.type` routes the record as a trace record. No
