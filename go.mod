@@ -59,7 +59,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.49.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 	pgregory.net/rapid v1.3.0
 	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
