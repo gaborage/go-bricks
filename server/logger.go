@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"strconv"
 	"time"
@@ -9,8 +8,8 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/rs/zerolog"
 
+	"github.com/gaborage/go-bricks/internal/actionline"
 	"github.com/gaborage/go-bricks/logger"
-	"github.com/gaborage/go-bricks/multitenant"
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
@@ -40,21 +39,11 @@ type requestMetadata struct {
 	UserAgent   string
 }
 
-// operationalMetrics bundles operational counters for logging.
-// This provides a clear aggregation of AMQP and database metrics.
-type operationalMetrics struct {
-	AMQPPublished int64
-	AMQPElapsed   int64
-	DBQueries     int64
-	DBElapsed     int64
-}
-
 // logEventParams bundles parameters needed to construct a log event.
 // This reduces parameter count and improves code organization.
 type logEventParams struct {
 	metadata   *requestMetadata
-	metrics    operationalMetrics
-	tenantID   string
+	summary    actionline.Summary
 	status     int
 	latency    time.Duration
 	resultCode string
@@ -186,14 +175,11 @@ func logActionSummary(
 
 	// Extract all data using helper functions (skipped when the event is disabled)
 	metadata := extractRequestMetadata(c)
-	metrics := extractOperationalMetrics(ctx)
-	tenantID := extractTenantID(ctx)
 
 	// Populate and emit the log event
 	event = buildLogEvent(event, &logEventParams{
 		metadata:   &metadata,
-		metrics:    metrics,
-		tenantID:   tenantID,
+		summary:    actionline.From(ctx),
 		status:     status,
 		latency:    latency,
 		resultCode: resultCode,
@@ -211,13 +197,8 @@ func buildLogEvent(event logger.LogEvent, params *logEventParams) logger.LogEven
 		event = event.Err(params.err)
 	}
 
-	if params.tenantID != "" {
-		event = event.Str("tenant", params.tenantID)
-	}
-
-	// Emit action log with OpenTelemetry HTTP semantic conventions
-	return event.
-		Str("log.type", "action"). // Mark as action log for dual-mode routing
+	// The fields every action record shares, then the OpenTelemetry HTTP semantic conventions
+	return params.summary.Stamp(event, params.resultCode).
 		Str("request_id", params.metadata.RequestID).
 		Str(logger.FieldCorrelationID, params.metadata.TraceID).
 		Str("http.request.method", params.metadata.Method).
@@ -227,11 +208,6 @@ func buildLogEvent(event logger.LogEvent, params *logEventParams) logger.LogEven
 		Str(fieldHTTPRoute, params.metadata.Route).
 		Str("client.address", params.metadata.ClientAddr).
 		Str("user_agent.original", params.metadata.UserAgent).
-		Str("result_code", params.resultCode).
-		Int64("amqp_published", params.metrics.AMQPPublished).
-		Int64("amqp_elapsed", params.metrics.AMQPElapsed).
-		Int64("db_queries", params.metrics.DBQueries).
-		Int64("db_elapsed", params.metrics.DBElapsed).
 		Str("traceparent", params.metadata.Traceparent)
 }
 
@@ -243,34 +219,28 @@ func determineSeverity(
 	latency, threshold time.Duration,
 	peak zerolog.Level,
 ) (logLevel, resultCode string) {
-	const (
-		codeError = "ERROR"
-		codeWarn  = "WARN"
-		codeInfo  = "INFO"
-	)
-
 	// ERROR: 5xx status (an unhandled error included: extractStatus resolves it to the
 	// status the error handler writes), a status no response carries (0 included: a
 	// backstop, since the error handler answers an out-of-range status with 500), or an
 	// escalation to ERROR+
 	if status >= 500 || status < 100 || peak >= zerolog.ErrorLevel {
-		return logger.LevelError, codeError
+		return logger.LevelError, actionline.ResultError
 	}
 
 	// WARN: 4xx status or an escalation to WARN
 	if status >= 400 || peak >= zerolog.WarnLevel {
-		return logger.LevelWarn, codeWarn
+		return logger.LevelWarn, actionline.ResultWarn
 	}
 
 	// WARN (result_code): Slow request (latency exceeds threshold)
 	// Log level stays INFO, but result_code is WARN for filtering slow requests
 	// Only check if threshold is positive (zero or negative disables slow request detection)
 	if threshold > 0 && latency > threshold {
-		return logger.LevelInfo, codeWarn
+		return logger.LevelInfo, actionline.ResultWarn
 	}
 
 	// INFO: Normal successful request
-	return logger.LevelInfo, codeInfo
+	return logger.LevelInfo, actionline.ResultInfo
 }
 
 func createLogEvent(log logger.Logger, level string) logger.LogEvent {
@@ -373,24 +343,4 @@ func extractRequestMetadata(c *echo.Context) requestMetadata {
 		ClientAddr:  clientAddress(c),
 		UserAgent:   c.Request().UserAgent(),
 	}
-}
-
-// extractOperationalMetrics extracts operational counters from request context.
-// Returns zero values if counters are not present.
-func extractOperationalMetrics(ctx context.Context) operationalMetrics {
-	return operationalMetrics{
-		AMQPPublished: logger.GetAMQPCounter(ctx),
-		AMQPElapsed:   logger.GetAMQPElapsed(ctx),
-		DBQueries:     logger.GetDBCounter(ctx),
-		DBElapsed:     logger.GetDBElapsed(ctx),
-	}
-}
-
-// extractTenantID extracts tenant ID from request context.
-// Returns empty string if tenant is not present.
-func extractTenantID(ctx context.Context) string {
-	if tenantID, _ := multitenant.GetTenant(ctx); tenantID != "" { // NOSONAR: Error intentionally ignored - empty tenant ID is valid fallback for single-tenant apps
-		return tenantID
-	}
-	return ""
 }

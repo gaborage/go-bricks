@@ -22,6 +22,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"github.com/gaborage/go-bricks/config"
+	"github.com/gaborage/go-bricks/internal/actionline"
 	"github.com/gaborage/go-bricks/internal/racedetect"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/multitenant"
@@ -1059,90 +1060,6 @@ func TestExtractRequestMetadataAllFields(t *testing.T) {
 	assert.NotEmpty(t, metadata.UserAgent, "UserAgent should not be empty")
 }
 
-// TestExtractOperationalMetricsWithCounters verifies extraction when counters are present.
-func TestExtractOperationalMetricsWithCounters(t *testing.T) {
-	ctx := context.Background()
-
-	// Initialize counters using logger package functions
-	ctx = logger.WithRequestCounters(ctx)
-
-	// Increment counters
-	logger.IncrementAMQPCounter(ctx)
-	logger.IncrementAMQPCounter(ctx)
-	logger.IncrementAMQPCounter(ctx)
-	logger.IncrementAMQPCounter(ctx)
-	logger.IncrementAMQPCounter(ctx) // 5 total
-
-	logger.AddAMQPElapsed(ctx, 1500)
-
-	logger.IncrementDBCounter(ctx)
-	logger.IncrementDBCounter(ctx)
-	logger.IncrementDBCounter(ctx) // 3 total
-
-	logger.AddDBElapsed(ctx, 2500)
-
-	metrics := extractOperationalMetrics(ctx)
-
-	assert.Equal(t, int64(5), metrics.AMQPPublished)
-	assert.Equal(t, int64(1500), metrics.AMQPElapsed)
-	assert.Equal(t, int64(3), metrics.DBQueries)
-	assert.Equal(t, int64(2500), metrics.DBElapsed)
-}
-
-// TestExtractOperationalMetricsNoCounters verifies zero values when counters absent.
-func TestExtractOperationalMetricsNoCounters(t *testing.T) {
-	ctx := context.Background()
-
-	metrics := extractOperationalMetrics(ctx)
-
-	// All values should be zero when not set
-	assert.Equal(t, int64(0), metrics.AMQPPublished)
-	assert.Equal(t, int64(0), metrics.AMQPElapsed)
-	assert.Equal(t, int64(0), metrics.DBQueries)
-	assert.Equal(t, int64(0), metrics.DBElapsed)
-}
-
-// TestExtractOperationalMetricsPartialActivity verifies AMQP-only activity leaves the DB metrics at zero.
-func TestExtractOperationalMetricsPartialActivity(t *testing.T) {
-	ctx := context.Background()
-
-	// Seed the counters; record only AMQP activity
-	ctx = logger.WithRequestCounters(ctx)
-
-	// Increment AMQP counter
-	for range 10 {
-		logger.IncrementAMQPCounter(ctx)
-	}
-
-	metrics := extractOperationalMetrics(ctx)
-
-	assert.Equal(t, int64(10), metrics.AMQPPublished, "AMQP count should be set")
-	assert.Equal(t, int64(0), metrics.AMQPElapsed, "AMQP elapsed should be zero")
-	assert.Equal(t, int64(0), metrics.DBQueries, "DB queries should be zero (no DB activity)")
-	assert.Equal(t, int64(0), metrics.DBElapsed, "DB elapsed should be zero (no DB activity)")
-}
-
-// TestExtractTenantIDPresent verifies extraction when tenant exists in context.
-func TestExtractTenantIDPresent(t *testing.T) {
-	ctx := context.Background()
-
-	// Set tenant ID using multitenant package
-	ctx = multitenant.SetTenant(ctx, "tenant-abc-123")
-
-	tenantID := extractTenantID(ctx)
-
-	assert.Equal(t, "tenant-abc-123", tenantID)
-}
-
-// TestExtractTenantIDAbsent verifies empty string fallback when tenant absent.
-func TestExtractTenantIDAbsent(t *testing.T) {
-	ctx := context.Background()
-
-	tenantID := extractTenantID(ctx)
-
-	assert.Empty(t, tenantID, "Should return empty string when no tenant")
-}
-
 // TestNewRequestLogger verifies constructor creates valid instance.
 func TestNewRequestLogger(t *testing.T) {
 	recLog := &recLogger{}
@@ -1172,7 +1089,7 @@ func TestBuildLogEventInfoLevel(t *testing.T) {
 		ClientAddr:  "127.0.0.1",
 		UserAgent:   "test/1.0",
 	}
-	metrics := operationalMetrics{
+	summary := actionline.Summary{
 		AMQPPublished: 2,
 		AMQPElapsed:   1000,
 		DBQueries:     3,
@@ -1181,8 +1098,7 @@ func TestBuildLogEventInfoLevel(t *testing.T) {
 
 	event := buildLogEvent(createLogEvent(recLog, "info"), &logEventParams{
 		metadata:   &metadata,
-		metrics:    metrics,
-		tenantID:   "",
+		summary:    summary,
 		status:     200,
 		latency:    100 * time.Millisecond,
 		resultCode: "INFO",
@@ -1203,13 +1119,12 @@ func TestBuildLogEventInfoLevel(t *testing.T) {
 func TestBuildLogEventWithError(t *testing.T) {
 	recLog := &recLogger{}
 	metadata := requestMetadata{Method: "POST", URLPath: "/api/fail"}
-	metrics := operationalMetrics{}
+	summary := actionline.Summary{}
 	testErr := assert.AnError
 
 	event := buildLogEvent(createLogEvent(recLog, "error"), &logEventParams{
 		metadata:   &metadata,
-		metrics:    metrics,
-		tenantID:   "",
+		summary:    summary,
 		status:     500,
 		latency:    50 * time.Millisecond,
 		resultCode: "ERROR",
@@ -1226,12 +1141,11 @@ func TestBuildLogEventWithError(t *testing.T) {
 func TestBuildLogEventWithTenant(t *testing.T) {
 	recLog := &recLogger{}
 	metadata := requestMetadata{Method: "GET", URLPath: "/api/data"}
-	metrics := operationalMetrics{}
+	summary := actionline.Summary{Tenant: "tenant-xyz"}
 
 	event := buildLogEvent(createLogEvent(recLog, "info"), &logEventParams{
 		metadata:   &metadata,
-		metrics:    metrics,
-		tenantID:   "tenant-xyz",
+		summary:    summary,
 		status:     200,
 		latency:    10 * time.Millisecond,
 		resultCode: "INFO",
@@ -1247,12 +1161,11 @@ func TestBuildLogEventWithTenant(t *testing.T) {
 func TestBuildLogEventWithoutTenant(t *testing.T) {
 	recLog := &recLogger{}
 	metadata := requestMetadata{Method: "GET", URLPath: "/public"}
-	metrics := operationalMetrics{}
+	summary := actionline.Summary{}
 
 	event := buildLogEvent(createLogEvent(recLog, "info"), &logEventParams{
 		metadata:   &metadata,
-		metrics:    metrics,
-		tenantID:   "",
+		summary:    summary,
 		status:     200,
 		latency:    10 * time.Millisecond,
 		resultCode: "INFO",
@@ -1278,7 +1191,8 @@ func TestBuildLogEventAllFields(t *testing.T) {
 		ClientAddr:  "192.168.1.100",
 		UserAgent:   testUserAgent,
 	}
-	metrics := operationalMetrics{
+	summary := actionline.Summary{
+		Tenant:        "full-tenant",
 		AMQPPublished: 5,
 		AMQPElapsed:   3500,
 		DBQueries:     10,
@@ -1287,8 +1201,7 @@ func TestBuildLogEventAllFields(t *testing.T) {
 
 	event := buildLogEvent(createLogEvent(recLog, "warn"), &logEventParams{
 		metadata:   &metadata,
-		metrics:    metrics,
-		tenantID:   "full-tenant",
+		summary:    summary,
 		status:     404,
 		latency:    250 * time.Millisecond,
 		resultCode: "WARN",
@@ -1665,6 +1578,48 @@ func TestActionLogForgedPathStaysOnOneLine(t *testing.T) {
 			assert.Contains(t, lines[0], `ua\nforged-agent`, "User-Agent field newline must render as an escape sequence")
 		})
 	}
+}
+
+// TestActionLogKeysThroughActionline drives logActionSummary through a REAL framework
+// logger and pins the access line's keys, in order, now that the fields every action
+// record shares come from internal/actionline (ADR-192): the same set the line wrote by
+// hand, with tenant, log.type, result_code and the four counters ahead of request_id.
+func TestActionLogKeysThroughActionline(t *testing.T) {
+	out := captureStdout(t, func() {
+		e := newEngine()
+		ctx := multitenant.SetTenant(logger.WithRequestCounters(context.Background()), "acme")
+		logger.IncrementDBCounter(ctx)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/test", http.NoBody)
+		c := e.NewContext(req, httptest.NewRecorder())
+		logActionSummary(c, logger.New("info", false), LoggerConfig{}, 5*time.Millisecond, 200, nil, zerolog.InfoLevel)
+	})
+
+	dec := json.NewDecoder(strings.NewReader(out))
+	_, err := dec.Token() // the opening brace
+	require.NoError(t, err)
+	var keys []string
+	fields := map[string]any{}
+	for dec.More() {
+		tok, err := dec.Token()
+		require.NoError(t, err)
+		key := tok.(string)
+		var v any
+		require.NoError(t, dec.Decode(&v))
+		keys = append(keys, key)
+		fields[key] = v
+	}
+
+	assert.Equal(t, []string{
+		"level", "tenant", otelLogType, "result_code",
+		"amqp_published", "amqp_elapsed", "db_queries", "db_elapsed",
+		"request_id", "correlation_id", "http.request.method", "http.response.status_code",
+		"http.server.request.duration", "url.path", "http.route", "client.address",
+		"user_agent.original", "traceparent", "time", "caller", "message",
+	}, keys)
+	assert.Equal(t, "acme", fields["tenant"])
+	assert.Equal(t, "action", fields[otelLogType])
+	assert.Equal(t, "INFO", fields["result_code"])
+	assert.InDelta(t, 1, fields["db_queries"], 0)
 }
 
 // TestAccessLogRecordsMaskedPath drives real requests through a framework engine and pins

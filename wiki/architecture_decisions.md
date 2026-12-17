@@ -3326,6 +3326,24 @@ id), and binding a logger under a span no longer allocates id strings.
 
 ---
 
+### [ADR-192: One Action Record per Consumed RabbitMQ Message](adr_192_one_action_record_per_consumed_message.md)
+
+**Date:** 2026-12-16 | **Status:** Accepted | **Breaking:** no; the messaging outcome lines gain the action-record fields (a silent behavior change)
+
+A consumed message had no action record: its outcome line carried no counters, tenant or
+`log.type`, so a success was sampled away and nothing said how much work the message did.
+`internal/actionline` now holds the fields every action record shares (`tenant`, `log.type`,
+`result_code`, the four counters); the access line adopts it, and `delivery.AppendOutcome`
+writes it on both lanes' outcome lines, adding `action` (`consume:<destination>`) and
+`messaging.message.body.size`. The lines keep their texts; the streams lane still logs no
+success. `result_code` is `INFO` or `ERROR` from the outcome alone, and a panic while writing the
+outcome line leaves no record. See [migrations.md](migrations.md) `[C75.28]`.
+
+**Key Benefits:** a consumed message can be counted, timed and attributed to a tenant from one
+record with the same keys as a request, and the shared fields have one definition.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4144,7 +4162,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-190) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-192) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

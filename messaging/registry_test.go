@@ -4208,8 +4208,59 @@ func TestRegistryProcessMessageStampsCorrelationIDOnSuccessLines(t *testing.T) {
 	infoLine := rec.Line(t, "Message processed successfully")
 	require.NotEmpty(t, infoLine.Pairs)
 	assert.Equal(t, [2]string{"correlation_id", wantTraceID}, infoLine.Pairs[0])
-	assert.Equal(t, []string{"processing_time", "message_id"}, pairKeys(infoLine.Pairs[1:]),
-		"the shared delivery spine leads the line, the lane's own fields follow")
+	assert.Equal(t, []string{
+		"processing_time", "log.type", "result_code",
+		"amqp_published", "amqp_elapsed", "db_queries", "db_elapsed",
+		"action", "messaging.message.body.size", "message_id",
+	}, pairKeys(infoLine.Pairs[1:]),
+		"the shared delivery spine, which makes the line the delivery's action record (ADR-192), leads the line; the lane's own fields follow")
+}
+
+// dbCountingHandler records two database calls on the message's context, so the
+// result line can prove it reads the message's own counters.
+type dbCountingHandler struct{ fail bool }
+
+func (h dbCountingHandler) Handle(ctx context.Context, _ *amqp.Delivery) error {
+	gobrickslogger.IncrementDBCounter(ctx)
+	gobrickslogger.IncrementDBCounter(ctx)
+	if h.fail {
+		return errors.New("handler error")
+	}
+	return nil
+}
+
+func (dbCountingHandler) EventType() string { return testEventType }
+
+// TestRegistryProcessMessageResultLineIsTheActionRecord pins what the lane contract
+// cannot see on the classic lane's action records (ADR-192): the tenant the consumer
+// runs under and the database calls the handler made.
+func TestRegistryProcessMessageResultLineIsTheActionRecord(t *testing.T) {
+	tests := []struct {
+		name    string
+		fail    bool
+		wantMsg string
+	}{
+		{name: "success", wantMsg: "Message processed successfully"},
+		{name: "handler_error", fail: true, wantMsg: "Message processing failed - discarding without requeue"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := NewRegistry(&simpleMockAMQPClient{}, &stubLogger{})
+			consumer := &ConsumerDeclaration{Queue: testQueueName, EventType: testEventType, Handler: dbCountingHandler{fail: tt.fail}}
+			delivery := &amqp.Delivery{
+				MessageId: testMessageID, DeliveryTag: 7, Body: []byte(testMessageBody),
+				Acknowledger: &mockAcknowledger{},
+			}
+
+			rec := newRecordingLogger()
+			registry.processMessage(multitenant.SetTenant(context.Background(), "acme"), consumer, delivery, rec)
+
+			line := rec.Line(t, tt.wantMsg)
+			assert.Contains(t, line.Pairs, [2]string{"tenant", "acme"})
+			assert.Contains(t, line.Pairs, [2]string{"db_queries", "2"})
+		})
+	}
 }
 
 // pairKeys extracts just the keys, in order, from a field-pair slice.
