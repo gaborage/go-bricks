@@ -18619,8 +18619,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 - detect: in every repository that holds your log pipeline, alert and query definitions,
   `git grep -nE 'Message processed successfully|discarding without requeue|offset not committed|Hold replay failed|log\.type|result_code|samplingrate|sensitivefields|SensitiveFields|LoggerFilterConfig'`,
-  plus definitions kept in the log backend, and the log volume and cost budget of each service
-  that consumes RabbitMQ messages.
+  plus definitions kept in the log backend; every schema or index template for log lines,
+  read directly, since a strict one (`additionalProperties: false`) can name none of these
+  terms; and the log volume and cost budget of each service that consumes RabbitMQ messages.
 - gate: match = a parser, index template, schema or test that expects a messaging outcome line to
   hold a fixed key set; a query, dashboard or alert that counts `log.type: action` records as HTTP
   requests or filters `result_code` without an `action` or `http.route` condition; a reader of the
@@ -18631,7 +18632,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `tenant`, `messaging.message.body.size` or a counter key; `type`, `code`, `action`, `tenant`,
   `size` and `queries` all match): it masks that field, a masked size or counter holds the mask
   string instead of a number, and a masked `log.type` routes the record as a trace record. No
-  default needle matches. no-match = you read lines as JSON and filter by key and message text.
+  default needle matches. no-match = none of the match conditions applies, and you read lines
+  as JSON and filter by key and message text.
 - scope: the classic lane's `Message processed successfully`, `Message processing failed -
   discarding without requeue` and `Panic recovered in message handler - discarding without
   requeue`; the streams lane's `Stream message handling failed - offset not committed`, `Panic
@@ -18648,9 +18650,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   an ordinary INFO line that the default `observability.logs.samplingrate: 0.0` dropped from OTLP
   export.
 - after: `{"level":"info","correlation_id":"req-1","processing_time":12.3,"tenant":"acme","log.type":"action","result_code":"INFO","amqp_published":0,"amqp_elapsed":0,"db_queries":2,"db_elapsed":4,"action":"consume:orders","messaging.message.body.size":512,"message_id":"m-1","action_id":"…","message":"Message processed successfully"}`.
-  Where the consumer's logger exports over OTLP, `log.type: action` exports it at every sampling
-  rate, one record per consumed message, unless a sensitive-field needle masks `log.type`;
-  `log.level: warn` turns off the success records.
+  Where the consumer's logger exports over OTLP, `log.type: action` exports each outcome line
+  the logger writes at every sampling rate, unless a sensitive-field needle masks `log.type`:
+  one record per consumed message on the classic lane, one per failed delivery on the streams
+  lane; `log.level: warn` turns off the success records.
   `result_code` follows the outcome alone: a WARN the handler logs does not raise it, as it
   raises the access line's. A panic while writing the outcome line leaves that delivery with no
   record; it still settles as a failure.
