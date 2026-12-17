@@ -6016,7 +6016,7 @@ GoBricks separates two log streams to keep volume under control without losing v
 
 | Stream | Marker (`log.type`) | Sampling | Purpose |
 |---|---|---|---|
-| **Action logs** | `"action"` | Always 100% (never sampled) | One synthesized summary per HTTP request (status code, route, latency, severity), and each consumed message's outcome line, `action: consume:<destination>` (ADR-192) |
+| **Action logs** | `"action"` | Always 100% (never sampled) | One synthesized summary per HTTP request (status code, route, latency, severity), and each consumed message's outcome line, `action: consume:<destination>`, on the classic lane, and each failed one on the streams lane, where a successful delivery writes none (ADR-192) |
 | **Trace logs** | `"trace"` | `ERROR`/`WARN` always; `INFO`/`DEBUG` sampled by `observability.logs.samplingrate` | Application logs from `logger.Info()/Error()/...` calls inside handlers/services |
 
 **Why two streams?** A noisy `INFO`-level codebase shouldn't drown out request summaries — and dropping all `INFO` logs would hide context for the 1% you sample. Action logs guarantee you always have one row per request even when trace-log sampling is aggressive.

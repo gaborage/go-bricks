@@ -46,12 +46,15 @@ would let the three drift apart in exactly the keys a log query joins them on.
   line the handler logs through the request context raises the access line's level and code; a
   delivery has no such hook, so a consumer that logs a WARN still gets `INFO` on success.
 - **A panic while writing the outcome line leaves no record.** The pipeline recovers it and
-  settles the delivery as a failure (nack without requeue, or no offset commit), but writes no
-  outcome line for it.
+  settles the delivery as a failure, but writes no outcome line for it: a nack without requeue on
+  the classic lane; on the streams lane no offset commit, or, with a hold enabled, a park in the
+  hold, after which the offset commits.
 - **Cost.** One record per consumed message on the classic lane, and one per failure on the
   streams lane. Where the consumer's logger exports over OTLP, `log.type: action` routes it past
   sampling, so it is exported at every `observability.logs.samplingrate`. `log.level: warn`
-  turns off the success records; failure records stay.
+  turns off the success records; failure records stay. A `log.sensitivefields` needle that
+  matches `log.type` (`type`, say) masks its value, and a masked record is routed as a trace
+  record, so its success records are sampled like any INFO line.
 - The access line's keys keep their set, but `tenant`, `log.type`, `result_code` and the four
   counters now come before `request_id`. JSON readers are unaffected.
 
@@ -72,7 +75,9 @@ would let the three drift apart in exactly the keys a log query joins them on.
 
 - A consumed message can be counted, timed and attributed to a tenant from its log record alone,
   with the same keys as a request, and joined to the request that published it on
-  `correlation_id` and to its own handler lines on `action_id` (ADR-190).
+  `correlation_id` and to its own handler lines on `action_id` (ADR-190). The exception is a
+  publish whose own headers pre-set a valid `traceparent`: it brings its own id, so the
+  consumer's `correlation_id` is that id instead ([ADR-189](adr_189_published_messages_keep_the_request_id.md)).
 - The access line and the messaging records share one definition of their common fields.
 - A disabled success line skips building its fields, so `log.level: warn` costs no allocation
   per message for it.

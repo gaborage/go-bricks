@@ -18624,9 +18624,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gate: match = a parser, index template, schema or test that expects a messaging outcome line to
   hold a fixed key set; a query, dashboard or alert that counts `log.type: action` records as HTTP
   requests or filters `result_code` without an `action` or `http.route` condition; a reader of the
-  access line's raw text by key position; or a service whose consumer's logger exports over OTLP
-  and that consumes enough messages for one record each to matter. no-match = you read lines as
-  JSON and filter by key and message text.
+  access line's raw text by key position; a service whose consumer's logger exports over OTLP
+  and that consumes enough messages for one record each to matter; or a `log.sensitivefields`
+  needle that is a case-insensitive substring of `log.type`, `result_code`, `action` or a counter
+  key (`type`, `action`, `code`): it masks that field, and a masked `log.type` routes the record
+  as a trace record. no-match = you read lines as JSON and filter by key and message text.
 - scope: the classic lane's `Message processed successfully`, `Message processing failed -
   discarding without requeue` and `Panic recovered in message handler - discarding without
   requeue`; the streams lane's `Stream message handling failed - offset not committed`, `Panic
@@ -18644,16 +18646,22 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   export.
 - after: `{"level":"info","correlation_id":"req-1","processing_time":12.3,"tenant":"acme","log.type":"action","result_code":"INFO","amqp_published":0,"amqp_elapsed":0,"db_queries":2,"db_elapsed":4,"action":"consume:orders","messaging.message.body.size":512,"message_id":"m-1","action_id":"…","message":"Message processed successfully"}`.
   Where the consumer's logger exports over OTLP, `log.type: action` exports it at every sampling
-  rate, one record per consumed message; `log.level: warn` turns off the success records.
+  rate, one record per consumed message, unless a `log.sensitivefields` needle masks `log.type`;
+  `log.level: warn` turns off the success records.
   `result_code` follows the outcome alone: a WARN the handler logs does not raise it, as it
   raises the access line's. A panic while writing the outcome line leaves that delivery with no
   record; it still settles as a failure.
 - apply: add the keys to a strict schema; add an `action` or `http.route` condition to a query
   that must count requests or messages alone; repoint a positional reader of the access line;
   set a budget or a backend drop rule for the success records, or `log.level: warn` to turn them
-  off.
-- verify: a consumed message's `Message processed successfully` line carries `log.type: action`
-  and `action: consume:<queue>`, and its `db_queries` equals the queries its handler ran.
+  off; narrow a `log.sensitivefields` needle that matches one of the record's keys unless masking
+  it is meant.
+- verify: on the classic lane with success lines enabled, a consumed message's `Message processed
+  successfully` line carries `log.type: action` and `action: consume:<queue>`, and its
+  `db_queries` equals the queries its handler ran. On a streams-only service, or under
+  `log.level: warn`, which write no success line, make one handler fail on purpose and expect its
+  failure line to carry `log.type: action`, `result_code: ERROR` and
+  `action: consume:<queue or stream>`.
 - ref: [ADR-192](adr_192_one_action_record_per_consumed_message.md) · `internal/actionline` ·
   `messaging/internal/delivery/delivery.go` (`AppendOutcome`)
 
