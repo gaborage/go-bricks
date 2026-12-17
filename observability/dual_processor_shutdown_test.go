@@ -18,9 +18,7 @@ import (
 // unflushedDualModeProcessor builds the production dual-mode processor over exp with an
 // hour-long export interval, so records reach exp only through Shutdown.
 func unflushedDualModeProcessor(exp sdklog.Exporter) sdklog.Processor {
-	p := batchProcessorTestProvider()
-	p.config.Logs.Batch.Timeout = time.Hour
-	return p.createDualModeProcessor(exp)
+	return dualModeOverProbe(exp, time.Hour, batchProcessorTestProvider().config.Logs.Export.Timeout)
 }
 
 // emitBothRoutes emits one action-routed and one trace-routed record. The trace record is
@@ -92,7 +90,7 @@ func (e *lifecycleLogExporter) Shutdowns() (calls, exportedBefore int) {
 	return e.shutdowns, e.exportedAtShutdown
 }
 
-func TestDualModeShutdownShutsTheSharedExporterDownOnceAfterBothDrains(t *testing.T) {
+func TestDualModeShutdownShutsTheExporterDownOnceAfterTheDrain(t *testing.T) {
 	exp := newLifecycleLogExporter()
 	processor := unflushedDualModeProcessor(exp)
 	emitBothRoutes(t, processor)
@@ -102,28 +100,32 @@ func TestDualModeShutdownShutsTheSharedExporterDownOnceAfterBothDrains(t *testin
 
 	calls, exportedBefore := exp.Shutdowns()
 	assert.Equal(t, 1, calls)
-	assert.Equal(t, 2, exportedBefore, "both routes drain before the shared exporter stops")
+	assert.Equal(t, 2, exportedBefore, "both routes drain before the exporter stops")
 }
 
-func TestDualModeFirstRouteShutdownLeavesTheSharedExporterRunning(t *testing.T) {
+// TestDualModeTraceSlotDoesNotOwnTheSharedBatchProcessor pins the ownership split: both routes
+// queue into the action slot's batch processor, so shutting the trace slot down alone neither
+// drains that queue nor stops the exporter.
+func TestDualModeTraceSlotDoesNotOwnTheSharedBatchProcessor(t *testing.T) {
 	exp := newLifecycleLogExporter()
 	processor, ok := unflushedDualModeProcessor(exp).(*DualModeLogProcessor)
 	require.True(t, ok)
 	emitBothRoutes(t, processor)
 
-	require.NoError(t, processor.actionProcessor.Shutdown(context.Background()))
-	calls, _ := exp.Shutdowns()
-	assert.Zero(t, calls, "the first holder's shutdown leaves the exporter running")
-
 	require.NoError(t, processor.traceProcessor.Shutdown(context.Background()))
+	calls, _ := exp.Shutdowns()
+	assert.Zero(t, calls, "the trace slot's shutdown leaves the exporter running")
+	assert.Zero(t, exp.Count(), "the trace slot's shutdown drains nothing")
+
+	require.NoError(t, processor.actionProcessor.Shutdown(context.Background()))
 	calls, exportedBefore := exp.Shutdowns()
 	assert.Equal(t, 1, calls)
-	assert.Equal(t, 2, exportedBefore)
+	assert.Equal(t, 2, exportedBefore, "one drain carries both routes' records")
 }
 
 func TestCreateBatchProcessorShutdownStillShutsItsExporterDown(t *testing.T) {
 	exp := newLifecycleLogExporter()
-	processor := batchProcessorTestProvider().createBatchProcessor(exp, logTypeTrace)
+	processor := batchProcessorTestProvider().createBatchProcessor(exp)
 
 	require.NoError(t, processor.Shutdown(context.Background()))
 

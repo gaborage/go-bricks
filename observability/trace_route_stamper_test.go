@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/log/logtest"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -26,37 +27,20 @@ const (
 	hostNameKey    = semconv.HostNameKey
 )
 
-// fakeLogExporter records what the wrapped exporter receives and returns configurable errors.
+// fakeLogExporter records what the exporter receives.
 type fakeLogExporter struct {
-	batches       [][]sdklog.Record
-	exportErr     error
-	shutdownCount int
-	shutdownErr   error
-	flushCount    int
-	flushErr      error
+	batches [][]sdklog.Record
 }
 
 func (f *fakeLogExporter) Export(_ context.Context, records []sdklog.Record) error {
 	batch := make([]sdklog.Record, len(records))
 	copy(batch, records)
 	f.batches = append(f.batches, batch)
-	return f.exportErr
+	return nil
 }
 
-func (f *fakeLogExporter) Shutdown(_ context.Context) error {
-	f.shutdownCount++
-	return f.shutdownErr
-}
-
-func (f *fakeLogExporter) ForceFlush(_ context.Context) error {
-	f.flushCount++
-	return f.flushErr
-}
-
-// newTraceEnricher wraps wrapped with the production stamp shape: a single log.type attribute.
-func newTraceEnricher(wrapped sdklog.Exporter) *processorAttributeExporter {
-	return newProcessorAttributeExporter(wrapped, attribute.String(logTypeKey, logTypeTrace))
-}
+func (*fakeLogExporter) Shutdown(context.Context) error   { return nil }
+func (*fakeLogExporter) ForceFlush(context.Context) error { return nil }
 
 func newTestRecord(attrs ...attribute.KeyValue) sdklog.Record {
 	factory := logtest.RecordFactory{Attributes: attrs}
@@ -72,7 +56,17 @@ func collectAttrs(rec *sdklog.Record) map[attribute.Key]attribute.Value {
 	return attrs
 }
 
-func TestProcessorAttributeExporterEnrich(t *testing.T) {
+// recordingNext returns a capturingProcessor that keeps a copy of every record it receives.
+func recordingNext() (next *capturingProcessor, records *[]sdklog.Record) {
+	records = new([]sdklog.Record)
+	next = &capturingProcessor{onEmitFunc: func(_ context.Context, rec *sdklog.Record) error {
+		*records = append(*records, rec.Clone())
+		return nil
+	}}
+	return next, records
+}
+
+func TestTraceRouteStamperOnEmit(t *testing.T) {
 	tests := []struct {
 		name        string
 		recordAttrs []attribute.KeyValue
@@ -96,164 +90,78 @@ func TestProcessorAttributeExporterEnrich(t *testing.T) {
 		},
 		{
 			name:        "collision_leaves_the_record_value_in_place",
-			recordAttrs: []attribute.KeyValue{attribute.String(logTypeKey, logTypeAction), attribute.Int("attempt", 2)},
+			recordAttrs: []attribute.KeyValue{attribute.String(logTypeKey, "audit"), attribute.Int("attempt", 2)},
 			wantAttrs: map[attribute.Key]attribute.Value{
-				logTypeKey: attribute.StringValue(logTypeAction),
+				logTypeKey: attribute.StringValue("audit"),
 				"attempt":  attribute.IntValue(2),
+			},
+		},
+		{
+			name:        "non_string_value_is_a_collision_too",
+			recordAttrs: []attribute.KeyValue{attribute.Int(logTypeKey, 7)},
+			wantAttrs: map[attribute.Key]attribute.Value{
+				logTypeKey: attribute.IntValue(7),
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			enricher := newTraceEnricher(&fakeLogExporter{})
+			next, records := recordingNext()
 			rec := newTestRecord(tt.recordAttrs...)
 
-			enriched := enricher.enrich(&rec)
+			require.NoError(t, traceRouteStamper{next: next}.OnEmit(context.Background(), &rec))
 
-			assert.Equal(t, tt.wantAttrs, collectAttrs(&enriched))
+			require.Len(t, *records, 1, "the record must reach the shared processor")
+			assert.Equal(t, tt.wantAttrs, collectAttrs(&(*records)[0]))
 		})
 	}
 }
 
-// TestProcessorAttributeExporterRecordAttributeWinsOverCollidingStampAttribute pins
-// the precedence contract: AddAttributes would overwrite, so the processor's value must
-// never reach a record that already carries that key. This is what keeps a caller-set
-// log.type authoritative for dual-mode routing.
-func TestProcessorAttributeExporterRecordAttributeWinsOverCollidingStampAttribute(t *testing.T) {
-	enricher := newProcessorAttributeExporter(&fakeLogExporter{},
-		attribute.String(logTypeKey, "stamp-wins-would-be-a-bug"),
+func TestTraceRouteStamperPropagatesTheSharedProcessorsEmitError(t *testing.T) {
+	wantErr := errors.New("emit failed")
+	rec := newTestRecord()
+
+	err := traceRouteStamper{next: &errorMockProcessor{emitErr: wantErr}}.OnEmit(context.Background(), &rec)
+
+	require.ErrorIs(t, err, wantErr)
+}
+
+// TestTraceRouteStamperAtTheAttributeCapDropsTheStamp pins the cap the provider sets: a record
+// already holding maxLogRecordAttributes attributes and no log.type counts the stamp as dropped
+// rather than growing past the cap, as the exporter-side stamp it replaces did.
+func TestTraceRouteStamperAtTheAttributeCapDropsTheStamp(t *testing.T) {
+	next, records := recordingNext()
+	logProvider := sdklog.NewLoggerProvider(
+		sdklog.WithProcessor(traceRouteStamper{next: next}),
+		sdklog.WithAttributeCountLimit(maxLogRecordAttributes),
 	)
-	rec := newTestRecord(attribute.String(logTypeKey, logTypeAction))
+	t.Cleanup(func() {
+		require.NoError(t, logProvider.Shutdown(context.Background()))
+	})
 
-	enriched := enricher.enrich(&rec)
+	var rec log.Record
+	for i := range maxLogRecordAttributes {
+		rec.AddAttributes(attribute.String(fmt.Sprintf("field.%03d", i), "v"))
+	}
+	logProvider.Logger("third-party").Emit(context.Background(), rec)
 
-	assert.Equal(t, attribute.StringValue(logTypeAction), collectAttrs(&enriched)[logTypeKey])
+	require.Len(t, *records, 1)
+	got := (*records)[0]
+	assert.Equal(t, maxLogRecordAttributes, got.AttributesLen())
+	assert.Equal(t, 1, got.DroppedAttributes())
+	assert.NotContains(t, collectAttrs(&got), attribute.Key(logTypeKey))
 }
 
-func TestProcessorAttributeExporterEnrichDoesNotMutateOriginal(t *testing.T) {
-	t.Run("add_branch_clones_before_stamping", func(t *testing.T) {
-		enricher := newTraceEnricher(&fakeLogExporter{})
-		rec := newTestRecord(attribute.String("msg.id", "abc"))
+func TestTraceRouteStamperEnabledDefersToTheSharedProcessor(t *testing.T) {
+	stamper := traceRouteStamper{next: &mockProcessor{}}
 
-		enriched := enricher.enrich(&rec)
-
-		assert.Equal(t, map[attribute.Key]attribute.Value{
-			"msg.id": attribute.StringValue("abc"),
-		}, collectAttrs(&rec), "the stamp must not land on the caller's record")
-		assert.Len(t, collectAttrs(&enriched), 2)
-	})
-
-	// The collision branch skips the clone and returns a value copy aliasing the original's
-	// attribute storage. It adds nothing, so the original must come back untouched.
-	t.Run("no_add_branch_leaves_the_original_untouched", func(t *testing.T) {
-		enricher := newTraceEnricher(&fakeLogExporter{})
-		rec := newTestRecord(attribute.String(logTypeKey, logTypeAction), attribute.String("msg.id", "abc"))
-
-		enriched := enricher.enrich(&rec)
-
-		want := map[attribute.Key]attribute.Value{
-			logTypeKey: attribute.StringValue(logTypeAction),
-			"msg.id":   attribute.StringValue("abc"),
-		}
-		assert.Equal(t, want, collectAttrs(&rec), "the original must be unchanged")
-		assert.Equal(t, want, collectAttrs(&enriched), "the returned record must match it exactly")
-	})
-}
-
-func TestProcessorAttributeExporterExport(t *testing.T) {
-	t.Run("enriches_every_record_in_the_batch", func(t *testing.T) {
-		wrapped := &fakeLogExporter{}
-		enricher := newTraceEnricher(wrapped)
-
-		records := []sdklog.Record{
-			newTestRecord(attribute.String(logTypeKey, logTypeAction)),
-			newTestRecord(serviceNameKey.String("record-value")),
-			newTestRecord(),
-		}
-
-		require.NoError(t, enricher.Export(context.Background(), records))
-
-		require.Len(t, wrapped.batches, 1)
-		exported := wrapped.batches[0]
-		require.Len(t, exported, 3)
-
-		assert.Equal(t, map[attribute.Key]attribute.Value{
-			logTypeKey: attribute.StringValue(logTypeAction),
-		}, collectAttrs(&exported[0]), "a record's own log.type survives")
-		assert.Equal(t, map[attribute.Key]attribute.Value{
-			serviceNameKey: attribute.StringValue("record-value"),
-			logTypeKey:     attribute.StringValue(logTypeTrace),
-		}, collectAttrs(&exported[1]))
-		assert.Equal(t, map[attribute.Key]attribute.Value{
-			logTypeKey: attribute.StringValue(logTypeTrace),
-		}, collectAttrs(&exported[2]))
-
-		assert.Equal(t, map[attribute.Key]attribute.Value{
-			serviceNameKey: attribute.StringValue("record-value"),
-		}, collectAttrs(&records[1]), "originals must stay untouched")
-	})
-
-	t.Run("propagates_wrapped_exporter_error", func(t *testing.T) {
-		wantErr := errors.New("export failed")
-		wrapped := &fakeLogExporter{exportErr: wantErr}
-		enricher := newTraceEnricher(wrapped)
-
-		err := enricher.Export(context.Background(), []sdklog.Record{newTestRecord()})
-
-		assert.Len(t, wrapped.batches, 1)
-		assert.ErrorIs(t, err, wantErr)
-	})
-}
-
-func TestProcessorAttributeExporterShutdown(t *testing.T) {
-	t.Run("delegates_once_and_memoizes_result", func(t *testing.T) {
-		wantErr := errors.New("shutdown failed")
-		wrapped := &fakeLogExporter{shutdownErr: wantErr}
-		enricher := newTraceEnricher(wrapped)
-
-		first := enricher.Shutdown(context.Background())
-		second := enricher.Shutdown(context.Background())
-
-		assert.Equal(t, 1, wrapped.shutdownCount)
-		assert.ErrorIs(t, first, wantErr) //nolint:testifylint // first and memoized second result; a require hides the second
-		assert.ErrorIs(t, second, wantErr)
-	})
-
-	t.Run("memoizes_nil_result", func(t *testing.T) {
-		wrapped := &fakeLogExporter{}
-		enricher := newTraceEnricher(wrapped)
-
-		require.NoError(t, enricher.Shutdown(context.Background()))
-		require.NoError(t, enricher.Shutdown(context.Background()))
-		assert.Equal(t, 1, wrapped.shutdownCount)
-	})
-}
-
-func TestProcessorAttributeExporterForceFlush(t *testing.T) {
-	t.Run("delegates_to_wrapped", func(t *testing.T) {
-		wrapped := &fakeLogExporter{}
-		enricher := newTraceEnricher(wrapped)
-
-		require.NoError(t, enricher.ForceFlush(context.Background()))
-		assert.Equal(t, 1, wrapped.flushCount)
-	})
-
-	t.Run("propagates_wrapped_exporter_error", func(t *testing.T) {
-		wantErr := errors.New("flush failed")
-		wrapped := &fakeLogExporter{flushErr: wantErr}
-		enricher := newTraceEnricher(wrapped)
-
-		err := enricher.ForceFlush(context.Background())
-		assert.Equal(t, 1, wrapped.flushCount)
-		require.ErrorIs(t, err, wantErr)
-	})
+	assert.True(t, stamper.Enabled(context.Background(), sdklog.EnabledParameters{}))
 }
 
 // actionLogRecord mirrors the framework's highest-volume record: the HTTP action log built in
 // server/logger.go, which stamps its own log.type and carries ~16 attributes. Size matters here —
-// sdklog.Record keeps 5 attributes inline and spills the rest to a heap-backed slice that Clone
-// duplicates, so a fixture under that threshold reports zero allocations no matter what enrich does.
+// sdklog.Record keeps 5 attributes inline and spills the rest to a heap-backed slice.
 func actionLogRecord() sdklog.Record {
 	return newTestRecord(
 		attribute.String(logTypeKey, logTypeAction),
@@ -275,18 +183,8 @@ func actionLogRecord() sdklog.Record {
 	)
 }
 
-// smallLabeledRecord collides on log.type like actionLogRecord but stays inside the inline
-// attribute slots, so it isolates the cost of the collision check from the cost of the spill.
-func smallLabeledRecord() sdklog.Record {
-	return newTestRecord(
-		attribute.String(logTypeKey, logTypeAction),
-		attribute.String("http.method", "POST"),
-		attribute.Int("http.status_code", 201),
-	)
-}
-
 // unlabeledRecord is what third-party code emitting straight through the OTel API produces:
-// no log.type, so the enricher performs one real injection instead of filtering it away.
+// no log.type, so the stamper performs one real injection.
 func unlabeledRecord() sdklog.Record {
 	return newTestRecord(
 		attribute.String("http.method", "POST"),
@@ -294,15 +192,17 @@ func unlabeledRecord() sdklog.Record {
 	)
 }
 
-func BenchmarkProcessorAttributeExporterEnrich(b *testing.B) {
-	enricher := newTraceEnricher(&fakeLogExporter{})
+// BenchmarkTraceRouteStamperOnEmit measures the stamp on the emit path, where it now runs
+// before the record is queued. Each iteration stamps a fresh value copy, so the unlabeled case
+// injects every time.
+func BenchmarkTraceRouteStamperOnEmit(b *testing.B) {
+	stamper := traceRouteStamper{next: &mockProcessor{}}
 
 	benchmarks := []struct {
 		name   string
 		record func() sdklog.Record
 	}{
 		{name: "action_log_record_collides_16_attrs", record: actionLogRecord},
-		{name: "small_record_collides_3_attrs", record: smallLabeledRecord},
 		{name: "record_without_log_type", record: unlabeledRecord},
 	}
 
@@ -311,7 +211,8 @@ func BenchmarkProcessorAttributeExporterEnrich(b *testing.B) {
 			rec := bm.record()
 			b.ReportAllocs()
 			for b.Loop() {
-				_ = enricher.enrich(&rec)
+				r := rec
+				_ = stamper.OnEmit(context.Background(), &r)
 			}
 		})
 	}
@@ -340,7 +241,7 @@ var identityResourceKeys = []attribute.Key{
 }
 
 // TestLoggerProviderResourceCarriesServiceIdentity pins the premise the delta
-// enricher rests on: the resource the provider is constructed with already
+// stamp rests on: the resource the provider is constructed with already
 // reaches the exporter on every record, so identity never needs copying to
 // record level to survive the wire.
 func TestLoggerProviderResourceCarriesServiceIdentity(t *testing.T) {
@@ -378,19 +279,21 @@ func TestLoggerProviderResourceCarriesServiceIdentity(t *testing.T) {
 }
 
 // exportThroughBridge runs one zerolog JSON line through the real OTel bridge with the
-// production wiring shape: identity on the provider resource, the enricher stamping only
+// production wiring shape: identity on the provider resource, the trace stamper adding only
 // the log.type delta. Returns the records a backend would see.
 func exportThroughBridge(t *testing.T, res *resource.Resource, line string) []sdklog.Record {
 	t.Helper()
 
 	wrapped := &fakeLogExporter{}
-	enriched := newProcessorAttributeExporter(wrapped, attribute.String(logTypeKey, logTypeTrace))
+	simple := sdklog.NewSimpleProcessor(wrapped)
 	logProvider := sdklog.NewLoggerProvider(
 		sdklog.WithResource(res),
-		sdklog.WithProcessor(sdklog.NewSimpleProcessor(enriched)),
+		sdklog.WithProcessor(traceRouteStamper{next: simple}),
 	)
+	// The stamper does not own simple, so the provider's Shutdown leaves it to the test.
 	t.Cleanup(func() {
 		require.NoError(t, logProvider.Shutdown(context.Background()))
+		require.NoError(t, simple.Shutdown(context.Background()))
 	})
 
 	bridge := logger.NewOTelBridge(logProvider)
@@ -419,7 +322,7 @@ func TestExportedRecordCarriesIdentityOnlyInResourceBlock(t *testing.T) {
 	attrs := collectAttrs(&records[0])
 
 	assert.NotContains(t, attrs, serviceNameKey,
-		"service.name must not appear at record level: the bridge remapped the caller's value and the enricher no longer duplicates the resource's")
+		"service.name must not appear at record level: the bridge remapped the caller's value and the stamper never duplicates the resource's")
 
 	require.Contains(t, attrs, attribute.Key("app.service.name"), "the caller's field must survive under the app. prefix")
 	assert.Equal(t, attribute.StringValue("spoofed-svc"), attrs[attribute.Key("app.service.name")])
@@ -430,8 +333,8 @@ func TestExportedRecordCarriesIdentityOnlyInResourceBlock(t *testing.T) {
 		"the framework's true identity must still reach the backend on the resource block")
 }
 
-// TestExportedRecordCarriesNoIdentityDuplicates is the #914 regression pin: handing the
-// enricher the merged resource again would put every identity key back on every record.
+// TestExportedRecordCarriesNoIdentityDuplicates is the #914 regression pin: stamping
+// the merged resource onto records again would put every identity key back on every record.
 func TestExportedRecordCarriesNoIdentityDuplicates(t *testing.T) {
 	res := identityTestResource(t)
 
@@ -444,21 +347,6 @@ func TestExportedRecordCarriesNoIdentityDuplicates(t *testing.T) {
 		assert.NotContains(t, attrs, key,
 			"%s must appear once per batch in ResourceLogs.resource, never as a record-level duplicate", key)
 	}
-}
-
-// TestUnlabeledRecordReceivesLogTypeStamp pins why the enricher exists at all: a record emitted
-// straight through the OTel API carries no log.type, and the enricher is what labels it. This
-// constructs the enricher directly, so it pins the stamping behavior itself — removing the
-// enricher from createBatchProcessor is caught by TestCreateBatchProcessorStampsOwnLogType.
-func TestUnlabeledRecordReceivesLogTypeStamp(t *testing.T) {
-	wrapped := &fakeLogExporter{}
-	enricher := newProcessorAttributeExporter(wrapped, attribute.String(logTypeKey, logTypeTrace))
-
-	require.NoError(t, enricher.Export(context.Background(), []sdklog.Record{newTestRecord()}))
-
-	require.Len(t, wrapped.batches, 1)
-	require.Len(t, wrapped.batches[0], 1)
-	assert.Equal(t, attribute.StringValue(logTypeTrace), collectAttrs(&wrapped.batches[0][0])[logTypeKey])
 }
 
 // Drift guard: every identity key the real resource carries must be protected
@@ -477,7 +365,7 @@ func TestBridgeGuardCoversEveryResourceIdentityKey(t *testing.T) {
 			attrs := collectAttrs(&records[0])
 
 			assert.NotContains(t, attrs, kv.Key,
-				"identity key %s appears at record level — either the bridge stopped reserving it or the enricher re-injects identity; extend the bridge's reserved namespaces or fix the enricher delta", key)
+				"identity key %s appears at record level — either the bridge stopped reserving it or the stamper injects identity; extend the bridge's reserved namespaces or fix the stamper delta", key)
 
 			remapped := attribute.Key("app." + key)
 			require.Contains(t, attrs, remapped,

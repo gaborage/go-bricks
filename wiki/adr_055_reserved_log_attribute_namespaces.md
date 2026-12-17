@@ -24,8 +24,9 @@ deliberately protected from correction. The authoritative resource-level
 is backends that flatten record attributes over resource attributes in search and
 dashboards, where the record-level duplicate wins.
 
-As of [ADR-056](adr_056_log_enricher_delta_attributes.md) the enricher (now
-`processorAttributeExporter`) stamps only the `log.type` delta, so identity attributes no
+As of [ADR-056](adr_056_log_enricher_delta_attributes.md) the enricher (since
+[ADR-193](adr_193_dual_mode_single_batch_processor.md), the trace slot's `traceRouteStamper`)
+stamps only the `log.type` delta, so identity attributes no
 longer reach records as duplicates at all. Two separate things follow, and only the first
 narrows: the **exporter's** record-over-resource precedence still works exactly as described
 above, but `log.type` is now the only attribute left for it to decide. The **bridge's**

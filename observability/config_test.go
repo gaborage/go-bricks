@@ -1654,6 +1654,33 @@ func TestConfigApplyDefaultsShutdownTimeout(t *testing.T) {
 	}
 }
 
+// TestConfigApplyDefaultsMaxQueueSize pins the logs queue default at twice the trace default:
+// both dual-mode log routes share one queue (ADR-193), so the default total buffer is the one the
+// two per-route queues of 2048 held.
+func TestConfigApplyDefaultsMaxQueueSize(t *testing.T) {
+	tests := []struct {
+		name      string
+		logs      int
+		trace     int
+		wantLogs  int
+		wantTrace int
+	}{
+		{name: "unset_takes_the_defaults", wantLogs: 4096, wantTrace: 2048},
+		{name: "explicit_values_are_kept", logs: 1000, trace: 500, wantLogs: 1000, wantTrace: 500},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{Enabled: true}
+			cfg.Logs.Max.Queue.Size = tt.logs
+			cfg.Trace.Max.Queue.Size = tt.trace
+			cfg.ApplyDefaults()
+			assert.Equal(t, tt.wantLogs, cfg.Logs.Max.Queue.Size)
+			assert.Equal(t, tt.wantTrace, cfg.Trace.Max.Queue.Size)
+		})
+	}
+}
+
 func TestConfigValidateShutdownTimeout(t *testing.T) {
 	tests := []struct {
 		name    string
