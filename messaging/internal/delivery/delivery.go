@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/action"
+	"github.com/gaborage/go-bricks/internal/actionline"
 	"github.com/gaborage/go-bricks/internal/leasescope"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging/internal/tenantstamp"
@@ -46,6 +47,9 @@ const (
 
 	spanAttrAttempts  = "messaging.delivery.attempts"
 	spanAttrPermanent = "messaging.delivery.permanent"
+
+	// actionPrefix names a delivery's unit of work on its action record.
+	actionPrefix = "consume:"
 
 	// spanAttrCap is the four common attributes plus the AMQP lane's four extras.
 	spanAttrCap = 8
@@ -194,14 +198,36 @@ type Result struct {
 	// merely discouraged.
 	PanicType string
 	Stack     []byte
+	// Destination, BodySize and Summary fill the delivery's action record
+	// (ADR-192). Summary is read from the message's context when the handler has
+	// finished; it holds plain values, never the context.
+	Destination string
+	BodySize    int
+	Summary     actionline.Summary
 }
 
-// AppendOutcome stamps the outcome fields both lanes share. The caller creates
-// the event, so the level, the lane's own fields and the message text stay with
-// the lane.
+// AppendOutcome stamps the outcome fields both lanes share, which make the line
+// the delivery's action record (ADR-192). The caller creates the event, so the
+// level, the lane's own fields and the message text stay with the lane.
+//
+// result_code is INFO for a success and ERROR otherwise. Unlike the HTTP access
+// line, a WARN the handler logs does not raise it: a delivery has no severity
+// hook.
 func AppendOutcome(e logger.LogEvent, res *Result) logger.LogEvent {
+	if !e.Enabled() {
+		// A disabled line (a success under log.level: warn) writes nothing, so
+		// skip building the action name for it.
+		return e
+	}
+	code := actionline.ResultInfo
+	if res.Outcome != Succeeded {
+		code = actionline.ResultError
+	}
 	e = e.Str(logger.FieldCorrelationID, res.TraceID).
 		Dur("processing_time", res.Duration)
+	e = res.Summary.Stamp(e, code).
+		Str("action", actionPrefix+res.Destination).
+		Int(string(semconv.MessagingMessageBodySizeKey), res.BodySize)
 	if res.Outcome == Panicked {
 		// SECURITY: the panic value's TYPE only (ADR-081) — and Result carries only
 		// the type, so there is no value here to leak. The field would be `panic`,
@@ -286,6 +312,9 @@ func Run(ctx context.Context, req *Request) (res *Result) {
 	res.Duration = time.Since(start)
 	res.TraceID = traceID
 	res.Log = log
+	res.Destination = req.Destination
+	res.BodySize = req.BodySize
+	res.Summary = actionline.From(msgCtx)
 
 	req.LogOutcome(res)
 

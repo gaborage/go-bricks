@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/action"
+	"github.com/gaborage/go-bricks/internal/actionline"
 	"github.com/gaborage/go-bricks/internal/leasescope"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging/internal/tenantstamp"
@@ -237,6 +238,49 @@ func TestRunSeedsTheTenantStampBeforeTheHandler(t *testing.T) {
 
 		assert.Equal(t, Succeeded, h.runRequest(req).Outcome)
 		assert.Empty(t, seen, "under per-tenant tenancy the replay key is authoritative")
+	})
+}
+
+// TestRunFillsTheActionRecordFromTheMessageContext pins where the record's
+// shared fields come from: the message's own unit of work, read after the
+// handler finished, and the tenant the stamp seeded, never one it refused.
+func TestRunFillsTheActionRecordFromTheMessageContext(t *testing.T) {
+	countingHandler := func(ctx context.Context, _ logger.Logger, _ string) error {
+		logger.IncrementDBCounter(ctx)
+		logger.IncrementDBCounter(ctx)
+		logger.AddDBElapsed(ctx, 40)
+		logger.IncrementAMQPCounter(ctx)
+		logger.AddAMQPElapsed(ctx, 7)
+		return nil
+	}
+
+	t.Run("stamped_delivery_records_its_counters_and_tenant", func(t *testing.T) {
+		h := newHarness(t)
+		req := h.request(countingHandler)
+		req.TenantStamps = true
+		req.Carrier = mapCarrier{tenantstamp.Header: "acme"}
+
+		res := h.runRequest(req)
+
+		require.Equal(t, Succeeded, res.Outcome)
+		assert.Equal(t, testQueue, res.Destination)
+		assert.Equal(t, 12, res.BodySize)
+		assert.Equal(t, actionline.Summary{
+			Tenant: "acme", AMQPPublished: 1, AMQPElapsed: 7, DBQueries: 2, DBElapsed: 40,
+		}, res.Summary)
+	})
+
+	t.Run("refused_stamp_is_never_the_records_tenant", func(t *testing.T) {
+		h := newHarness(t)
+		req := h.request(countingHandler)
+		req.TenantStamps = true
+		req.Carrier = mapCarrier{tenantstamp.Header: "not a tenant!"}
+
+		res := h.runRequest(req)
+
+		require.Equal(t, HandlerError, res.Outcome)
+		assert.Empty(t, res.Summary.Tenant, "a stamp the pipeline refused must not name the record's tenant")
+		assert.Zero(t, res.Summary.DBQueries, "the handler never ran, so nothing was counted")
 	})
 }
 
@@ -807,8 +851,9 @@ func TestTracerCacheSurvivesAConcurrentReset(t *testing.T) {
 // outcomeEvent records every field write in order, so a test can pin the exact
 // shape AppendOutcome stamps — including that it stamps nothing else.
 type outcomeEvent struct {
-	pairs [][2]any
-	msg   string
+	pairs    [][2]any
+	msg      string
+	disabled bool
 }
 
 func (e *outcomeEvent) add(key string, value any) logger.LogEvent {
@@ -829,55 +874,107 @@ func (e *outcomeEvent) Dur(k string, v time.Duration) logger.LogEvent { return e
 func (e *outcomeEvent) Interface(k string, v any) logger.LogEvent     { return e.add(k, v) }
 func (e *outcomeEvent) Bytes(k string, v []byte) logger.LogEvent      { return e.add(k, v) }
 func (e *outcomeEvent) Bool(k string, v bool) logger.LogEvent         { return e.add(k, v) }
-func (e *outcomeEvent) Enabled() bool                                 { return true }
+func (e *outcomeEvent) Enabled() bool                                 { return !e.disabled }
 
 var _ logger.LogEvent = (*outcomeEvent)(nil)
 
+// recordSummary is a finished delivery's shared action-record fields, with
+// every counter distinct so a swapped key cannot pass.
+var recordSummary = actionline.Summary{
+	Tenant: "acme", AMQPPublished: 1, AMQPElapsed: 2, DBQueries: 3, DBElapsed: 4,
+}
+
+// recordPairs is what recordSummary stamps for resultCode, followed by the
+// delivery's action and body size, in the order the line writes them.
+func recordPairs(resultCode string) [][2]any {
+	return [][2]any{
+		{"tenant", "acme"},
+		{"log.type", "action"},
+		{"result_code", resultCode},
+		{"amqp_published", int64(1)},
+		{"amqp_elapsed", int64(2)},
+		{"db_queries", int64(3)},
+		{"db_elapsed", int64(4)},
+		{"action", "consume:" + testQueue},
+		{"messaging.message.body.size", 12},
+	}
+}
+
 func TestAppendOutcomeStampsTheSpine(t *testing.T) {
 	tests := []struct {
-		name    string
-		outcome Outcome
+		name     string
+		outcome  Outcome
+		wantCode string
 	}{
-		{name: "succeeded", outcome: Succeeded},
-		{name: "handler_error", outcome: HandlerError},
+		{name: "succeeded", outcome: Succeeded, wantCode: "INFO"},
+		{name: "handler_error", outcome: HandlerError, wantCode: "ERROR"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			event := &outcomeEvent{}
-			res := &Result{Outcome: tt.outcome, TraceID: testTraceID, Duration: 7 * time.Millisecond}
+			res := &Result{
+				Outcome: tt.outcome, TraceID: testTraceID, Duration: 7 * time.Millisecond,
+				Destination: testQueue, BodySize: 12, Summary: recordSummary,
+			}
 
 			got := AppendOutcome(event, res)
 
 			assert.Same(t, event, got, "the lane keeps appending to the same event")
-			assert.Equal(t, [][2]any{
+			assert.Equal(t, append([][2]any{
 				{"correlation_id", testTraceID},
 				{"processing_time", 7 * time.Millisecond},
-			}, event.pairs, "panic and stack belong to the Panicked outcome only")
+			}, recordPairs(tt.wantCode)...), event.pairs, "panic and stack belong to the Panicked outcome only")
 			assert.Empty(t, event.msg, "the message text is the lane's")
 		})
 	}
+}
+
+// TestAppendOutcomeOmitsAnAbsentTenant pins that a delivery with no tenant
+// writes no tenant key, rather than an empty one.
+func TestAppendOutcomeOmitsAnAbsentTenant(t *testing.T) {
+	event := &outcomeEvent{}
+	AppendOutcome(event, &Result{Destination: testQueue})
+
+	for _, pair := range event.pairs {
+		assert.NotEqual(t, "tenant", pair[0], "a delivery without a tenant writes no tenant key")
+	}
+	assert.Contains(t, event.pairs, [2]any{"result_code", "INFO"})
+}
+
+// TestAppendOutcomeSkipsADisabledEvent pins the guard that keeps a disabled
+// success line (log.level: warn) from building its action name per message.
+func TestAppendOutcomeSkipsADisabledEvent(t *testing.T) {
+	event := &outcomeEvent{disabled: true}
+
+	got := AppendOutcome(event, &Result{Destination: testQueue, Summary: recordSummary})
+
+	assert.Same(t, event, got)
+	assert.Empty(t, event.pairs, "a disabled event is handed back untouched")
 }
 
 func TestAppendOutcomeAddsThePanicTypeAndItsStack(t *testing.T) {
 	event := &outcomeEvent{}
 	stack := []byte("goroutine 1 [running]:")
 	res := &Result{
-		Outcome:   Panicked,
-		TraceID:   testTraceID,
-		Duration:  3 * time.Millisecond,
-		PanicType: "string",
-		Stack:     stack,
+		Outcome:     Panicked,
+		TraceID:     testTraceID,
+		Duration:    3 * time.Millisecond,
+		PanicType:   "string",
+		Stack:       stack,
+		Destination: testQueue,
+		BodySize:    12,
+		Summary:     recordSummary,
 	}
 
 	AppendOutcome(event, res)
 
-	assert.Equal(t, [][2]any{
+	want := append([][2]any{
 		{"correlation_id", testTraceID},
 		{"processing_time", 3 * time.Millisecond},
-		{"panic_type", "string"},
-		{"stack", stack},
-	}, event.pairs)
+	}, recordPairs("ERROR")...)
+	want = append(want, [2]any{"panic_type", "string"}, [2]any{"stack", stack})
+	assert.Equal(t, want, event.pairs)
 }
 
 // ===== Settle Tests (ADR-069) =====

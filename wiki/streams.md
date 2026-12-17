@@ -270,6 +270,11 @@ after the last stored offset. Anything that must not be lost belongs in the
 handler's own durable store, or in the hold below
 ([ADR-089](adr_089_per_tenant_hold_on_the_streams_lane.md)).
 
+The failure line, like a failed hold replay's line, is the delivery's action record
+([ADR-192](adr_192_one_action_record_per_consumed_message.md)): it carries `log.type: action`,
+`result_code: ERROR`, `action: consume:<stream>`, `messaging.message.body.size`, the `tenant`
+when there is one and the handler's four counters. A successful message still writes no line.
+
 **Retry, then hold.** A consumer can bound in-place retries with `Retry:
 &streams.RetryOptions{MaxAttempts, InitialBackoff, MaxBackoff}` — `MaxAttempts`
 counts the first attempt, the wait doubles from `InitialBackoff` up to

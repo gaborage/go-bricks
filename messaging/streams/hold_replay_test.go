@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,6 +275,11 @@ func TestReplayLogsOnlyFailures(t *testing.T) {
 		assert.Contains(t, out, "Hold replay failed")
 		assert.Contains(t, out, `"hold_replay":true`, "marked as a replay, not a first failure")
 		assert.Contains(t, out, "handler said no", "and carries the handler's own error")
+		assert.Contains(t, out, `"tenant":"acme"`, "the row's tenant")
+		assert.Equal(t, 1, strings.Count(out, `"tenant":`), "written once")
+		assert.Contains(t, out, `"log.type":"action"`, "each failed replay is its own action record (ADR-192)")
+		assert.Contains(t, out, `"result_code":"ERROR"`)
+		assert.Contains(t, out, `"action":"consume:`+testStream+`"`)
 	})
 
 	t.Run("a_panicked_replay_is_logged_without_its_value", func(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -31,11 +32,24 @@ const (
 	fieldProcessingTime = "processing_time"
 	fieldPanicType      = "panic_type"
 	fieldStack          = "stack"
+
+	// The action record's fields (ADR-192). tenant is written only when the
+	// delivery has one, which no identity scenario does.
+	fieldLogType    = "log.type"
+	fieldResultCode = "result_code"
+	fieldAction     = "action"
+	fieldTenant     = "tenant"
 )
+
+// counterKeys are the four counters every action record carries.
+var counterKeys = []string{"amqp_published", "amqp_elapsed", "db_queries", "db_elapsed"}
 
 // spineKeys is the whole spine, in one place: extraKeys strips it, and the
 // no-declared-line branch asserts a lane emits none of it.
-var spineKeys = []string{fieldCorrelationID, fieldProcessingTime, fieldPanicType, fieldStack}
+var spineKeys = append([]string{
+	fieldCorrelationID, fieldProcessingTime, fieldPanicType, fieldStack,
+	fieldLogType, fieldResultCode, fieldAction, attrBodySize, fieldTenant,
+}, counterKeys...)
 
 // errHandlerFailed is the handler error the scenarios raise. Its message embeds
 // HandlerErrorMarker so a family can prove the message reaches no span sink.
@@ -66,6 +80,7 @@ func AssertIdentity(t T, lane *Lane, scenario *Scenario, observed *Observed) {
 	assert.Equal(t, []string{handlerID}, line.Values(fieldCorrelationID),
 		"the outcome line must carry the handler's id under correlation_id, exactly once")
 	assertSpine(t, scenario.Outcome, line)
+	assertActionRecord(t, lane, scenario, line)
 }
 
 // assertOutcomeLine finds the line this lane declared for the scenario's outcome
@@ -123,6 +138,29 @@ func assertSpine(t T, outcome delivery.Outcome, line *LogLine) {
 	}
 	assert.Empty(t, line.Values(fieldPanicType), "panic_type belongs to the Panicked outcome only")
 	assert.Empty(t, line.Values(fieldStack), "stack belongs to the Panicked outcome only")
+}
+
+// assertActionRecord checks that the outcome line is the delivery's action
+// record: routed as one, named for the lane's destination, and carrying a
+// result code that follows the outcome and the body size the scenario sent.
+func assertActionRecord(t T, lane *Lane, scenario *Scenario, line *LogLine) {
+	t.Helper()
+
+	wantCode := "ERROR"
+	if scenario.Outcome == delivery.Succeeded {
+		wantCode = "INFO"
+	}
+	assert.Equal(t, []string{"action"}, line.Values(fieldLogType),
+		"the outcome line is the delivery's action record, routed by log.type")
+	assert.Equal(t, []string{wantCode}, line.Values(fieldResultCode),
+		"result_code is INFO for a success and ERROR otherwise")
+	assert.Equal(t, []string{"consume:" + lane.Destination}, line.Values(fieldAction),
+		"action names the destination the message was consumed from")
+	assert.Equal(t, []string{strconv.Itoa(len(scenario.Body))}, line.Values(attrBodySize),
+		"the record carries the body size the delivery arrived with")
+	for _, key := range counterKeys {
+		assert.Len(t, line.Values(key), 1, "the action record carries the %s counter exactly once", key)
+	}
 }
 
 // extraKeys is the line's keys with the shared spine removed, so what is left is

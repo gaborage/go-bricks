@@ -473,11 +473,13 @@ func (m *Manager) runnerFor(consumer string) *consumerRunner {
 
 // replay runs one held message through the pipeline again. The tenant comes from
 // the ROW, not from a stamp: the carrier is whatever the producer sent, and the
-// hold already decided whose message this is. No Retry — the drain's own
-// per-tenant backoff is the retry — and no Settle, because there is no offset to
-// commit: this delivery's record is the ledger row the drain deletes or keeps.
+// hold already decided whose message this is. It is seeded before the pipeline
+// starts, so the handler and the replay's action record both see it.
+// No Retry — the drain's own per-tenant backoff is the retry — and no Settle,
+// because there is no offset to commit: this delivery's record is the ledger row
+// the drain deletes or keeps.
 func (r *consumerRunner) replay(ctx context.Context, msg *HeldMessage) error {
-	res := delivery.Run(ctx, &delivery.Request{
+	res := delivery.Run(multitenant.SetTenant(ctx, msg.TenantID), &delivery.Request{
 		Carrier:     propertyAccessor(msg.Properties),
 		Destination: msg.Stream,
 		BodySize:    len(msg.Data),
@@ -489,7 +491,7 @@ func (r *consumerRunner) replay(ctx context.Context, msg *HeldMessage) error {
 		Metrics: tracking.StreamConsumeAttributes(msg.Stream),
 		Log:     r.log,
 		Handle: func(msgCtx context.Context, _ logger.Logger, _ string) error {
-			return r.handler(multitenant.SetTenant(msgCtx, msg.TenantID), &Message{
+			return r.handler(msgCtx, &Message{
 				Data:       msg.Data,
 				Offset:     msg.Offset,
 				Stream:     msg.Stream,
@@ -516,7 +518,6 @@ func (r *consumerRunner) logReplayOutcome(res *delivery.Result, msg *HeldMessage
 		Str(logFieldStream, msg.Stream).
 		Str(logFieldConsumer, r.name).
 		Int64(logFieldOffset, msg.Offset).
-		Str("tenant", msg.TenantID).
 		Bool("hold_replay", true)
 	if res.Outcome == delivery.HandlerError {
 		event = event.Str("error", ledgererr.Bound(res.Err.Error()))
