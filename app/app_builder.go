@@ -214,7 +214,7 @@ func (b *Builder) CreateBootstrap() *Builder {
 		return b
 	}
 
-	b.bootstrap = newAppBootstrap(b.cfg, b.logger, b.opts)
+	b.bootstrap = newAppBootstrap(b.cfg, b.opts)
 	return b
 }
 
@@ -229,7 +229,7 @@ func (b *Builder) ResolveDependencies() *Builder {
 		return b
 	}
 
-	bundle, err := b.bootstrap.dependencies(context.Background())
+	bundle, err := b.bootstrap.dependencies(context.Background(), b.logger)
 	if err != nil {
 		b.err = fmt.Errorf("dependency resolution failed: %w", err)
 		return b
@@ -237,7 +237,7 @@ func (b *Builder) ResolveDependencies() *Builder {
 
 	// Synchronize the builder's logger with the enhanced instance returned from bootstrap.
 	// No nil guard: a bundle only reaches here on success, dependencies always populates
-	// deps, and enhanceLoggerWithOTel falls back to the bootstrap logger rather than nil.
+	// deps, and enhanceLoggerWithOTel falls back to the raw logger rather than nil.
 	b.bundle = bundle
 	b.logger = bundle.deps.Logger
 	return b
@@ -255,7 +255,7 @@ func (b *Builder) CreateApp() *Builder {
 	}
 
 	probesStart := server.DefaultRouteRegistry.Count()
-	signalHandler, srv := b.bootstrap.coreComponents(b.bundle.tenantChecker)
+	signalHandler, srv := b.bootstrap.coreComponents(b.bundle.tenantChecker, b.logger)
 
 	b.app = &App{
 		cfg:              b.cfg,
