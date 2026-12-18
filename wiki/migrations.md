@@ -18976,9 +18976,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   values; and check that a custom connector logs nothing through its logger that should not leave
   the process.
 - verify: with OTLP log export on, run the check for each branch that matched. Each check
-  expects one line in the backend, so first make sure that line is written and exported:
-  `log.level` must admit its level, and an INFO or DEBUG line other than an action record
-  exports only under an `observability.logs.samplingrate` above 0.0 (or probe with a WARN or ERROR line).
+  expects one line, so first make sure that line is written: `log.level` must admit its level.
+  A check that looks in the backend also needs the line exported: an INFO or DEBUG line other
+  than an action record is sampled per trace, so set `observability.logs.samplingrate: 1.0` for
+  the check, or probe with a WARN or ERROR line, which exports at any rate.
   A classic-lane consumer: consume one message and expect its `Message processed successfully`
   line in the log backend with `log.type: action`; under
   `log.level: warn` or `error`, which write no success line, make one handler fail on purpose and
@@ -18990,7 +18991,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   (`WHERE status = 'probe'`) under `query.log.parameters: false` and expect the line's `query`
   field to hold it, with no `args`. A stdout reader of a manager line: produce that line (a
   service started without a database writes `No database configured`) and expect it where the
-  reader now looks. A custom connector that logs through its logger: make it write one line and
+  reader now looks; a reader of a close line, which apply keeps on stdout, confirms it there. A custom connector that logs through its logger: make it write one line and
   expect that line in the backend.
 - ref: [ADR-194](adr_194_startup_telemetry_before_managers.md) · `app/bootstrap.go`
   (`startTelemetry`) · `app/app_builder.go` (`ResolveDependencies`, `closeStartupResources`)
