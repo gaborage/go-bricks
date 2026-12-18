@@ -18975,18 +18975,21 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   outside development on every database that sets it, or make sure the log backend may hold bind
   values; and check that a custom connector logs nothing through its logger that should not leave
   the process.
-- verify: with OTLP log export on, run the check for each branch that matched. A classic-lane
-  consumer: consume one message and expect its `Message processed successfully` line in the log
-  backend with `log.type: action`; under `log.level: warn` or `error`, which write no success
-  line, make one handler fail on purpose and expect its failure line with `log.type: action` and
-  `result_code: ERROR`; run either with any needle masking `log.type` removed ([C75.28]). A
-  service with a database (no consumer needed): run a query that fails, such as a select from a
-  table that does not exist, and expect its ERROR line in the backend; `log.level: fatal` and
-  `panic` write no ERROR line, so lower the level to `error` for the check. With
-  `query.log.parameters: true`, give that query a bound value and expect the line to carry
-  `args`. For SQL with inline literals, give it a non-sensitive one
+- verify: with OTLP log export on, run the check for each branch that matched; where
+  `log.level` is `fatal` or `panic`, which write neither the INFO nor the ERROR lines below,
+  lower it to `error` for the check. A classic-lane consumer: consume one message and expect its
+  `Message processed successfully` line in the log backend with `log.type: action`; under
+  `log.level: warn` or `error`, which write no success line, make one handler fail on purpose and
+  expect its failure line with `log.type: action` and `result_code: ERROR`; run either with any
+  needle masking `log.type` removed ([C75.28]). A service with a database: run a query that
+  fails, such as a select from a table that does not exist, and expect its ERROR line in the
+  backend. With `query.log.parameters: true`, give that query a bound value and expect the line
+  to carry `args`. For SQL with inline literals, give it a non-sensitive one
   (`WHERE status = 'probe'`) under `query.log.parameters: false` and expect the line's `query`
-  field to hold it, with no `args`.
+  field to hold it, with no `args`. A stdout reader of a manager line: produce that line (a
+  service started without a database writes `No database configured`) and expect it where the
+  reader now looks. A custom connector that logs through its logger: make it write one line and
+  expect that line in the backend.
 - ref: [ADR-194](adr_194_startup_telemetry_before_managers.md) · `app/bootstrap.go`
   (`startTelemetry`) · `app/app_builder.go` (`ResolveDependencies`, `closeStartupResources`)
 
