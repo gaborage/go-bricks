@@ -176,25 +176,33 @@ observability: {enabled: true, service: {name: correlation-e2e}}
 	require.NoError(t, err)
 
 	// Build has started resources, so the App is shut down from here on: directly while Run
-	// never started, through Run's signal once it did, and not at all once Run has returned.
+	// never started, through Run's signal once it did, not at all once Run returned after
+	// readiness (it shut down itself), and directly again once Run returned before readiness: a
+	// runtime-preparation failure (consumer startup, for one) returns without Shutdown.
 	var done <-chan error
+	ready := false
 	t.Cleanup(func() {
-		if done == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), correlationDeadline)
-			defer cancel()
-			assert.NoError(t, a.Shutdown(ctx))
-			return
-		}
-		select {
-		case err, open := <-done:
-			if open {
-				assert.NoError(t, err, "Run returned before shutdown was requested")
+		if done != nil {
+			select {
+			case err, open := <-done:
+				if open {
+					assert.NoError(t, err, "Run returned before shutdown was requested")
+				}
+				if ready {
+					return
+				}
+			default:
+				sig.requestShutdown(t)
+				assert.NoError(t, awaitRunWithin(t, done, correlationDeadline))
+				return
 			}
-			return
-		default:
 		}
-		sig.requestShutdown(t)
-		assert.NoError(t, awaitRunWithin(t, done, correlationDeadline))
+		ctx, cancel := context.WithTimeout(context.Background(), correlationDeadline)
+		defer cancel()
+		err := a.Shutdown(ctx)
+		if done == nil {
+			assert.NoError(t, err)
+		}
 	})
 	require.NoError(t, a.RegisterModule(&correlationModule{}))
 
@@ -202,6 +210,7 @@ observability: {enabled: true, service: {name: correlation-e2e}}
 	require.True(t, ok, "the App must build the real server")
 	done = runInBackground(a)
 	awaitReadyCommitOrExit(t, srv, done, correlationDeadline)
+	ready = true
 
 	return exporter, "http://" + srv.BoundAddr().String() + correlationRoute
 }
