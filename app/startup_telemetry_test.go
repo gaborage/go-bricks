@@ -152,11 +152,13 @@ func TestCreateAppHandsTheServerTheExportingLogger(t *testing.T) {
 		"the server's construction-time ERROR must reach OTLP")
 }
 
-// TestStartupFailureShutsTheProviderDown pins that every startup abort after telemetry started
-// shuts the provider down exactly once, and that Build then returns the raw logger: the enhanced
-// one exports through the provider just shut down. The dependency failures shut it down inside
-// ResolveDependencies, because a hand-driven chain may never call Build.
-func TestStartupFailureShutsTheProviderDown(t *testing.T) {
+// TestStartupFailureReleasesTheProvider pins what each startup abort after telemetry started does
+// with the provider. A dependency failure, before the provider is published, shuts it down
+// exactly once inside ResolveDependencies (a hand-driven chain may never call Build), and Build
+// then returns the raw logger: the enhanced one exports through the provider just shut down. A
+// later abort finds it published and leaves it running, with the enhanced logger, because the
+// globals and the meters bound through them still reference it.
+func TestStartupFailureReleasesTheProvider(t *testing.T) {
 	lookupFailure := errors.New("secrets backend unreachable")
 	tests := []struct {
 		name string
@@ -228,15 +230,18 @@ func TestStartupFailureShutsTheProviderDown(t *testing.T) {
 				require.NoError(t, builder.err)
 				require.NotSame(t, raw, builder.logger, "telemetry must have enhanced the logger, or this pins nothing")
 				tt.afterResolve(builder)
-				assert.Zero(t, provider.shutdownCalls, "nothing may shut the provider down before Build")
+			}
+			wantLog, wantShutdowns := raw, 1
+			if tt.afterResolve != nil {
+				wantLog, wantShutdowns = builder.logger, 0
 			}
 
 			app, log, err := builder.Build()
 
 			require.ErrorContains(t, err, tt.wantErr)
 			assert.Nil(t, app)
-			assert.Equal(t, 1, provider.shutdownCalls, "the provider must be shut down exactly once")
-			assert.Same(t, raw, log, "Build must return the raw logger once the provider is down")
+			assert.Equal(t, wantShutdowns, provider.shutdownCalls, "only an unpublished provider is shut down, and once")
+			assert.Same(t, wantLog, log)
 
 			// The failure sticks: driving the chain on cannot assemble an App over the
 			// resources just released.
@@ -269,11 +274,11 @@ func installHostGlobals(t *testing.T) (*obtest.TestTraceProvider, *obtest.TestMe
 	return obtest.InstallTestTraceProvider(t), obtest.InstallTestMeterProvider(t)
 }
 
-// TestStartupPublishesTheGlobalsOnlyWhenBuildCommits pins, with the real provider constructor,
-// that the App's provider becomes the process-wide tracer and meter provider only once Build
-// returns an App: an abort leaves the host's globals in place instead of pointing them at the
-// provider it just shut down.
-func TestStartupPublishesTheGlobalsOnlyWhenBuildCommits(t *testing.T) {
+// TestStartupPublishesTheGlobalsOnceTheManagersExist pins, with the real provider constructor,
+// that the App's provider becomes the process-wide tracer and meter provider only once
+// ResolveDependencies has built the managers: an abort before that leaves the host's globals in
+// place instead of pointing them at the provider it just shut down.
+func TestStartupPublishesTheGlobalsOnceTheManagersExist(t *testing.T) {
 	t.Run("abort_keeps_host_globals", func(t *testing.T) {
 		hostTP, hostMP := installHostGlobals(t)
 		cfg := loadConfigFromYAML(t, startupTelemetryYAML)
@@ -285,6 +290,19 @@ func TestStartupPublishesTheGlobalsOnlyWhenBuildCommits(t *testing.T) {
 		assert.Nil(t, app)
 		assert.Same(t, hostTP, otel.GetTracerProvider(), "an abort must not replace the host's tracer provider")
 		assert.Same(t, hostMP, otel.GetMeterProvider(), "an abort must not replace the host's meter provider")
+	})
+
+	t.Run("published_before_the_server_is_built", func(t *testing.T) {
+		installHostGlobals(t)
+		builder := NewAppBuilder().WithConfig(loadConfigFromYAML(t, startupTelemetryYAML), stubConnectorOptions()).
+			CreateLogger().CreateBootstrap().ResolveDependencies()
+		require.NoError(t, builder.err)
+		provider := builder.provider
+		t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+		// CreateApp builds the server next, and its HTTP instrumentation captures the globals.
+		assert.Same(t, provider.TracerProvider(), otel.GetTracerProvider())
+		assert.Same(t, provider.MeterProvider(), otel.GetMeterProvider())
 	})
 
 	t.Run("commit_publishes_app_provider", func(t *testing.T) {
@@ -301,8 +319,8 @@ func TestStartupPublishesTheGlobalsOnlyWhenBuildCommits(t *testing.T) {
 }
 
 // TestResolveDependenciesRefusesASecondCall pins that a second ResolveDependencies starts
-// nothing and closes nothing: before Build the first call's provider is released only by
-// Build's error path, and after Build every step is refused without touching the App's.
+// nothing and closes nothing: before Build the first call's resources are left to Build's error
+// path, and after Build every step is refused without touching the App's.
 func TestResolveDependenciesRefusesASecondCall(t *testing.T) {
 	t.Run("before_build", func(t *testing.T) {
 		provider, _ := newRecordingProvider(t)
@@ -315,8 +333,8 @@ func TestResolveDependenciesRefusesASecondCall(t *testing.T) {
 		require.ErrorContains(t, builder.err, "dependencies already resolved")
 		assert.Zero(t, provider.shutdownCalls, "the refusal itself must not release anything")
 		_, _, err := builder.Build()
-		require.Error(t, err)
-		assert.Equal(t, 1, provider.shutdownCalls, "Build must still release the first call's provider")
+		require.ErrorContains(t, err, "dependencies already resolved")
+		assert.Zero(t, provider.shutdownCalls, "the first call published its provider, so Build leaves it running")
 	})
 
 	t.Run("after_build", func(t *testing.T) {

@@ -35,28 +35,26 @@ silently.
    field exists for it to read. The "OTLP log export enabled" line is still written by the raw
    logger. In OTLP-only mode, on a startup that succeeds, it is the last line stdout receives, and
    it explains why stdout goes quiet.
-3. **A failed startup shuts the provider down.** The Builder owns the provider until `Build`
-   returns an App. Every abort in between shuts it down exactly once, such as a resource-plan
-   lookup failure, a cache manager that cannot be built, the untyped connection string refusal, a
-   fatal pre-initialization or an incomplete chain. The managers close first, so their close lines are
-   flushed, and then the provider shuts down within `observability.shutdown.timeout`. `Build` then
-   returns the raw logger, because the enhanced one exports through a provider that no longer runs,
-   and in OTLP-only mode it would print nowhere. A host that retries `app.New` no longer leaks a
-   provider and its exporters on each attempt. The pretty-mode fail-fast panic fires inside
-   `startTelemetry`, now before any manager exists; it is a panic, not an abort, and the provider
-   is not shut down on it, as before.
-4. **The provider is published only when `Build` returns an App.** It is built with
+3. **The provider is published once the managers exist.** It is built with
    `observability.NewUnpublishedProviderWithContext`, which leaves `otel.GetTracerProvider`,
-   `otel.GetMeterProvider` and the global propagator as they were; `Build` calls
-   `observability.RegisterGlobals` once the App exists, the point after which startup can no
-   longer abort. An abort therefore shuts down a provider no global ever referenced: a host's own
-   provider stays published, and the instruments otel delegates from its default globals (the
-   database, AMQP, cache and HTTP client meters bind through them once per process) bind to the
-   provider of the attempt that succeeds, so in a process that still has otel's default globals a
-   host that retries `app.New` loses no metrics. The
-   Builder hands the managers and the provider to the App at that point and refuses every later
-   step; a second `ResolveDependencies` before `Build` is refused without starting or closing
-   anything.
+   `otel.GetMeterProvider` and the global propagator as they were. `ResolveDependencies` calls
+   `observability.RegisterGlobals` after `dependencies` returns, where the provider was published
+   before this change, and before `CreateApp` builds the server, whose HTTP instrumentation
+   captures the globals at construction.
+4. **A failed startup releases the provider by whether it was published.** An abort before or
+   inside `dependencies` (a resource-plan lookup failure, a cache manager that cannot be built)
+   shuts down a provider no global ever referenced, exactly once, so a host's own provider stays
+   published and a host that retries `app.New` no longer leaks a provider and its exporters on
+   each attempt; `Build` then returns the raw logger, because the enhanced one exports through a
+   provider that no longer runs. A later abort (the untyped connection string refusal, a fatal
+   pre-initialization, an incomplete chain) closes the managers and leaves the published provider
+   running, as before: the globals and the database, AMQP, cache and HTTP client meters, which
+   bind through them once per process, reference it, and shutting it down would silence them for
+   the rest of the process. `Build` returns the enhanced logger there. The pretty-mode fail-fast
+   panic fires inside `startTelemetry`, now before any manager exists; it is a panic, not an
+   abort, and the provider is not shut down on it, as before. After `Build` returns an App the
+   Builder refuses every step, and a second `ResolveDependencies` before `Build` is refused
+   without starting or closing anything.
 5. **The shutdown order is unchanged.** `App.Shutdown` still shuts the provider down before the
    closers run (ADR-029). With `logs.disablestdout: true`, the managers' close lines
    (`Closing <name> database connection`, `AMQP client closed`) are written after the logger
@@ -89,18 +87,15 @@ enforced by the function signatures instead of a convention.
   never carry them.
 - The startup WARN `database.query.log.parameters is enabled` now also says the values are
   exported with the logs when OTLP log export is on.
-- A span or measurement made through the otel globals while `app.New` runs, after the managers
-  exist (for example during database pre-initialization), is no longer recorded: before, the
-  provider was published as soon as the managers were built. Where a host already published its
-  own meter provider, a framework meter first used in that window (the database meter, on a
-  pre-initialization query) binds to the host's provider for the rest of the process.
+- A startup that fails after the managers exist still leaks its provider, as before: the
+  globals reference it.
 - An `observability:` section that `Validate` rejects now fails startup before the resource plan
   runs, so it hides a resource-plan or cache-config error that would otherwise have been reported
   first.
 
 **Neutral.** Lines written before telemetry starts, such as "Starting application" and the
 observability setup lines, never reach OTLP; neither do lines from the logger `app.New` returns
-after a failed startup (the stdout-only logger), nor lines written after the provider shuts down.
+after a startup that failed before the managers existed (the stdout-only logger), nor lines written after the provider shuts down.
 `App.Run` is unchanged: when its runtime preparation fails, `Run` returns the error without
 calling `App.Shutdown`, so the provider and managers are released only if the caller shuts the
 App down. That path is out of scope here.

@@ -24,8 +24,8 @@ type appBootstrap struct {
 	opts *Options
 
 	// newProvider constructs the observability provider under the supplied
-	// context. Defaults to observability.NewUnpublishedProviderWithContext: Build
-	// publishes the globals only once the App exists (ADR-194). Overridable in tests
+	// context. Defaults to observability.NewUnpublishedProviderWithContext:
+	// ResolveDependencies publishes the globals once the managers exist (ADR-194). Overridable in tests
 	// to drive the startup-budget timeout path deterministically.
 	newProvider func(context.Context, *observability.Config) (observability.Provider, error)
 

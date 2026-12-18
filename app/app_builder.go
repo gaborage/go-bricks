@@ -269,6 +269,10 @@ func (b *Builder) ResolveDependencies() *Builder {
 
 	b.bundle = bundle
 	b.logger = tel.log
+	// Published once the managers exist, where it always was: the server CreateApp builds next
+	// captures the globals, while an abort before this point leaves a host's globals untouched
+	// (ADR-194).
+	observability.RegisterGlobals(tel.provider)
 	return b
 }
 
@@ -530,8 +534,6 @@ func (b *Builder) Build() (*App, logger.Logger, error) {
 		return nil, b.buildLogger(), b.err
 	}
 
-	// Publish only once startup can no longer abort (ADR-194).
-	observability.RegisterGlobals(b.provider)
 	// The App owns the managers and provider now; the sticky error refuses every later step.
 	app, log := b.app, b.buildLogger()
 	b.bundle, b.provider, b.err = nil, nil, errBuilderSpent
@@ -554,21 +556,25 @@ func (b *Builder) buildLogger() logger.Logger {
 // a host that retries app.New after a broker outage would otherwise leak one idle-cleanup sweep
 // per manager and one observability provider (with its exporters) per attempt.
 //
-// The managers close first, while the enhanced logger still exports, and the provider's
-// Shutdown then flushes their close lines. That is the reverse of App.Shutdown (ADR-029), which
-// has no failure to report. Each half is a no-op when its resource does not exist: the bundle is
-// nil after a failure before or inside dependencies (that call closes its own partial set,
-// closeManagersOnDependencyError), and the provider is nil before telemetry starts.
+// The managers close first, while the enhanced logger still exports, the reverse of
+// App.Shutdown (ADR-029), which has no failure to report. A bundle exists only once
+// ResolveDependencies has published the provider, and a published provider is left running, as
+// it always was: the globals and the meters bound through them reference it, so shutting it down
+// would silence them for the rest of the process (ADR-194). An abort before or inside
+// dependencies (which closes its own partial set, closeManagersOnDependencyError) has no bundle
+// and an unpublished provider, which is shut down; before telemetry starts there is neither.
 func (b *Builder) closeStartupResources() {
-	if b.bundle != nil {
-		closeManagersOnDependencyError(b.bundle.dbManager, b.bundle.messagingManager)
-		// The cache manager is the third: unlike the ADR-067 pair it has self-started its sweep
-		// all along, so it strands the same way and dependencies() never has one to close.
-		if b.bundle.cacheManager != nil {
-			_ = b.bundle.cacheManager.Close()
-		}
+	if b.bundle == nil {
+		b.shutdownStartupProvider()
+		return
 	}
-	b.shutdownStartupProvider()
+	closeManagersOnDependencyError(b.bundle.dbManager, b.bundle.messagingManager)
+	// The cache manager is the third: unlike the ADR-067 pair it has self-started its sweep
+	// all along, so it strands the same way and dependencies() never has one to close.
+	if b.bundle.cacheManager != nil {
+		_ = b.bundle.cacheManager.Close()
+	}
+	b.provider = nil
 }
 
 // shutdownStartupProvider shuts down the provider startTelemetry started and switches b.logger
