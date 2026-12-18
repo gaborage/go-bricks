@@ -362,9 +362,10 @@ func (c *Config) applyLogsBatchDefaults() {
 		c.Logs.Export.Attempt.Timeout = defaultExportAttemptTimeout
 	}
 
-	// Max queue size default
+	// Max queue size default: both dual-mode log routes share this one queue (ADR-193), so it is
+	// twice the trace default, the total the two per-route queues held before.
 	if c.Logs.Max.Queue.Size == 0 {
-		c.Logs.Max.Queue.Size = 2048
+		c.Logs.Max.Queue.Size = 4096
 	}
 
 	// Max batch size default

@@ -25,6 +25,10 @@ const (
 // It implements the dual-mode logging architecture where:
 //   - Action logs (log.type="action") are exported with all severities (100% sampling)
 //   - Trace logs (log.type="trace"): ERROR/WARN always exported, INFO/DEBUG sampled by rate
+//
+// "Always exported" means never sampled out. Overflow is the downstream processors' business:
+// a full batch queue drops records whatever their route, and the framework's own wiring
+// shares one queue between both routes (ADR-193).
 type DualModeLogProcessor struct {
 	actionProcessor sdklog.Processor // Handles action logs (request summaries)
 	traceProcessor  sdklog.Processor // Handles trace logs (application debug logs)
@@ -34,9 +38,10 @@ type DualModeLogProcessor struct {
 
 // NewDualModeLogProcessor creates a new dual-mode log processor.
 // samplingRate controls what fraction of INFO/DEBUG trace logs to export (0.0 to 1.0).
-// ERROR/WARN logs and action logs are always exported at 100%.
-// The two processors must not own the same exporter directly: the first to shut down would stop
-// it for the other. The framework's own construction shares one exporter safely.
+// ERROR/WARN logs and action logs are never sampled out.
+// Shutdown and ForceFlush reach both processors, so they must not own the same exporter
+// directly: the first to shut down would stop it for the other (the framework's own wiring
+// shares one batch processor; see traceRouteStamper).
 func NewDualModeLogProcessor(actionProcessor, traceProcessor sdklog.Processor, samplingRate float64) *DualModeLogProcessor {
 	if actionProcessor == nil {
 		panic("observability: actionProcessor cannot be nil") // NOSONAR: Fail-fast on invalid initialization (manifesto: configuration errors crash at startup)

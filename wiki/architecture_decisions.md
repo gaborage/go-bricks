@@ -1120,7 +1120,7 @@ hot path stays allocation-free; the remap is self-evidencing per record. Fixes
 
 ### [ADR-056: The log enricher stamps only the `log.type` delta](adr_056_log_enricher_delta_attributes.md)
 
-**Date:** 2026-08-07 | **Status:** Accepted
+**Date:** 2026-08-07 (amended 2026-12-16, by [ADR-193](adr_193_dual_mode_single_batch_processor.md)) | **Status:** Accepted
 
 OTel's `LoggerProvider` holds one resource for all processors, so dual-mode logging wraps each batch
 processor's exporter to stamp its own `log.type` on records. That wrapper was handed the **merged**
@@ -1134,7 +1134,9 @@ dropping the one attribute it existed for, because every record leaves the bridg
 `processorAttributeExporter`) is now constructed with the delta alone, and `createLogResource` is
 deleted. Record-wins precedence is unchanged: a caller-set `log.type` stays authoritative for
 dual-mode routing, and a third-party record emitted straight through the OTel API — carrying no
-`log.type` — still gets stamped by the trace processor, which is why the wrapper survives at all.
+`log.type` — still gets stamped on the trace route. (Since
+[ADR-193](adr_193_dual_mode_single_batch_processor.md) that stamp happens in the trace slot's
+`OnEmit`, before the queue, and the wrapper is gone.)
 
 **Key Benefits:** At least six fewer attributes per log record emitted through the go-bricks
 logger — ADR-055's bridge remaps colliding caller fields under `app.` first, so those six were
@@ -3344,6 +3346,27 @@ record with the same keys as a request, and the shared fields have one definitio
 
 ---
 
+### [ADR-193: Both Dual-Mode Log Routes Share One Batch Processor](adr_193_dual_mode_single_batch_processor.md)
+
+**Date:** 2026-12-16 | **Status:** Accepted | **Breaking:** no; no name or config key moves, and the log queue bounds both routes together, its default doubled to 4096 (a silent behavior change)
+
+The action and trace log routes each ran a batch processor over the one log exporter, so their two
+workers called `Export` at the same time, which the OTel SDK forbids (on `stdoutlog` it was a
+data race). Both routes now feed one batch processor that the action slot owns. The trace slot
+stamps `log.type="trace"` on an unlabeled record in `OnEmit`, before the queue, where a
+per-route exporter wrapper used to stamp it at export. Routing, sampling and the stamp's
+record-wins precedence are unchanged. A lock around `Export` was rejected because the waiting
+route's export timeout runs during the wait. `logs.max.queue.size` and `logs.max.batch.size` now
+bound both routes together, and a full queue drops the oldest record of either route. The
+`logs.max.queue.size` default rises from 2048 to 4096, so the default total buffer is unchanged;
+an explicitly set value now bounds both routes. See
+[migrations.md](migrations.md) `[C75.29]`. Fixes [#2494](https://github.com/gaborage/go-bricks/issues/2494).
+
+**Key Benefits:** one `Export` at a time on the log exporter, a slow collector that no longer
+costs either route its batch, and one shutdown drain where there were two.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4162,7 +4185,7 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-192) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-193) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

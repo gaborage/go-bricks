@@ -372,8 +372,7 @@ func TestCreateBatchProcessor(t *testing.T) {
 	require.NotNil(t, baseExporter)
 	defer baseExporter.Shutdown(context.Background())
 
-	// Create batch processor for the action log type
-	processor := p.createBatchProcessor(baseExporter, "action")
+	processor := p.createBatchProcessor(baseExporter)
 	assert.NotNil(t, processor)
 
 	// Verify processor can be shut down
@@ -421,10 +420,10 @@ func wireProvider(t *testing.T, build func(p *provider, exp sdklog.Exporter) sdk
 	return logProvider, fake
 }
 
-func wireBatchProcessor(t *testing.T, logType string) (*sdklog.LoggerProvider, *fakeLogExporter) {
+func wireBatchProcessor(t *testing.T) (*sdklog.LoggerProvider, *fakeLogExporter) {
 	t.Helper()
 	return wireProvider(t, func(p *provider, exp sdklog.Exporter) sdklog.Processor {
-		return p.createBatchProcessor(exp, logType)
+		return p.createBatchProcessor(exp)
 	})
 }
 
@@ -445,41 +444,11 @@ func emitAPIRecord(t *testing.T, logProvider *sdklog.LoggerProvider, fake *fakeL
 	return collectAttrs(&fake.batches[0][0])
 }
 
-// TestCreateBatchProcessorStampsOwnLogType drives the real production wiring rather than a
-// hand-assembled enricher, and pins what createBatchProcessor actually hands
-// newProcessorAttributeExporter. The record is emitted straight through the OTel log API, so
-// it carries no log.type of its own — the one shape that can tell the processors apart.
-// Deleting the enricher from the wiring, or swapping the two log-type labels at the
-// createDualModeProcessor call sites, fails here.
-func TestCreateBatchProcessorStampsOwnLogType(t *testing.T) {
-	tests := []struct {
-		name    string
-		logType string
-	}{
-		{name: "trace_processor_stamps_trace", logType: logTypeTrace},
-		{name: "action_processor_stamps_action", logType: logTypeAction},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			logProvider, fake := wireBatchProcessor(t, tt.logType)
-			attrs := emitAPIRecord(t, logProvider, fake, log.SeverityInfo)
-
-			assert.Equal(t, attribute.StringValue(tt.logType), attrs[logTypeKey],
-				"the processor must stamp its own log type on a record that carries none")
-			for _, key := range identityResourceKeys {
-				assert.NotContains(t, attrs, key,
-					"%s must reach the backend on the resource block only, never as a record-level duplicate", key)
-			}
-		})
-	}
-}
-
-// TestCreateDualModeProcessorLabelsUnlabeledRecordsAsTrace pins which label each processor is
-// wired with inside createDualModeProcessor, not just what createBatchProcessor does with the
-// label it is handed. A record carrying no log.type routes to the trace processor by default
-// (collectRouting), so it must come out stamped "trace" — swapping logTypeAction/logTypeTrace at
-// the two call sites fails here and nowhere else.
+// TestCreateDualModeProcessorLabelsUnlabeledRecordsAsTrace drives the production wiring with a
+// record emitted straight through the OTel log API, so it carries no log.type of its own. It
+// routes to the trace slot by default (collectRouting), so it must come out stamped "trace" with
+// no identity duplicated onto the record — dropping traceRouteStamper from createDualModeProcessor,
+// or handing the batch processor to the trace slot bare, fails here.
 func TestCreateDualModeProcessorLabelsUnlabeledRecordsAsTrace(t *testing.T) {
 	logProvider, fake := wireProvider(t, func(p *provider, exp sdklog.Exporter) sdklog.Processor {
 		return p.createDualModeProcessor(exp)
@@ -490,14 +459,18 @@ func TestCreateDualModeProcessorLabelsUnlabeledRecordsAsTrace(t *testing.T) {
 	attrs := emitAPIRecord(t, logProvider, fake, log.SeverityError)
 
 	assert.Equal(t, attribute.StringValue(logTypeTrace), attrs[logTypeKey],
-		"an unlabeled record routes to the trace processor, so it must be stamped trace")
+		"an unlabeled record routes to the trace slot, so it must be stamped trace")
+	for _, key := range identityResourceKeys {
+		assert.NotContains(t, attrs, key,
+			"%s must reach the backend on the resource block only, never as a record-level duplicate", key)
+	}
 }
 
 // TestCreateBatchProcessorEmitsNoIdentityDuplicatesThroughBridge is the #914 regression pin on
 // the production path: the whole chain from a zerolog line through the real OTel bridge and the
-// processor createBatchProcessor built. Handing the enricher res.Attributes() again fails here.
+// processor createBatchProcessor built. Stamping res.Attributes() onto records again fails here.
 func TestCreateBatchProcessorEmitsNoIdentityDuplicatesThroughBridge(t *testing.T) {
-	logProvider, fake := wireBatchProcessor(t, logTypeTrace)
+	logProvider, fake := wireBatchProcessor(t)
 
 	bridge := logger.NewOTelBridge(logProvider)
 	require.NotNil(t, bridge)

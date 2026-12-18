@@ -4,6 +4,14 @@
 - **Date**: 2026-08-07
 - **Related**: #914 (the finding), [ADR-055](adr_055_reserved_log_attribute_namespaces.md) (the precedence this builds on)
 
+> **Amended (2026-12-16, by [ADR-193](adr_193_dual_mode_single_batch_processor.md)):** both
+> dual-mode routes now share one batch processor, so the stamp can no longer ride a per-route
+> exporter. `processorAttributeExporter` is deleted. The trace slot (`traceRouteStamper`) adds the
+> same `log.type="trace"` delta in `OnEmit`, before the queue, under the same record-wins
+> precedence. The action route never stamped anything, because a record reaches it only by
+> carrying `log.type="action"`. Below, "wrapper" and "exporter" describe the design before that
+> change.
+
 ## Context
 
 OTel's `LoggerProvider` holds a **single** resource for every processor attached to it,
