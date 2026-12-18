@@ -351,3 +351,28 @@ func TestResolveDependenciesRefusesASecondCall(t *testing.T) {
 		assert.Zero(t, provider.shutdownCalls, "the App's provider is not the builder's to shut down")
 	})
 }
+
+// TestResolveDependenciesReleasesTheProviderOnAPanic pins that a panic inside dependencies (here a
+// consumer's ResourceSource) still shuts down the provider ResolveDependencies started, which no
+// global references yet, and propagates unchanged.
+func TestResolveDependenciesReleasesTheProviderOnAPanic(t *testing.T) {
+	opts := stubConnectorOptions()
+	opts.ResourceSource = &answeringStore{panics: true}
+	provider, _ := newRecordingProvider(t)
+	builder := bootstrappedBuilder(t, loadConfigFromYAML(t, startupTelemetryYAML), opts, provider)
+
+	assert.PanicsWithValue(t, "secrets client is nil", func() { builder.ResolveDependencies() })
+	assert.Equal(t, 1, provider.shutdownCalls)
+}
+
+// TestBuilderErrorIsNilAfterASuccessfulBuild pins that the spent marker Build leaves behind is
+// not reported as a failure.
+func TestBuilderErrorIsNilAfterASuccessfulBuild(t *testing.T) {
+	provider, _ := newRecordingProvider(t)
+	builder := bootstrappedBuilder(t, loadConfigFromYAML(t, startupTelemetryYAML), stubConnectorOptions(), provider)
+	_, _, err := builder.ResolveDependencies().CreateApp().InitializeRegistry().ConfigureRuntimeHelpers().
+		CreateHealthProbes().RegisterClosers().RegisterReadyHandler().Build()
+	require.NoError(t, err)
+
+	assert.NoError(t, builder.Error())
+}

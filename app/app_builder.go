@@ -259,7 +259,16 @@ func (b *Builder) ResolveDependencies() *Builder {
 	b.rawLogger = b.logger
 	b.provider = tel.provider
 
+	// A panic inside dependencies (a consumer's ResourceSource, a connector) would otherwise strand
+	// the provider it started, which no global references yet.
+	returned := false
+	defer func() {
+		if !returned {
+			b.closeStartupResources()
+		}
+	}()
 	bundle, err := b.bootstrap.dependencies(ctx, tel)
+	returned = true
 	if err != nil {
 		b.err = fmt.Errorf("dependency resolution failed: %w", err)
 		// Now, not only in Build: a hand-driven chain may never call Build.
@@ -593,7 +602,11 @@ func (b *Builder) shutdownStartupProvider() {
 	}
 }
 
-// Error returns any error encountered during the building process.
+// Error returns any error encountered during the building process; nil after a successful
+// Build, whose spent marker is not a failure.
 func (b *Builder) Error() error {
+	if errors.Is(b.err, errBuilderSpent) {
+		return nil
+	}
 	return b.err
 }
