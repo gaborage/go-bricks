@@ -179,7 +179,7 @@ func NewUnpublishedProviderWithContext(ctx context.Context, cfg *Config) (Provid
 	if cfg == nil {
 		return nil, errors.New("observability config is nil")
 	}
-	debugLogger.Printf("NewProviderWithContext called - enabled=%v, service=%s", cfg.Enabled, cfg.Service.Name)
+	debugLogger.Printf("Creating provider - enabled=%v, service=%s", cfg.Enabled, cfg.Service.Name)
 
 	// Create a defensive copy and apply defaults BEFORE validation
 	// This ensures zero sample rates or missing timeouts get safe defaults
@@ -293,14 +293,11 @@ func initializeProvider(
 // RegisterGlobals publishes p as the process-wide OpenTelemetry tracer and meter provider,
 // for each signal it enabled, and installs the W3C trace-context and baggage propagator.
 // A no-op provider, or any Provider this package did not build, registers nothing.
-func RegisterGlobals(p Provider) {
-	if sdk, ok := p.(*provider); ok {
-		sdk.registerGlobalProviders()
+func RegisterGlobals(prov Provider) {
+	p, ok := prov.(*provider)
+	if !ok {
+		return
 	}
-}
-
-// registerGlobalProviders sets up the global OpenTelemetry providers and propagator.
-func (p *provider) registerGlobalProviders() {
 	if p.tracerProvider != nil {
 		debugLogger.Println("Setting global tracer provider")
 		otel.SetTracerProvider(p.tracerProvider)

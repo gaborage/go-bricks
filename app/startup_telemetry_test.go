@@ -8,16 +8,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/metric"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging"
 	"github.com/gaborage/go-bricks/observability"
+	obtest "github.com/gaborage/go-bricks/observability/testing"
 	testmocks "github.com/gaborage/go-bricks/testing/mocks"
 )
 
@@ -266,21 +263,10 @@ func TestShutdownStartupProviderWarnsOnFailure(t *testing.T) {
 }
 
 // installHostGlobals stands in for an embedding host that published its own tracer and meter
-// provider before building the App, and restores the previous globals when the test ends.
-// Tests using it must not run in parallel: the globals are process-wide.
-func installHostGlobals(t *testing.T) (trace.TracerProvider, metric.MeterProvider) {
+// provider before building the App. Not parallel: the globals are process-wide.
+func installHostGlobals(t *testing.T) (*obtest.TestTraceProvider, *obtest.TestMeterProvider) {
 	t.Helper()
-	prevTP, prevMP := otel.GetTracerProvider(), otel.GetMeterProvider()
-	hostTP, hostMP := sdktrace.NewTracerProvider(), sdkmetric.NewMeterProvider()
-	otel.SetTracerProvider(hostTP)
-	otel.SetMeterProvider(hostMP)
-	t.Cleanup(func() {
-		otel.SetTracerProvider(prevTP)
-		otel.SetMeterProvider(prevMP)
-		_ = hostTP.Shutdown(context.Background())
-		_ = hostMP.Shutdown(context.Background())
-	})
-	return hostTP, hostMP
+	return obtest.InstallTestTraceProvider(t), obtest.InstallTestMeterProvider(t)
 }
 
 // TestStartupPublishesTheGlobalsOnlyWhenBuildCommits pins, with the real provider constructor,
@@ -302,23 +288,21 @@ func TestStartupPublishesTheGlobalsOnlyWhenBuildCommits(t *testing.T) {
 	})
 
 	t.Run("commit_publishes_app_provider", func(t *testing.T) {
-		hostTP, hostMP := installHostGlobals(t)
+		installHostGlobals(t)
 		cfg := loadConfigFromYAML(t, startupTelemetryYAML)
 
 		app, _, err := NewWithConfig(cfg, stubConnectorOptions())
 
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = app.observability.Shutdown(context.Background()) })
-		assert.NotSame(t, hostTP, otel.GetTracerProvider())
-		assert.NotSame(t, hostMP, otel.GetMeterProvider())
-		assert.Equal(t, app.observability.TracerProvider(), otel.GetTracerProvider())
-		assert.Equal(t, app.observability.MeterProvider(), otel.GetMeterProvider())
+		assert.Same(t, app.observability.TracerProvider(), otel.GetTracerProvider())
+		assert.Same(t, app.observability.MeterProvider(), otel.GetMeterProvider())
 	})
 }
 
 // TestResolveDependenciesRefusesASecondCall pins that a second ResolveDependencies starts
 // nothing and closes nothing: before Build the first call's provider is released only by
-// Build's error path, and after Build the App's provider is no longer the builder's to close.
+// Build's error path, and after Build every step is refused without touching the App's.
 func TestResolveDependenciesRefusesASecondCall(t *testing.T) {
 	t.Run("before_build", func(t *testing.T) {
 		provider, _ := newRecordingProvider(t)
@@ -338,15 +322,14 @@ func TestResolveDependenciesRefusesASecondCall(t *testing.T) {
 	t.Run("after_build", func(t *testing.T) {
 		provider, _ := newRecordingProvider(t)
 		builder := bootstrappedBuilder(t, loadConfigFromYAML(t, startupTelemetryYAML), stubConnectorOptions(), provider)
-		app, _, err := builder.ResolveDependencies().CreateApp().InitializeRegistry().ConfigureRuntimeHelpers().
+		_, _, err := builder.ResolveDependencies().CreateApp().InitializeRegistry().ConfigureRuntimeHelpers().
 			CreateHealthProbes().RegisterClosers().RegisterReadyHandler().Build()
 		require.NoError(t, err)
-		require.NotNil(t, app)
 
-		builder.ResolveDependencies()
+		builder.ResolveDependencies().CreateApp().InitializeRegistry()
 		_, _, err = builder.Build()
 
-		require.ErrorContains(t, err, "dependencies already resolved")
+		require.ErrorIs(t, err, errBuilderSpent)
 		assert.Zero(t, provider.shutdownCalls, "the App's provider is not the builder's to shut down")
 	})
 }

@@ -228,6 +228,9 @@ func (b *Builder) CreateBootstrap() *Builder {
 	return b
 }
 
+// errBuilderSpent refuses every step on a Builder whose Build has returned an App.
+var errBuilderSpent = errors.New("app already built")
+
 // ResolveDependencies creates and configures all application dependencies.
 func (b *Builder) ResolveDependencies() *Builder {
 	if b.err != nil {
@@ -239,11 +242,8 @@ func (b *Builder) ResolveDependencies() *Builder {
 		return b
 	}
 
-	// A second call would start a second provider over the first one's managers. Nothing
-	// is closed here: before Build the first call's resources are still the builder's and
-	// Build's error path releases them; after Build they are the App's, and Build cleared
-	// them from the builder.
-	if b.provider != nil || b.app != nil {
+	// Refused, not closed: Build's error path releases the first call's resources.
+	if b.provider != nil {
 		b.err = errors.New("dependencies already resolved")
 		return b
 	}
@@ -530,16 +530,12 @@ func (b *Builder) Build() (*App, logger.Logger, error) {
 		return nil, b.buildLogger(), b.err
 	}
 
-	// The App exists, so startup can no longer abort: only now does its provider become the
-	// process-wide tracer and meter provider (ADR-194). An abort before this point shuts down
-	// a provider no global ever referenced, so a host's own provider survives, and the
-	// instruments otel delegates from the default globals bind to the provider that commits.
+	// Publish only once startup can no longer abort (ADR-194).
 	observability.RegisterGlobals(b.provider)
-	// The App owns its managers and provider from here: a later error on this builder
-	// must not close them.
-	b.bundle = nil
-	b.provider = nil
-	return b.app, b.buildLogger(), nil
+	// The App owns the managers and provider now; the sticky error refuses every later step.
+	app, log := b.app, b.buildLogger()
+	b.bundle, b.provider, b.err = nil, nil, errBuilderSpent
+	return app, log, nil
 }
 
 // buildLogger is the logger Build returns: b.logger, which closeStartupResources resets to the

@@ -54,8 +54,9 @@ silently.
    database, AMQP, cache and HTTP client meters bind through them once per process) bind to the
    provider of the attempt that succeeds, so in a process that still has otel's default globals a
    host that retries `app.New` loses no metrics. The
-   Builder hands the managers and the provider to the App at that point, and a second
-   `ResolveDependencies` on the same Builder is refused without starting or closing anything.
+   Builder hands the managers and the provider to the App at that point and refuses every later
+   step; a second `ResolveDependencies` before `Build` is refused without starting or closing
+   anything.
 5. **The shutdown order is unchanged.** `App.Shutdown` still shuts the provider down before the
    closers run (ADR-029). With `logs.disablestdout: true`, the managers' close lines
    (`Closing <name> database connection`, `AMQP client closed`) are written after the logger

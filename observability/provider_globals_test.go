@@ -44,6 +44,6 @@ func TestUnpublishedProviderTouchesNoGlobalUntilRegistered(t *testing.T) {
 	assert.Same(t, hostTP, otel.GetTracerProvider(), "a no-op provider must register nothing")
 
 	RegisterGlobals(p)
-	assert.Equal(t, p.TracerProvider(), otel.GetTracerProvider())
-	assert.Equal(t, p.MeterProvider(), otel.GetMeterProvider())
+	assert.Same(t, p.TracerProvider(), otel.GetTracerProvider())
+	assert.Same(t, p.MeterProvider(), otel.GetMeterProvider())
 }
