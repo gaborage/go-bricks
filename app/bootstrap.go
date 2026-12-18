@@ -58,7 +58,17 @@ func (b *appBootstrap) startTelemetry(startupCtx context.Context, raw logger.Log
 	if err != nil {
 		return telemetry{}, err
 	}
-	return telemetry{provider: provider, log: enhanceLoggerWithOTel(raw, provider)}, nil
+	// The pretty-mode fail-fast panics inside the enhancement; shut the provider just started
+	// down first, since no caller has it yet.
+	enhanced := false
+	defer func() {
+		if !enhanced {
+			_ = provider.Shutdown(context.Background())
+		}
+	}()
+	log := enhanceLoggerWithOTel(raw, provider)
+	enhanced = true
+	return telemetry{provider: provider, log: log}, nil
 }
 
 // coreComponents resolves and creates the core application components.

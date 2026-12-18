@@ -17600,8 +17600,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gist: the App starts telemetry before it builds the database, messaging and cache managers, so
   their lines, and those of every logger they hand down (the AMQP client, the consumer registry
   and its per-message action records, query tracking, the cache connector wrapper and the custom
-  database and messaging connectors), reach OTLP, where they reached stdout only; a failed
-  startup shuts the provider down (C75.30). ADR-194.
+  database and messaging connectors), reach OTLP, where they reached stdout only; the provider
+  is published once the managers exist, as before, so an earlier failed startup shuts down a
+  provider no global references and a later one leaves it running (C75.30). ADR-194.
 
 ### [C75.1] the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet · breaking · when: match
 
@@ -18980,9 +18981,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   line, make one handler fail on purpose and expect its failure line with `log.type: action` and
   `result_code: ERROR`; run either with any needle masking `log.type` removed ([C75.28]). A
   service with a database (no consumer needed): run a query that fails, such as a select from a
-  table that does not exist, and expect its ERROR line in the backend; ERROR lines are written at
-  every `log.level`. With `query.log.parameters: true`, give that query a bound value and expect
-  the line to carry `args`. For SQL with inline literals, give it a non-sensitive one
+  table that does not exist, and expect its ERROR line in the backend; `log.level: fatal` and
+  `panic` write no ERROR line, so lower the level to `error` for the check. With
+  `query.log.parameters: true`, give that query a bound value and expect the line to carry
+  `args`. For SQL with inline literals, give it a non-sensitive one
   (`WHERE status = 'probe'`) under `query.log.parameters: false` and expect the line's `query`
   field to hold it, with no `args`.
 - ref: [ADR-194](adr_194_startup_telemetry_before_managers.md) · `app/bootstrap.go`

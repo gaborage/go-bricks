@@ -50,10 +50,14 @@ observability:
 func stubConnectorOptions() *Options {
 	return &Options{
 		DatabaseConnector: func(*config.DatabaseConfig, logger.Logger) (database.Interface, error) {
-			return &testmocks.MockDatabase{}, nil
+			db := &testmocks.MockDatabase{}
+			db.On("Close").Return(nil).Maybe() // the tests that build an App shut it down
+			return db, nil
 		},
 		MessagingClientFactory: func(string, logger.Logger) messaging.AMQPClient {
-			return testmocks.NewMockAMQPClient()
+			client := testmocks.NewMockAMQPClient()
+			client.On("Close").Return(nil).Maybe()
+			return client
 		},
 	}
 }
@@ -298,7 +302,10 @@ func TestStartupPublishesTheGlobalsOnceTheManagersExist(t *testing.T) {
 			CreateLogger().CreateBootstrap().ResolveDependencies()
 		require.NoError(t, builder.err)
 		provider := builder.provider
-		t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+		t.Cleanup(func() {
+			builder.closeStartupResources() // closes the managers; a published provider stays running
+			_ = provider.Shutdown(context.Background())
+		})
 
 		// CreateApp builds the server next, and its HTTP instrumentation captures the globals.
 		assert.Same(t, provider.TracerProvider(), otel.GetTracerProvider())
@@ -312,7 +319,7 @@ func TestStartupPublishesTheGlobalsOnceTheManagersExist(t *testing.T) {
 		app, _, err := NewWithConfig(cfg, stubConnectorOptions())
 
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = app.observability.Shutdown(context.Background()) })
+		t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 		assert.Same(t, app.observability.TracerProvider(), otel.GetTracerProvider())
 		assert.Same(t, app.observability.MeterProvider(), otel.GetMeterProvider())
 	})
@@ -340,15 +347,16 @@ func TestResolveDependenciesRefusesASecondCall(t *testing.T) {
 	t.Run("after_build", func(t *testing.T) {
 		provider, _ := newRecordingProvider(t)
 		builder := bootstrappedBuilder(t, loadConfigFromYAML(t, startupTelemetryYAML), stubConnectorOptions(), provider)
-		_, _, err := builder.ResolveDependencies().CreateApp().InitializeRegistry().ConfigureRuntimeHelpers().
+		app, _, err := builder.ResolveDependencies().CreateApp().InitializeRegistry().ConfigureRuntimeHelpers().
 			CreateHealthProbes().RegisterClosers().RegisterReadyHandler().Build()
 		require.NoError(t, err)
 
 		builder.ResolveDependencies().CreateApp().InitializeRegistry()
+		assert.Zero(t, provider.shutdownCalls, "the App's provider is not the builder's to shut down")
+		t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 		_, _, err = builder.Build()
 
 		require.ErrorIs(t, err, errBuilderSpent)
-		assert.Zero(t, provider.shutdownCalls, "the App's provider is not the builder's to shut down")
 	})
 }
 
@@ -370,9 +378,24 @@ func TestResolveDependenciesReleasesTheProviderOnAPanic(t *testing.T) {
 func TestBuilderErrorIsNilAfterASuccessfulBuild(t *testing.T) {
 	provider, _ := newRecordingProvider(t)
 	builder := bootstrappedBuilder(t, loadConfigFromYAML(t, startupTelemetryYAML), stubConnectorOptions(), provider)
-	_, _, err := builder.ResolveDependencies().CreateApp().InitializeRegistry().ConfigureRuntimeHelpers().
+	app, _, err := builder.ResolveDependencies().CreateApp().InitializeRegistry().ConfigureRuntimeHelpers().
 		CreateHealthProbes().RegisterClosers().RegisterReadyHandler().Build()
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 
 	assert.NoError(t, builder.Error())
+}
+
+// TestStartTelemetryShutsTheProviderDownWhenEnhancementPanics pins that the pretty-mode fail-fast,
+// which panics inside the logger enhancement, does not strand the provider startTelemetry just
+// started: no caller holds it yet.
+func TestStartTelemetryShutsTheProviderDownWhenEnhancementPanics(t *testing.T) {
+	provider, _ := newRecordingProvider(t)
+	b := newAppBootstrap(loadConfigFromYAML(t, startupTelemetryYAML), &Options{})
+	b.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
+		return provider, nil
+	}
+
+	assert.Panics(t, func() { _, _ = b.startTelemetry(context.Background(), logger.New("info", true)) })
+	assert.Equal(t, 1, provider.shutdownCalls)
 }

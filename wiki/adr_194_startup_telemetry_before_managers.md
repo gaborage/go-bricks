@@ -52,7 +52,8 @@ silently.
    bind through them once per process, reference it, and shutting it down would silence them for
    the rest of the process. `Build` returns the enhanced logger there. The pretty-mode fail-fast
    panic fires inside `startTelemetry`, now before any manager exists; it is a panic, not an
-   abort, and the provider is not shut down on it, as before. After `Build` returns an App the
+   abort, and `startTelemetry` shuts the provider down before it propagates, as
+   `ResolveDependencies` does for a panic inside `dependencies`. After `Build` returns an App the
    Builder refuses every step, and a second `ResolveDependencies` before `Build` is refused
    without starting or closing anything.
 5. **The shutdown order is unchanged.** `App.Shutdown` still shuts the provider down before the
