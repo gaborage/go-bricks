@@ -18989,10 +18989,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   backend. With `query.log.parameters: true`, give that query a bound value and expect the line
   to carry `args`. For SQL with inline literals, give it a non-sensitive one
   (`WHERE status = 'probe'`) under `query.log.parameters: false` and expect the line's `query`
-  field to hold it, with no `args`. A stdout reader of a manager line: produce that line (a
-  service started without a database writes `No database configured`) and expect it where the
-  reader now looks; a reader of a close line, which apply keeps on stdout, confirms it there. A custom connector that logs through its logger: make it write one line and
-  expect that line in the backend.
+  field to hold it, with no `args` (masked instead where `log.sensitivefields` lists `query`).
+  A stdout reader of a manager line: produce that line (a service started without a database
+  writes `No database configured`) and expect it where the reader now looks; a reader of a close
+  line, which apply keeps on stdout, confirms it there. A custom connector that logs through its
+  logger: make it write one line and expect that line in the backend.
 - ref: [ADR-194](adr_194_startup_telemetry_before_managers.md) · `app/bootstrap.go`
   (`startTelemetry`) · `app/app_builder.go` (`ResolveDependencies`, `closeStartupResources`)
 

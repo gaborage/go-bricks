@@ -118,7 +118,9 @@ func TestResolveDependenciesHandsManagersTheExportingLogger(t *testing.T) {
 	var factoryLog logger.Logger
 	opts.MessagingClientFactory = func(_ string, log logger.Logger) messaging.AMQPClient {
 		factoryLog = log
-		return testmocks.NewMockAMQPClient()
+		client := testmocks.NewMockAMQPClient()
+		client.On("Close").Return(nil).Maybe()
+		return client
 	}
 
 	builder := bootstrappedBuilder(t, cfg, opts, provider).ResolveDependencies()
@@ -126,8 +128,9 @@ func TestResolveDependenciesHandsManagersTheExportingLogger(t *testing.T) {
 	t.Cleanup(builder.closeStartupResources)
 
 	// The messaging manager creates its client, and logs it, on first use.
-	_, _, err := builder.bundle.messagingManager.Publisher(context.Background(), "")
+	_, release, err := builder.bundle.messagingManager.Publisher(context.Background(), "")
 	require.NoError(t, err)
+	defer release()
 
 	assert.True(t, exporter.exported("Created AMQP client for key"), "the messaging manager's own line must reach OTLP")
 	require.NotNil(t, factoryLog, "the client factory must have been called")
