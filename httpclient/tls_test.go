@@ -600,7 +600,12 @@ func TestClientTLSMutualAuthentication(t *testing.T) {
 		before := hits.Load()
 		_, reqErr := get(t, cfg)
 		require.Error(t, reqErr)
-		assert.Contains(t, reqErr.Error(), "remote error: tls:", "the server must reject us with a TLS alert")
+		// The alert reaches the client either directly (its text kept) or under a net/http
+		// wrapper whose text the client withholds (ADR-191), depending on whether the read or
+		// the write side sees it first; the chain still carries the TLS stack's OpError.
+		var alertErr *net.OpError
+		require.ErrorAs(t, reqErr, &alertErr)
+		assert.Equal(t, "remote error", alertErr.Op, "the server must reject us with a TLS alert")
 		assert.NotContains(t, reqErr.Error(), "x509:", "must not be a local server-cert verification failure")
 		assert.Equal(t, before, hits.Load(), "a rejected handshake must not reach the handler")
 	})
