@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -184,25 +185,32 @@ observability: {enabled: true, service: {name: correlation-e2e}}
 	returned := make(chan struct{})
 	var runErr error
 	t.Cleanup(func() {
-		if done == nil {
+		shutDown := func() {
 			ctx, cancel := context.WithTimeout(context.Background(), correlationDeadline)
 			defer cancel()
 			assert.NoError(t, a.Shutdown(ctx))
+		}
+		if done == nil {
+			shutDown()
 			return
 		}
+		// Run may still be preparing, so wait for whichever comes first: the registration (signal
+		// it; Run's quit channel is buffered, so the send never blocks) or its return.
 		select {
 		case <-returned:
-			assert.NoError(t, runErr, "Run returned before shutdown was requested")
-			select {
-			case <-sig.registered:
-			default:
-				ctx, cancel := context.WithTimeout(context.Background(), correlationDeadline)
-				defer cancel()
-				assert.NoError(t, a.Shutdown(ctx))
-			}
-		default:
-			sig.requestShutdown(t)
+		case quit := <-sig.registered:
+			quit <- os.Interrupt
 			assert.NoError(t, awaitRunWithin(t, done, correlationDeadline))
+			return
+		case <-time.After(correlationDeadline):
+			t.Error("Run neither registered its signal handler nor returned")
+			return
+		}
+		assert.NoError(t, runErr, "Run returned before shutdown was requested")
+		select {
+		case <-sig.registered:
+		default:
+			shutDown()
 		}
 	})
 	require.NoError(t, a.RegisterModule(&correlationModule{}))
