@@ -176,41 +176,50 @@ observability: {enabled: true, service: {name: correlation-e2e}}
 	require.NoError(t, err)
 
 	// Build has started resources, so the App is shut down from here on: directly while Run
-	// never started, through Run's signal once it did, not at all once Run returned after
-	// readiness (it shut down itself), and directly again once Run returned before readiness: a
-	// runtime-preparation failure (consumer startup, for one) returns without Shutdown.
+	// never started, through Run's signal while it runs, not at all once Run returned after
+	// registering its signal handler (every exit past that point runs Shutdown), and directly once
+	// Run returned without registering it: a runtime-preparation failure (consumer startup, for
+	// one) returns before the handler and without Shutdown.
 	var done <-chan error
-	ready := false
+	returned := make(chan struct{})
+	var runErr error
 	t.Cleanup(func() {
-		if done != nil {
-			select {
-			case err, open := <-done:
-				if open {
-					assert.NoError(t, err, "Run returned before shutdown was requested")
-				}
-				if ready {
-					return
-				}
-			default:
-				sig.requestShutdown(t)
-				assert.NoError(t, awaitRunWithin(t, done, correlationDeadline))
-				return
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), correlationDeadline)
-		defer cancel()
-		err := a.Shutdown(ctx)
 		if done == nil {
-			assert.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), correlationDeadline)
+			defer cancel()
+			assert.NoError(t, a.Shutdown(ctx))
+			return
+		}
+		select {
+		case <-returned:
+			assert.NoError(t, runErr, "Run returned before shutdown was requested")
+			select {
+			case <-sig.registered:
+			default:
+				ctx, cancel := context.WithTimeout(context.Background(), correlationDeadline)
+				defer cancel()
+				assert.NoError(t, a.Shutdown(ctx))
+			}
+		default:
+			sig.requestShutdown(t)
+			assert.NoError(t, awaitRunWithin(t, done, correlationDeadline))
 		}
 	})
 	require.NoError(t, a.RegisterModule(&correlationModule{}))
 
 	srv, ok := a.server.(*server.Server)
 	require.True(t, ok, "the App must build the real server")
-	done = runInBackground(a)
+	// returned closes before the result is sent, so a cleanup that runs after a reader took the
+	// result still sees that Run has returned.
+	runDone := make(chan error, 1)
+	go func() {
+		runErr = a.Run()
+		close(returned)
+		runDone <- runErr
+		close(runDone)
+	}()
+	done = runDone
 	awaitReadyCommitOrExit(t, srv, done, correlationDeadline)
-	ready = true
 
 	return exporter, "http://" + srv.BoundAddr().String() + correlationRoute
 }
