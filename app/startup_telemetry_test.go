@@ -69,11 +69,10 @@ func bootstrappedBuilder(t *testing.T, cfg *config.Config, opts *Options, provid
 }
 
 // TestStartTelemetryReturnsEnhancedLogger pins startTelemetry's contract: the seam's provider
-// comes back verbatim with a logger that exports through it, and the raw logger it was given
-// stays stdout-only.
+// comes back verbatim with the enhanced copy of the raw logger, not the raw logger itself.
 func TestStartTelemetryReturnsEnhancedLogger(t *testing.T) {
 	cfg := loadConfigFromYAML(t, startupTelemetryYAML)
-	provider, exporter := newRecordingProvider(t)
+	provider, _ := newRecordingProvider(t)
 	b := newAppBootstrap(cfg, &Options{})
 	b.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
 		return provider, nil
@@ -84,17 +83,15 @@ func TestStartTelemetryReturnsEnhancedLogger(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Same(t, provider, tel.provider)
-	require.NotSame(t, raw, tel.log)
-	tel.log.Info().Msg("enhanced line")
-	raw.Info().Msg("raw line")
-	assert.True(t, exporter.exported("enhanced line"))
-	assert.False(t, exporter.exported("raw line"))
+	// enhanceLoggerWithOTel's export behavior is pinned by
+	// TestEnhanceLoggerWithOTelReturnsAnExportingCopy; here only that its copy comes back.
+	assert.NotSame(t, raw, tel.log)
 }
 
 // TestStartTelemetryFailsOnInvalidObservabilityConfig pins that a rejected observability
 // section fails startTelemetry with no provider, so the Builder has nothing to shut down.
 func TestStartTelemetryFailsOnInvalidObservabilityConfig(t *testing.T) {
-	cfg := loadConfigFromYAML(t, startupTelemetryYAML+"  shutdown:\n    timeout: -1s\n")
+	cfg := loadConfigFromYAML(t, observabilityYAML(true, "  shutdown:\n    timeout: -1s\n"))
 	b := newAppBootstrap(cfg, &Options{})
 
 	tel, err := b.startTelemetry(context.Background(), logger.New("info", false))
@@ -163,25 +160,22 @@ func TestStartupFailureShutsTheProviderDown(t *testing.T) {
 		name string
 		// configure adjusts cfg and opts before WithConfig validates them.
 		configure func(cfg *config.Config, opts *Options)
-		// afterResolve runs only when ResolveDependencies succeeded; it drives the chain on.
+		// afterResolve drives the chain on after a successful ResolveDependencies; nil means
+		// ResolveDependencies itself must fail.
 		afterResolve func(b *Builder)
-		// failsInResolve is true when ResolveDependencies itself must fail.
-		failsInResolve bool
-		wantErr        string
+		wantErr      string
 	}{
 		{
 			name: "plan_resources_error",
 			configure: func(_ *config.Config, opts *Options) {
 				opts.ResourceSource = &answeringStore{answers: map[string]error{componentDatabase: lookupFailure}}
 			},
-			failsInResolve: true,
-			wantErr:        "resource plan: database lookup",
+			wantErr: "resource plan: database lookup",
 		},
 		{
-			name:           "cache_manager_error",
-			configure:      func(cfg *config.Config, _ *Options) { cfg.Cache.Manager.MaxSize = -1 },
-			failsInResolve: true,
-			wantErr:        "maxsize cannot be negative",
+			name:      "cache_manager_error",
+			configure: func(cfg *config.Config, _ *Options) { cfg.Cache.Manager.MaxSize = -1 },
+			wantErr:   "maxsize cannot be negative",
 		},
 		{
 			name: "untyped_database",
@@ -207,7 +201,6 @@ func TestStartupFailureShutsTheProviderDown(t *testing.T) {
 		},
 		{
 			name:         "incomplete_build",
-			configure:    func(*config.Config, *Options) {},
 			afterResolve: func(*Builder) {},
 			wantErr:      "app building incomplete",
 		},
@@ -217,13 +210,15 @@ func TestStartupFailureShutsTheProviderDown(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := loadConfigFromYAML(t, startupTelemetryYAML)
 			opts := stubConnectorOptions()
-			tt.configure(cfg, opts)
+			if tt.configure != nil {
+				tt.configure(cfg, opts)
+			}
 			provider, _ := newRecordingProvider(t)
 
 			builder := bootstrappedBuilder(t, cfg, opts, provider)
 			raw := builder.logger
 			builder.ResolveDependencies()
-			if tt.failsInResolve {
+			if tt.afterResolve == nil {
 				require.Error(t, builder.err)
 				assert.Equal(t, 1, provider.shutdownCalls, "a failed ResolveDependencies must shut the provider down itself")
 				assert.Same(t, raw, builder.logger, "the Builder must fall back to the raw logger")

@@ -120,7 +120,7 @@ func closeManagersOnDependencyError(dbManager *database.DbManager, messagingMana
 }
 
 // dependencies creates and configures all resource managers and dependencies.
-// Returns a bundle containing the database manager, messaging manager, cache manager, resource provider, and observability.
+// Returns a bundle containing the database manager, messaging manager, cache manager, and resource provider.
 // tel is what startTelemetry returned: every manager logs through tel.log, and tel.provider
 // becomes the bundle's observability. dependencies never shuts tel.provider down; the caller
 // that started it owns it (Builder.closeStartupResources).
@@ -190,7 +190,6 @@ func (b *appBootstrap) dependencies(startupCtx context.Context, tel telemetry) (
 		messagingManager: messagingManager,
 		cacheManager:     cacheManager,
 		provider:         provider,
-		observability:    tel.provider,
 		tenantChecker:    tenantChecker,
 	}, nil
 }

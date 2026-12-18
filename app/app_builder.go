@@ -283,7 +283,7 @@ func (b *Builder) CreateApp() *Builder {
 		logger:           b.logger,
 		registry:         nil, // Will be set in next step
 		signalHandler:    signalHandler,
-		observability:    b.bundle.observability,
+		observability:    b.provider,
 		dbManager:        b.bundle.dbManager,
 		messagingManager: b.bundle.messagingManager,
 		cacheManager:     b.bundle.cacheManager,
@@ -563,11 +563,9 @@ func (b *Builder) shutdownStartupProvider() {
 	}
 	provider := b.provider
 	b.provider = nil
-	if b.rawLogger != nil {
-		b.logger = b.rawLogger
-	}
+	b.logger = b.rawLogger
 	if err := provider.Shutdown(context.Background()); err != nil {
-		b.buildLogger().Warn().Err(err).Msg(observabilityShutdownWarnMsg)
+		b.logger.Warn().Err(err).Msg(observabilityShutdownWarnMsg)
 	}
 }
 
