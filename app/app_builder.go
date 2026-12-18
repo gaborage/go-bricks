@@ -450,7 +450,8 @@ func (b *Builder) warnIfQueryParameterLogging() {
 	}
 
 	if cfg.Database.Query.Log.Parameters {
-		b.logger.Warn().Msg("database.query.log.parameters is enabled: bound parameter values (possible PII/PAN) will be logged verbatim")
+		b.logger.Warn().Msg("database.query.log.parameters is enabled: bound parameter values (possible PII/PAN) will be logged verbatim, " +
+			"and exported with the logs when OTLP log export is on")
 	}
 
 	names := make([]string, 0, len(cfg.Databases))
@@ -461,7 +462,8 @@ func (b *Builder) warnIfQueryParameterLogging() {
 	for _, name := range names {
 		if cfg.Databases[name].Query.Log.Parameters {
 			b.logger.Warn().Msgf("database.query.log.parameters is enabled for named database %q: "+
-				"bound parameter values (possible PII/PAN) will be logged verbatim", name)
+				"bound parameter values (possible PII/PAN) will be logged verbatim, "+
+				"and exported with the logs when OTLP log export is on", name)
 		}
 	}
 }

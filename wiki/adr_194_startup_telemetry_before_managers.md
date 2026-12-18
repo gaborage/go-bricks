@@ -75,6 +75,13 @@ enforced by the function signatures instead of a convention.
   lines. The bind values reach OTLP with no name masking (`args` matches no default needle; a
   `[]byte` arg is logged as its length, and a JSON-looking string is still needle-walked); spans
   never carry them.
+- The startup WARN `database.query.log.parameters is enabled` now also says the values are
+  exported with the logs when OTLP log export is on.
+- A host that retries `app.New` after a failed startup loses the database, AMQP and cache
+  metrics for the rest of the process: those packages bind their meter once per process to the
+  global provider of the first attempt that reached them, and that provider is now shut down
+  instead of leaked. A process that builds a second App after shutting the first down already
+  lost them the same way.
 - An `observability:` section that `Validate` rejects now fails startup before the resource plan
   runs, so it hides a resource-plan or cache-config error that would otherwise have been reported
   first.

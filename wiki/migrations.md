@@ -18923,7 +18923,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   (`multitenant.tenants.<id>.database`) database, or one a custom `Options.ResourceSource`
   returns, with `query.log.parameters: true`; or a custom `Options.DatabaseConnector` or
   `Options.MessagingClientFactory` that logs through the logger it receives (a custom
-  `Options.CacheConnector` takes no logger, so only the framework's own cache lines move).
+  `Options.CacheConnector` takes no logger, so only the framework's own cache lines move); or a
+  host that retries `app.New` in the same process after a failed startup and reads its database,
+  AMQP or cache metrics.
   no-match = log export off, observability fell back to the no-op provider (startup WARN
   `Failed to initialize observability, using no-op provider`), or none of those applies.
 - scope: the logger the resource manager factory and the managers it builds are given (the
@@ -18955,13 +18957,17 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `[]byte` arg is logged as its length, and a JSON-looking string is still needle-walked); spans
   never carry them. At shutdown, the managers close after the provider, so under
   `logs.disablestdout: true` their close lines reach no sink, as the App's own closer lines
-  already did.
+  already did. A failed startup now shuts its provider down, so a retried `app.New` in the same
+  process keeps recording the database, AMQP and cache metrics into the first attempt's stopped
+  provider (each package binds its meter once per process); before, that provider leaked and
+  kept exporting them.
 - apply: move a stdout reader of a manager line to the log backend, keeping in mind that INFO
   lines are sampled there; budget one OTLP record per classic consumed message, or add a backend
   drop rule or set `log.level: warn` to stop the success records; turn `query.log.parameters` off
   outside development on every database that sets it, or make sure the log backend may hold bind
-  values; and check that a custom connector logs nothing through its logger that should not leave
-  the process.
+  values; check that a custom connector logs nothing through its logger that should not leave the
+  process; and restart the process after a failed startup, instead of retrying `app.New` in it,
+  where those metrics matter.
 - verify: with OTLP log export on, consume one message on the classic lane and expect its
   `Message processed successfully` line in the log backend with `log.type: action`; under
   `log.level: warn`, which writes no success line, make one handler fail on purpose and expect

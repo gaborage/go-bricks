@@ -79,8 +79,9 @@ database:
       threshold: 100ms
       enabled: true
     log:
-      # SECURITY: bound parameter VALUES are logged verbatim when true — on
-      # cardholder tables that is the PAN. Values are positional, so
+      # SECURITY: bound parameter VALUES are logged verbatim when true, and
+      # exported with the logs when OTLP log export is on — on cardholder
+      # tables that is the PAN. Values are positional, so
       # log.sensitivefields cannot mask them. Enable only in development.
       parameters: false
       max: 1000
