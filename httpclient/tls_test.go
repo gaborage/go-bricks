@@ -20,8 +20,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -600,7 +603,7 @@ func TestClientTLSMutualAuthentication(t *testing.T) {
 		before := hits.Load()
 		_, reqErr := get(t, cfg)
 		require.Error(t, reqErr)
-		assert.Contains(t, reqErr.Error(), "remote error: tls:", "the server must reject us with a TLS alert")
+		requireHandshakeRejected(t, reqErr, "")
 		assert.NotContains(t, reqErr.Error(), "x509:", "must not be a local server-cert verification failure")
 		assert.Equal(t, before, hits.Load(), "a rejected handshake must not reach the handler")
 	})
@@ -649,9 +652,46 @@ func TestClientTLSMutualAuthentication(t *testing.T) {
 		before := hits.Load()
 		_, reqErr := get(t, cfg)
 		require.Error(t, reqErr)
-		assert.Contains(t, reqErr.Error(), "remote error: tls: unknown certificate authority")
+		requireHandshakeRejected(t, reqErr, "tls: unknown certificate authority")
 		assert.Equal(t, before, hits.Load(), "a rejected handshake must not reach the handler")
 	})
+}
+
+// requireHandshakeRejected asserts that the server refused the client's certificate during the
+// handshake. Under TLS 1.3 the client finishes its side first, so the refusal surfaces on its
+// first read or write, in one of three shapes depending on timing: the TLS alert returned
+// directly, the alert under a net/http wrapper whose text the client withholds (ADR-191), or a
+// reset when the server's close lands before the alert is read. The chain is searched by type,
+// never by text. wantAlert, when set, is checked against the alert's own text.
+func requireHandshakeRejected(t *testing.T, err error, wantAlert string) {
+	t.Helper()
+	var opErr *net.OpError
+	require.ErrorAs(t, err, &opErr, "a handshake refusal surfaces as a network error")
+	if opErr.Op == "remote error" {
+		if wantAlert != "" {
+			assert.Contains(t, opErr.Err.Error(), wantAlert)
+		}
+		return
+	}
+	assert.True(t, isConnReset(err),
+		"the server must reject us with a TLS alert or by resetting the connection, got %T op %q", opErr.Err, opErr.Op)
+}
+
+// resetErrnos are the codes of a connection the peer reset or closed under a pending write.
+// Windows reports those as its own socket codes, WSAECONNABORTED (10053) and WSAECONNRESET
+// (10054), which the portable syscall constants there do not match.
+func resetErrnos() []syscall.Errno {
+	codes := []syscall.Errno{syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE}
+	if runtime.GOOS == "windows" {
+		codes = append(codes, 10053, 10054)
+	}
+	return codes
+}
+
+// isConnReset reports a connection the peer reset or closed under a pending write.
+func isConnReset(err error) bool {
+	var errno syscall.Errno
+	return errors.As(err, &errno) && slices.Contains(resetErrnos(), errno)
 }
 
 // TestTLSConfigCarriesMaterialPerClause pins every || clause of
