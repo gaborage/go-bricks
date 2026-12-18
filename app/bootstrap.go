@@ -300,9 +300,6 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context, log l
 		construct = observability.NewProviderWithContext
 	}
 	ctx := startupCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if budget > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, budget)
