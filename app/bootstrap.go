@@ -15,9 +15,10 @@ import (
 
 // appBootstrap handles the initialization sequence for creating an App instance.
 // It encapsulates the step-by-step process of setting up all dependencies.
+//
+// It holds no logger: each step takes the logger it must use as an argument.
 type appBootstrap struct {
 	cfg  *config.Config
-	log  logger.Logger
 	opts *Options
 
 	// newProvider constructs the observability provider under the supplied
@@ -33,16 +34,16 @@ type appBootstrap struct {
 }
 
 // newAppBootstrap creates a new bootstrap helper with the provided configuration.
-func newAppBootstrap(cfg *config.Config, log logger.Logger, opts *Options) *appBootstrap {
-	return &appBootstrap{cfg: cfg, log: log, opts: opts}
+func newAppBootstrap(cfg *config.Config, opts *Options) *appBootstrap {
+	return &appBootstrap{cfg: cfg, opts: opts}
 }
 
 // coreComponents resolves and creates the core application components.
 // Returns the signal handler and server runner instances. checker is the resource source's
 // existence check (dependencyBundle.tenantChecker), which the server's tenant seat asks about a
-// path-read tenant (ADR-170).
-func (b *appBootstrap) coreComponents(checker multitenant.TenantChecker) (SignalHandler, ServerRunner) {
-	return resolveSignalHandler(b.opts), resolveServer(b.cfg, b.log, b.opts, checker)
+// path-read tenant (ADR-170). log is the logger dependencies put in deps.Logger.
+func (b *appBootstrap) coreComponents(checker multitenant.TenantChecker, log logger.Logger) (SignalHandler, ServerRunner) {
+	return resolveSignalHandler(b.opts), resolveServer(b.cfg, log, b.opts, checker)
 }
 
 // newManagerConfigBuilderFromConfig copies every operator-tunable manager setting
@@ -98,11 +99,13 @@ func closeManagersOnDependencyError(dbManager *database.DbManager, messagingMana
 
 // dependencies creates and configures all resource managers and dependencies.
 // Returns a bundle containing the database manager, messaging manager, cache manager, resource provider, and observability.
+// log is the raw logger: every manager logs through it, and deps.Logger gets the logger
+// enhanceLoggerWithOTel returns once observability starts after them.
 // dbManager and messagingManager each hold a cleanup goroutine from construction (ADR-067),
 // so a manager that cannot be constructed from the supplied configuration must close
 // whichever of the two already exist before aborting startup — no bundle exists yet, so
 // Builder.closeBundleManagers cannot reach them (see closeManagersOnDependencyError).
-func (b *appBootstrap) dependencies(startupCtx context.Context) (*dependencyBundle, error) {
+func (b *appBootstrap) dependencies(startupCtx context.Context, log logger.Logger) (*dependencyBundle, error) {
 	resolver := newFactoryResolverForConfig(b.opts, b.cfg)
 	resourceSource := resolver.ResourceSource(b.cfg)
 	builtInStore := b.opts == nil || b.opts.ResourceSource == nil
@@ -112,7 +115,7 @@ func (b *appBootstrap) dependencies(startupCtx context.Context) (*dependencyBund
 		return nil, err
 	}
 	configBuilder := newManagerConfigBuilderFromConfig(b.cfg, plan)
-	factory := NewResourceManagerFactory(resolver, configBuilder, b.log)
+	factory := NewResourceManagerFactory(resolver, configBuilder, log)
 
 	factory.LogFactoryInfo()
 
@@ -123,7 +126,7 @@ func (b *appBootstrap) dependencies(startupCtx context.Context) (*dependencyBund
 
 	// Create managers using the factory
 	dbManager := factory.CreateDatabaseManager(resourceSource)
-	b.warnIfDatabaseAbsent(plan.database)
+	warnIfDatabaseAbsent(log, plan.database)
 	messagingManager := factory.CreateMessagingManager(resourceSource)
 	cacheManager, err := factory.CreateCacheManager(resourceSource)
 	if err != nil {
@@ -146,7 +149,7 @@ func (b *appBootstrap) dependencies(startupCtx context.Context) (*dependencyBund
 	}
 
 	// Initialize observability provider (no-op if disabled)
-	obsProvider, err := b.initializeObservability(startupCtx)
+	obsProvider, err := b.initializeObservability(startupCtx, log)
 	if err != nil {
 		if cacheManager != nil {
 			_ = cacheManager.Close()
@@ -160,9 +163,9 @@ func (b *appBootstrap) dependencies(startupCtx context.Context) (*dependencyBund
 	}
 
 	// Enhance logger with OTLP export if enabled
-	// This upgrades the bootstrap logger so all subsequent components share a single
+	// This returns an upgraded copy of log so all subsequent components share a single
 	// stdout + OTLP (or OTLP-only) instance.
-	enhancedLogger := b.enhanceLoggerWithOTel(obsProvider)
+	enhancedLogger := enhanceLoggerWithOTel(log, obsProvider)
 
 	// Create ModuleDeps using the enhanced logger and observability
 	deps := &ModuleDeps{
@@ -203,12 +206,12 @@ func markConfigured(deps *ModuleDeps, plan resourcePlan) {
 // It is the backstop for modules that declare no DatabaseRequirer: without a
 // declaration this line is the only production-visible signal that distinguishes a
 // deliberately database-free service from one whose config never arrived.
-func (b *appBootstrap) warnIfDatabaseAbsent(databasePlan kindPlan) {
+func warnIfDatabaseAbsent(log logger.Logger, databasePlan kindPlan) {
 	if !databasePlan.unavailable() {
 		return
 	}
 
-	b.log.Warn().Msg("No database configured - database-backed features are unavailable; " +
+	log.Warn().Msg("No database configured - database-backed features are unavailable; " +
 		"if this service expects a database, its configuration did not reach the process")
 }
 
@@ -225,8 +228,9 @@ const observabilityConfigKey = "observability"
 // way past. That is exactly the shape a delivered-empty numeric now produces (ADR-074),
 // so the distinction has to be drawn rather than assumed. A config Validate rejects aborts
 // startup the same way (ADR-182); only a construction failure falls back to the no-op provider.
-func (b *appBootstrap) initializeObservability(startupCtx context.Context) (observability.Provider, error) {
-	b.log.Debug().Msg("Starting observability initialization")
+// log is the raw logger: the provider this builds does not exist yet to export through.
+func (b *appBootstrap) initializeObservability(startupCtx context.Context, log logger.Logger) (observability.Provider, error) {
+	log.Debug().Msg("Starting observability initialization")
 
 	// Create observability config
 	var obsCfg observability.Config
@@ -235,7 +239,7 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 	// error for a missing key, so an absent section would otherwise decode to a zero Config
 	// and fall through to construction, leaving the documented no-op branch unreachable.
 	if !b.cfg.Exists(observabilityConfigKey) {
-		b.log.Debug().Msg("No observability configuration, using no-op provider")
+		log.Debug().Msg("No observability configuration, using no-op provider")
 		return observability.MustNewProvider(&observability.Config{Enabled: false}), nil
 	}
 
@@ -243,7 +247,7 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 		return nil, fmt.Errorf("observability configuration is present but invalid: %w", err)
 	}
 
-	b.log.Debug().
+	log.Debug().
 		Str("enabled", strconv.FormatBool(obsCfg.Enabled)).
 		Str("service_name", obsCfg.Service.Name).
 		Str("service_version", obsCfg.Service.Version).
@@ -263,7 +267,7 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 		traceSampleRateStr = strconv.FormatFloat(*obsCfg.Trace.Sample.Rate, 'f', 2, 64)
 	}
 
-	b.log.Debug().
+	log.Debug().
 		Str("trace_enabled", strconv.FormatBool(traceEnabled)).
 		Str("trace_endpoint", obsCfg.Trace.Endpoint).
 		Str("trace_protocol", obsCfg.Trace.Protocol).
@@ -281,7 +285,7 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 	if err := obsCfg.Validate(); err != nil {
 		return nil, fmt.Errorf("observability configuration is invalid: %w", err)
 	}
-	b.warnAttemptTimeoutOverruns(&obsCfg)
+	warnAttemptTimeoutOverruns(log, &obsCfg)
 
 	// Create provider (will be no-op if Enabled is false) under the
 	// app.startup.observability budget, derived from the shared startup context
@@ -296,9 +300,6 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 		construct = observability.NewProviderWithContext
 	}
 	ctx := startupCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if budget > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, budget)
@@ -309,12 +310,12 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 	if err != nil {
 		// Non-fatal, unlike a decode or Validate failure: what remains is the environment
 		// (resource probe, exporter setup, the startup budget expiring).
-		b.log.Warn().Err(err).Msg("Failed to initialize observability, using no-op provider")
+		log.Warn().Err(err).Msg("Failed to initialize observability, using no-op provider")
 		return observability.MustNewProvider(&observability.Config{Enabled: false}), nil
 	}
 
 	if obsCfg.Enabled {
-		b.log.Info().
+		log.Info().
 			Str("service", obsCfg.Service.Name).
 			Str("environment", obsCfg.Environment).
 			Str("trace_endpoint", obsCfg.Trace.Endpoint).
@@ -322,7 +323,7 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 			Str("logs_endpoint", obsCfg.Logs.Endpoint).
 			Msg("Observability initialized successfully")
 	} else {
-		b.log.Debug().Msg("Observability disabled by configuration")
+		log.Debug().Msg("Observability disabled by configuration")
 	}
 
 	return provider, nil
@@ -330,9 +331,9 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context) (obse
 
 // warnAttemptTimeoutOverruns logs one WARN per enabled OTLP/HTTP signal whose
 // export.attempt.timeout exceeds its export.timeout.
-func (b *appBootstrap) warnAttemptTimeoutOverruns(obsCfg *observability.Config) {
+func warnAttemptTimeoutOverruns(log logger.Logger, obsCfg *observability.Config) {
 	for _, o := range obsCfg.AttemptTimeoutOverruns() {
-		b.log.Warn().
+		log.Warn().
 			Str("signal", o.Signal).
 			Dur("export_attempt_timeout", o.Attempt).
 			Dur("export_timeout", o.Export).
@@ -340,41 +341,36 @@ func (b *appBootstrap) warnAttemptTimeoutOverruns(obsCfg *observability.Config) 
 	}
 }
 
-// enhanceLoggerWithOTel attaches OTLP log export to the logger if observability is enabled.
-// Returns the original logger if OTLP logging is disabled or if the logger type doesn't support it.
+// enhanceLoggerWithOTel returns a logger that also exports to OTLP when the provider has a
+// logger provider, and raw itself when OTLP log export is off or raw does not support it.
+// raw is never modified: ZeroLogger.WithOTelProvider returns a copy.
 //
-// This method implements the integration point between the logger and observability packages,
-// enabling automatic export of structured logs to OTLP collectors for centralized logging.
-func (b *appBootstrap) enhanceLoggerWithOTel(provider observability.Provider) logger.Logger {
-	// Check if the provider has a logger provider (i.e., OTLP log export is enabled)
+// The "OTLP log export enabled" line is written by raw, not by the returned logger: in
+// OTLP-only mode it is the last line stdout receives, and it says why stdout goes quiet.
+func enhanceLoggerWithOTel(raw logger.Logger, provider observability.Provider) logger.Logger {
 	if provider == nil || provider.LoggerProvider() == nil {
-		b.log.Debug().Msg("OTLP log export disabled, using standard logger")
-		return b.log
+		raw.Debug().Msg("OTLP log export disabled, using standard logger")
+		return raw
 	}
 
-	// Type assertion to access the WithOTelProvider method
-	// The logger.Logger interface doesn't expose this method to avoid coupling,
+	// The logger.Logger interface doesn't expose WithOTelProvider to avoid coupling,
 	// but ZeroLogger implements it for observability integration.
-	zerologger, ok := b.log.(*logger.ZeroLogger)
+	zerologger, ok := raw.(*logger.ZeroLogger)
 	if !ok {
-		b.log.Warn().Msg("Logger does not support OTLP export (not a ZeroLogger instance)")
-		return b.log
+		raw.Warn().Msg("Logger does not support OTLP export (not a ZeroLogger instance)")
+		return raw
 	}
 
-	b.log.Debug().
+	raw.Debug().
 		Str("disable_stdout", strconv.FormatBool(provider.ShouldDisableStdout())).
 		Msg("Enhancing logger with OTLP export")
 
 	// This will panic if the logger is in pretty mode (fail-fast configuration validation)
 	enhancedLogger := zerologger.WithOTelProvider(provider)
 
-	// Enhance the logger with OTLP export
-	b.log.Info().
+	raw.Info().
 		Str("mode", getLogOutputMode(provider.ShouldDisableStdout())).
 		Msg("OTLP log export enabled")
-
-	// Replace bootstrap logger so subsequent components reuse the enhanced instance
-	b.log = enhancedLogger
 
 	return enhancedLogger
 }

@@ -19,7 +19,7 @@ import (
 // the resource source's existence check: the built-in store, which implements HasTenant.
 func TestDependenciesTakeTheBuiltInStoreAsTenantChecker(t *testing.T) {
 	cfg := defaultTestConfig()
-	bundle, err := newAppBootstrap(cfg, logger.New("error", false), nil).dependencies(context.Background())
+	bundle, err := newAppBootstrap(cfg, nil).dependencies(context.Background(), logger.New("error", false))
 	require.NoError(t, err)
 	t.Cleanup(func() { (&Builder{bundle: bundle}).closeBundleManagers() })
 

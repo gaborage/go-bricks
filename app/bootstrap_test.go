@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,10 +29,7 @@ import (
 	testmocks "github.com/gaborage/go-bricks/testing/mocks"
 )
 
-const (
-	testConfigFile              = "config.yaml"
-	bootstrapLoggerUnchangedMsg = "Bootstrap logger should remain unchanged"
-)
+const testConfigFile = "config.yaml"
 
 type testObservabilityProvider struct {
 	loggerProvider *sdklog.LoggerProvider
@@ -68,64 +67,77 @@ func (m *testObservabilityProvider) ForceFlush(context.Context) error {
 	return nil
 }
 
-func TestEnhanceLoggerWithOTelReplacesBootstrapLogger(t *testing.T) {
-	bootstrap := &appBootstrap{
-		log: logger.New("info", false),
+// recordingLogExporter is an in-memory sdklog exporter: it keeps the body of every record it
+// receives, so a test can tell whether a line reached the OTLP pipeline.
+type recordingLogExporter struct {
+	mu     sync.Mutex
+	bodies []string
+}
+
+func (e *recordingLogExporter) Export(_ context.Context, records []sdklog.Record) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range records {
+		e.bodies = append(e.bodies, records[i].Body().AsString())
 	}
-	original := bootstrap.log
+	return nil
+}
 
-	provider := &testObservabilityProvider{
-		loggerProvider: sdklog.NewLoggerProvider(),
-	}
-	t.Cleanup(func() {
-		// Shutdown the logger provider to prevent resource leaks
-		err := provider.loggerProvider.Shutdown(context.Background())
-		require.NoError(t, err, "LoggerProvider shutdown should succeed")
-	})
+func (e *recordingLogExporter) Shutdown(context.Context) error   { return nil }
+func (e *recordingLogExporter) ForceFlush(context.Context) error { return nil }
 
-	enhanced := bootstrap.enhanceLoggerWithOTel(provider)
+func (e *recordingLogExporter) exported(body string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Contains(e.bodies, body)
+}
 
-	assert.NotNil(t, enhanced)
-	assert.Same(t, enhanced, bootstrap.log)
-	assert.NotSame(t, original, enhanced)
+// newRecordingProvider returns a test provider whose logger provider exports synchronously to
+// the returned exporter. Stdout stays on, as in the default stdout+OTLP mode.
+func newRecordingProvider(t *testing.T) (*testObservabilityProvider, *recordingLogExporter) {
+	t.Helper()
+	exporter := &recordingLogExporter{}
+	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(exporter)))
+	t.Cleanup(func() { _ = lp.Shutdown(context.Background()) })
+	return &testObservabilityProvider{loggerProvider: lp}, exporter
+}
+
+// TestEnhanceLoggerWithOTelReturnsAnExportingCopy pins that enhancement never touches the raw
+// logger: the returned logger exports, while a line written by raw afterwards stays out of
+// OTLP. A mutation of raw (the old b.log = enhanced) would also leak raw's lines into OTLP.
+func TestEnhanceLoggerWithOTelReturnsAnExportingCopy(t *testing.T) {
+	raw := logger.New("info", false)
+	provider, exporter := newRecordingProvider(t)
+
+	enhanced := enhanceLoggerWithOTel(raw, provider)
+
+	require.NotNil(t, enhanced)
+	assert.NotSame(t, raw, enhanced)
+	enhanced.Info().Msg("line from the enhanced logger")
+	raw.Info().Msg("line from the raw logger")
+	assert.True(t, exporter.exported("line from the enhanced logger"), "the returned logger must export")
+	assert.False(t, exporter.exported("line from the raw logger"), "the raw logger must stay stdout-only")
 }
 
 // TestEnhanceLoggerWithOTelNilProvider verifies that a nil provider
 // returns the original logger without enhancement.
 func TestEnhanceLoggerWithOTelNilProvider(t *testing.T) {
-	bootstrap := &appBootstrap{
-		log: logger.New("info", false),
-	}
-	original := bootstrap.log
+	original := logger.New("info", false)
 
-	// Call with nil provider
-	result := bootstrap.enhanceLoggerWithOTel(nil)
+	result := enhanceLoggerWithOTel(original, nil)
 
-	// Should return original logger unchanged
-	assert.NotNil(t, result)
 	assert.Same(t, original, result, "Should return original logger when provider is nil")
-	assert.Same(t, original, bootstrap.log, bootstrapLoggerUnchangedMsg)
 }
 
 // TestEnhanceLoggerWithOTelNilLoggerProvider verifies that a provider
 // with nil LoggerProvider returns the original logger.
 func TestEnhanceLoggerWithOTelNilLoggerProvider(t *testing.T) {
-	bootstrap := &appBootstrap{
-		log: logger.New("info", false),
-	}
-	original := bootstrap.log
+	original := logger.New("info", false)
 
-	// Create provider with nil LoggerProvider
-	provider := &testObservabilityProvider{
-		loggerProvider: nil, // OTLP log export disabled
-	}
+	// OTLP log export disabled
+	result := enhanceLoggerWithOTel(original, &testObservabilityProvider{})
 
-	result := bootstrap.enhanceLoggerWithOTel(provider)
-
-	// Should return original logger unchanged
-	assert.NotNil(t, result)
 	assert.Same(t, original, result, "Should return original logger when LoggerProvider is nil")
-	assert.Same(t, original, bootstrap.log, bootstrapLoggerUnchangedMsg)
 }
 
 // mockLogger is a mock implementation of logger.Logger for testing
@@ -190,26 +202,11 @@ func (e *mockLogEvent) Enabled() bool                             { return true 
 // is not a ZeroLogger instance, it logs a warning and returns the original logger.
 func TestEnhanceLoggerWithOTelNonZeroLogger(t *testing.T) {
 	mockLog := &mockLogger{}
-	bootstrap := &appBootstrap{
-		log: mockLog,
-	}
+	provider, _ := newRecordingProvider(t)
 
-	provider := &testObservabilityProvider{
-		loggerProvider: sdklog.NewLoggerProvider(),
-	}
-	t.Cleanup(func() {
-		// Shutdown the logger provider to prevent resource leaks
-		err := provider.loggerProvider.Shutdown(context.Background())
-		require.NoError(t, err, "LoggerProvider shutdown should succeed")
-	})
+	result := enhanceLoggerWithOTel(mockLog, provider)
 
-	result := bootstrap.enhanceLoggerWithOTel(provider)
-
-	// Should return original logger unchanged
 	assert.Same(t, mockLog, result, "Should return original logger for non-ZeroLogger")
-	assert.Same(t, mockLog, bootstrap.log, bootstrapLoggerUnchangedMsg)
-
-	// Verify that a warning was logged
 	assert.True(t, mockLog.warnCalled, "Should log a warning when logger is not a ZeroLogger")
 }
 
@@ -315,10 +312,10 @@ observability:
 	log := logger.New("info", false)
 
 	// Create bootstrap helper
-	bootstrap := newAppBootstrap(cfg, log, &Options{})
+	bootstrap := newAppBootstrap(cfg, &Options{})
 
 	// Initialize observability
-	obsProvider, err := bootstrap.initializeObservability(context.Background())
+	obsProvider, err := bootstrap.initializeObservability(context.Background(), log)
 	require.NoError(t, err)
 	require.NotNil(t, obsProvider)
 
@@ -421,10 +418,10 @@ observability:
 	log := logger.New("info", false)
 
 	// Create bootstrap helper
-	bootstrap := newAppBootstrap(cfg, log, &Options{})
+	bootstrap := newAppBootstrap(cfg, &Options{})
 
 	// Initialize observability
-	obsProvider, err := bootstrap.initializeObservability(context.Background())
+	obsProvider, err := bootstrap.initializeObservability(context.Background(), log)
 	require.NoError(t, err)
 	require.NotNil(t, obsProvider)
 
@@ -504,10 +501,10 @@ observability:
 	log := logger.New("info", false)
 
 	// Create bootstrap helper
-	bootstrap := newAppBootstrap(cfg, log, &Options{})
+	bootstrap := newAppBootstrap(cfg, &Options{})
 
 	// Initialize observability
-	obsProvider, err := bootstrap.initializeObservability(context.Background())
+	obsProvider, err := bootstrap.initializeObservability(context.Background(), log)
 	require.NoError(t, err)
 	require.NotNil(t, obsProvider)
 
@@ -564,10 +561,10 @@ debug:
 	log := logger.New("info", false)
 
 	// Create bootstrap helper
-	bootstrap := newAppBootstrap(cfg, log, &Options{})
+	bootstrap := newAppBootstrap(cfg, &Options{})
 
 	// Initialize observability (should fallback to noop provider)
-	obsProvider, err := bootstrap.initializeObservability(context.Background())
+	obsProvider, err := bootstrap.initializeObservability(context.Background(), log)
 	require.NoError(t, err)
 	require.NotNil(t, obsProvider, "Should return noop provider when config is missing")
 
@@ -603,9 +600,9 @@ observability:
     batch:
       size: ""
 `)
-		bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+		bootstrap := newAppBootstrap(cfg, &Options{})
 
-		provider, err := bootstrap.initializeObservability(context.Background())
+		provider, err := bootstrap.initializeObservability(context.Background(), logger.New("info", false))
 
 		require.Error(t, err)
 		assert.Nil(t, provider, "a caller must not receive a silently degraded provider")
@@ -621,14 +618,14 @@ app:
 server:
   port: 8080
 `)
-		bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+		bootstrap := newAppBootstrap(cfg, &Options{})
 		constructed := false
 		bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
 			constructed = true
 			return observability.MustNewProvider(&observability.Config{Enabled: false}), nil
 		}
 
-		provider, err := bootstrap.initializeObservability(context.Background())
+		provider, err := bootstrap.initializeObservability(context.Background(), logger.New("info", false))
 
 		require.NoError(t, err)
 		require.NotNil(t, provider)
@@ -645,9 +642,9 @@ app:
 server:
   port: 8080
 `)
-		bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+		bootstrap := newAppBootstrap(cfg, &Options{})
 
-		provider, err := bootstrap.initializeObservability(context.Background())
+		provider, err := bootstrap.initializeObservability(context.Background(), logger.New("info", false))
 
 		require.NoError(t, err)
 		require.NotNil(t, provider)
@@ -693,14 +690,14 @@ func TestInitializeObservabilityFailsOnRejectedConfig(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := loadConfigFromYAML(t, observabilityYAML(true, tt.keys))
-			bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+			bootstrap := newAppBootstrap(cfg, &Options{})
 			constructed := false
 			bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
 				constructed = true
 				return &testObservabilityProvider{}, nil
 			}
 
-			provider, err := bootstrap.initializeObservability(context.Background())
+			provider, err := bootstrap.initializeObservability(context.Background(), logger.New("info", false))
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.ErrorContains(t, err, "observability configuration is invalid")
@@ -738,13 +735,13 @@ func TestInitializeObservabilityIgnoresRejectedValueOutsideAnEnabledSignal(t *te
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := loadConfigFromYAML(t, tt.yaml)
-			bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+			bootstrap := newAppBootstrap(cfg, &Options{})
 			want := &testObservabilityProvider{}
 			bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
 				return want, nil
 			}
 
-			got, err := bootstrap.initializeObservability(context.Background())
+			got, err := bootstrap.initializeObservability(context.Background(), logger.New("info", false))
 
 			require.NoError(t, err)
 			assert.Same(t, want, got)
@@ -792,12 +789,12 @@ func TestInitializeObservabilityWarnsOnAttemptTimeoutOverrun(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := loadConfigFromYAML(t, observabilityYAML(!tt.disabled, tt.keys))
 			rec := &recLogger{}
-			bootstrap := newAppBootstrap(cfg, rec, &Options{})
+			bootstrap := newAppBootstrap(cfg, &Options{})
 			bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
 				return &testObservabilityProvider{}, nil
 			}
 
-			_, err := bootstrap.initializeObservability(context.Background())
+			_, err := bootstrap.initializeObservability(context.Background(), rec)
 			require.NoError(t, err)
 
 			got := rec.linesWith(overrunMsg)
@@ -851,7 +848,7 @@ observability:
     name: budget-test
 `)
 
-	bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+	bootstrap := newAppBootstrap(cfg, &Options{})
 	bootstrap.newProvider = func(ctx context.Context, c *observability.Config) (observability.Provider, error) {
 		gotCtx = ctx
 		gotCfg = c
@@ -859,7 +856,7 @@ observability:
 	}
 
 	start := time.Now()
-	got, err := bootstrap.initializeObservability(context.Background())
+	got, err := bootstrap.initializeObservability(context.Background(), logger.New("info", false))
 	require.NoError(t, err)
 
 	assert.Same(t, want, got, "the provider returned by the seam should be installed verbatim")
@@ -904,7 +901,7 @@ observability:
 `)
 
 	var gotCtx context.Context
-	bootstrap := newAppBootstrap(cfg, logger.New("info", false), &Options{})
+	bootstrap := newAppBootstrap(cfg, &Options{})
 	bootstrap.newProvider = func(ctx context.Context, _ *observability.Config) (observability.Provider, error) {
 		gotCtx = ctx
 		return &testObservabilityProvider{}, nil
@@ -913,7 +910,7 @@ observability:
 	parent, cancel := context.WithCancel(context.Background())
 	cancel() // cancel the parent BEFORE construction
 
-	_, err := bootstrap.initializeObservability(parent)
+	_, err := bootstrap.initializeObservability(parent, logger.New("info", false))
 	require.NoError(t, err)
 
 	require.NotNil(t, gotCtx, "seam must receive a non-nil context")
@@ -953,12 +950,12 @@ observability:
 `)
 
 	mockLog := &mockLogger{}
-	bootstrap := newAppBootstrap(cfg, mockLog, &Options{})
+	bootstrap := newAppBootstrap(cfg, &Options{})
 	bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
 		return nil, errors.New("exporter dial failed")
 	}
 
-	got, err := bootstrap.initializeObservability(context.Background())
+	got, err := bootstrap.initializeObservability(context.Background(), mockLog)
 	require.NoError(t, err)
 
 	require.NotNil(t, got, "a no-op provider must be installed on constructor error")
@@ -1066,7 +1063,7 @@ func TestWarnIfDatabaseAbsent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := &recLogger{}
 
-			(&appBootstrap{cfg: &config.Config{}, log: rec}).warnIfDatabaseAbsent(tt.database)
+			warnIfDatabaseAbsent(rec, tt.database)
 
 			var got []recEvent
 			for _, e := range rec.events {
@@ -1120,7 +1117,7 @@ func TestDependenciesWarnsFromTheDatabaseRow(t *testing.T) {
 				},
 			}
 
-			bundle, err := newAppBootstrap(cfg, rec, opts).dependencies(context.Background())
+			bundle, err := newAppBootstrap(cfg, opts).dependencies(context.Background(), rec)
 			require.NoError(t, err)
 			t.Cleanup(func() { (&Builder{bundle: bundle}).closeBundleManagers() })
 
@@ -1148,7 +1145,7 @@ func TestDependenciesChoosesTheProviderFromThePlan(t *testing.T) {
 			cfg.Multitenant.Enabled = tt.multitenant
 			cfg.Messaging.Tenancy = tt.tenancy
 
-			bundle, err := newAppBootstrap(cfg, logger.New("error", false), nil).dependencies(context.Background())
+			bundle, err := newAppBootstrap(cfg, nil).dependencies(context.Background(), logger.New("error", false))
 			require.NoError(t, err)
 			t.Cleanup(func() { (&Builder{bundle: bundle}).closeBundleManagers() })
 
@@ -1221,7 +1218,7 @@ func TestDependenciesClosesManagersOnCacheConstructionFailure(t *testing.T) {
 			return testmocks.NewMockAMQPClient()
 		},
 	}
-	b := newAppBootstrap(cfg, logger.New("error", false), opts)
+	b := newAppBootstrap(cfg, opts)
 
 	var gotDB *database.DbManager
 	var gotMsg *messaging.Manager
@@ -1232,7 +1229,7 @@ func TestDependenciesClosesManagersOnCacheConstructionFailure(t *testing.T) {
 		closeManagersOnDependencyError(db, msg) // exercise the real Close path too
 	}
 
-	bundle, err := b.dependencies(context.Background())
+	bundle, err := b.dependencies(context.Background(), logger.New("error", false))
 	require.Error(t, err)
 	assert.Nil(t, bundle)
 	require.Equal(t, 1, closeCalls, "the fail-closed cache path must close the already-built managers exactly once")
