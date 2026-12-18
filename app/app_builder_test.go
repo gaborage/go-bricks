@@ -1082,13 +1082,15 @@ func TestAppBuilderWarnsOnQueryParameterLogging(t *testing.T) {
 			if tc.expectLog {
 				assert.Equal(t, "warn", event.level)
 				assert.Equal(t,
-					"database.query.log.parameters is enabled: bound parameter values (possible PII/PAN) will be logged verbatim",
+					"database.query.log.parameters is enabled: bound parameter values (possible PII/PAN) will be logged verbatim, "+
+						"and exported with the logs when OTLP log export is on",
 					event.msg)
 			}
 
 			for _, name := range tc.expectNamed {
 				wantMsg := `database.query.log.parameters is enabled for named database "` + name +
-					`": bound parameter values (possible PII/PAN) will be logged verbatim`
+					`": bound parameter values (possible PII/PAN) will be logged verbatim, ` +
+					`and exported with the logs when OTLP log export is on`
 				namedEvent, namedLogged := loggedEvent(rec, wantMsg)
 				require.True(t, namedLogged, "expected named WARN for %q", name)
 				assert.Equal(t, "warn", namedEvent.level)

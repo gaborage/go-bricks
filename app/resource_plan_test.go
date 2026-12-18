@@ -27,6 +27,7 @@ type answeringStore struct {
 	dynamic   bool
 	answers   map[string]error
 	block     bool
+	panics    bool
 	calls     map[string]int
 	remaining map[string]time.Duration
 }
@@ -37,6 +38,9 @@ func (s *answeringStore) ask(ctx context.Context, kind string) error {
 		s.remaining = map[string]time.Duration{}
 	}
 	s.calls[kind]++
+	if s.panics {
+		panic("secrets client is nil")
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		s.remaining[kind] = time.Until(deadline)
 	}

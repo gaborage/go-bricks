@@ -102,6 +102,12 @@ func newRecordingProvider(t *testing.T) (*testObservabilityProvider, *recordingL
 	return &testObservabilityProvider{loggerProvider: lp}, exporter
 }
 
+// noopTelemetry is the telemetry dependencies() receives when OTLP is off: the no-op provider
+// and the logger itself.
+func noopTelemetry(log logger.Logger) telemetry {
+	return telemetry{provider: observability.MustNewProvider(&observability.Config{Enabled: false}), log: log}
+}
+
 // TestEnhanceLoggerWithOTelReturnsAnExportingCopy pins that enhancement never touches the raw
 // logger: the returned logger exports, while a line written by raw afterwards stays out of
 // OTLP. A mutation of raw (the old b.log = enhanced) would also leak raw's lines into OTLP.
@@ -1117,9 +1123,9 @@ func TestDependenciesWarnsFromTheDatabaseRow(t *testing.T) {
 				},
 			}
 
-			bundle, err := newAppBootstrap(cfg, opts).dependencies(context.Background(), rec)
+			bundle, err := newAppBootstrap(cfg, opts).dependencies(context.Background(), noopTelemetry(rec))
 			require.NoError(t, err)
-			t.Cleanup(func() { (&Builder{bundle: bundle}).closeBundleManagers() })
+			t.Cleanup(func() { (&Builder{bundle: bundle}).closeStartupResources() })
 
 			assert.Equal(t, tt.wantWarn, loggedCount(rec, "No database configured"))
 		})
@@ -1145,9 +1151,9 @@ func TestDependenciesChoosesTheProviderFromThePlan(t *testing.T) {
 			cfg.Multitenant.Enabled = tt.multitenant
 			cfg.Messaging.Tenancy = tt.tenancy
 
-			bundle, err := newAppBootstrap(cfg, nil).dependencies(context.Background(), logger.New("error", false))
+			bundle, err := newAppBootstrap(cfg, nil).dependencies(context.Background(), noopTelemetry(logger.New("error", false)))
 			require.NoError(t, err)
-			t.Cleanup(func() { (&Builder{bundle: bundle}).closeBundleManagers() })
+			t.Cleanup(func() { (&Builder{bundle: bundle}).closeStartupResources() })
 
 			mtProvider, ok := bundle.provider.(*MultiTenantResourceProvider)
 			require.Equal(t, tt.multitenant, ok)
@@ -1229,7 +1235,7 @@ func TestDependenciesClosesManagersOnCacheConstructionFailure(t *testing.T) {
 		closeManagersOnDependencyError(db, msg) // exercise the real Close path too
 	}
 
-	bundle, err := b.dependencies(context.Background(), logger.New("error", false))
+	bundle, err := b.dependencies(context.Background(), noopTelemetry(logger.New("error", false)))
 	require.Error(t, err)
 	assert.Nil(t, bundle)
 	require.Equal(t, 1, closeCalls, "the fail-closed cache path must close the already-built managers exactly once")

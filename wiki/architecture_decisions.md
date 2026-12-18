@@ -3367,6 +3367,26 @@ costs either route its batch, and one shutdown drain where there were two.
 
 ---
 
+### [ADR-194: Telemetry Starts Before the Resource Managers](adr_194_startup_telemetry_before_managers.md)
+
+**Date:** 2026-12-18 | **Status:** Accepted | **Breaking:** no; the resource managers' lines, and those of every logger they hand down, now reach OTLP (a silent behavior change)
+
+The dependency step built the database, messaging and cache managers before it started the
+observability provider. The enhanced logger is a copy, so the managers, and the AMQP client, the
+consumer registry, the database connection, the cache connector wrapper and any custom connector
+they hand a logger to, kept the stdout-only logger. None of their lines reached OTLP, including
+ADR-192's per-message action records. Telemetry now starts first, inside `ResolveDependencies`.
+The bootstrap holds no logger, so `dependencies` and `coreComponents` take the enhanced logger as
+an argument, and the wrong order no longer compiles. The Builder owns the provider until `Build`
+returns an App and shuts it down on every startup abort, then returns the raw logger. The shutdown
+order (ADR-029) is unchanged, so with `logs.disablestdout: true` the managers' close lines reach
+no sink. See [migrations.md](migrations.md) `[C75.30]`.
+
+**Key Benefits:** manager, query tracking and consumed-message lines reach OTLP like the rest of
+the framework, and a failed startup no longer leaks a provider.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4208,7 +4228,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-193) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-194) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 
