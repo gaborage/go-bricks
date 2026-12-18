@@ -28,13 +28,13 @@ type Builder struct {
 	bundle    *dependencyBundle
 	app       *App
 
-	// rawLogger is the stdout-only logger CreateLogger built. Build returns it on failure,
-	// because the provider behind the enhanced logger is shut down by then and, in
-	// OTLP-only mode, the enhanced logger would print nowhere.
+	// rawLogger is the stdout-only logger CreateLogger built. Build returns it after a failure
+	// that shut the provider down, because in OTLP-only mode the enhanced logger would then
+	// print nowhere.
 	rawLogger logger.Logger
-	// provider is the observability provider ResolveDependencies started. The Builder owns
-	// it until Build returns an App, and closeStartupResources shuts it down on every
-	// failure in between; nil before it starts and after it is shut down.
+	// provider is the observability provider ResolveDependencies started. The Builder holds
+	// it until Build returns an App or closeStartupResources releases it (ADR-194); nil
+	// before it starts and after either.
 	provider observability.Provider
 
 	// State tracking
@@ -554,7 +554,7 @@ func (b *Builder) buildLogger() logger.Logger {
 // pre-initialization, a failed dependencies call, or an incomplete hand-driven chain. Build
 // returns (nil, log, err) there, so no App is ever assembled and its close phase never runs:
 // a host that retries app.New after a broker outage would otherwise leak one idle-cleanup sweep
-// per manager and one observability provider (with its exporters) per attempt.
+// per manager per attempt.
 //
 // The managers close first, while the enhanced logger still exports, the reverse of
 // App.Shutdown (ADR-029), which has no failure to report. A bundle exists only once

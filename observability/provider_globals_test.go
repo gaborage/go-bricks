@@ -16,15 +16,16 @@ import (
 // RegisterGlobals then publishes exactly the provider's own tracer and meter providers. Not
 // parallel: the globals are process-wide.
 func TestUnpublishedProviderTouchesNoGlobalUntilRegistered(t *testing.T) {
-	prevTP, prevMP := otel.GetTracerProvider(), otel.GetMeterProvider()
+	// Restored, never shut down: otel's default globals delegate once per process to the first
+	// provider installed, so stopping one would silence later tests (see observability/testing).
+	prevTP, prevMP, prevProp := otel.GetTracerProvider(), otel.GetMeterProvider(), otel.GetTextMapPropagator()
 	hostTP, hostMP := sdktrace.NewTracerProvider(), sdkmetric.NewMeterProvider()
 	otel.SetTracerProvider(hostTP)
 	otel.SetMeterProvider(hostMP)
 	t.Cleanup(func() {
 		otel.SetTracerProvider(prevTP)
 		otel.SetMeterProvider(prevMP)
-		_ = hostTP.Shutdown(context.Background())
-		_ = hostMP.Shutdown(context.Background())
+		otel.SetTextMapPropagator(prevProp)
 	})
 	cfg := &Config{
 		Enabled: true,

@@ -18940,12 +18940,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   framework's cache connector wrapper, and the `logger.Logger` a custom
   `Options.DatabaseConnector` or `Options.MessagingClientFactory` receives. Each now writes
   through the same logger as `deps.Logger`: stdout plus OTLP, or OTLP only under
-  `logs.disablestdout: true`. A startup that fails before the managers exist (a resource-plan
-  or cache-config error) now shuts the observability provider down, and `app.New` then returns
-  the stdout-only logger: the provider becomes the process-wide OpenTelemetry tracer and meter
-  provider only once the managers exist, so it was never global. A later failure leaves it
-  running and published, as before. **Unchanged**: every message text, level and field; the
-  sampling rules; the shutdown order (ADR-029); every signature and config key.
+  `logs.disablestdout: true`. **Unchanged**: every message text, level and field; the sampling
+  rules; the shutdown order (ADR-029); when the provider becomes the process-wide OpenTelemetry
+  tracer and meter provider (once the managers exist), and what a failed startup leaves behind
+  for a retry; every signature and config key.
 - before: on v0.74.0 the managers were built before the provider started and kept the
   stdout-only logger, so none of these lines reached OTLP. This held for [C75.28]'s action
   records too: until this change they reached stdout only, whatever the sampling rate.
