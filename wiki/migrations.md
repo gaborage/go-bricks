@@ -18975,10 +18975,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   outside development on every database that sets it, or make sure the log backend may hold bind
   values; and check that a custom connector logs nothing through its logger that should not leave
   the process.
-- verify: with OTLP log export on, run the check for each branch that matched; where
-  `log.level` is `fatal` or `panic`, which write neither the INFO nor the ERROR lines below,
-  lower it to `error` for the check. A classic-lane consumer: consume one message and expect its
-  `Message processed successfully` line in the log backend with `log.type: action`; under
+- verify: with OTLP log export on, run the check for each branch that matched. Each check
+  expects one line in the backend, so first make sure that line is written and exported:
+  `log.level` must admit its level, and an INFO or DEBUG line other than an action record
+  exports only under an `observability.logs.samplingrate` above 0.0 (or probe with a WARN or ERROR line).
+  A classic-lane consumer: consume one message and expect its `Message processed successfully`
+  line in the log backend with `log.type: action`; under
   `log.level: warn` or `error`, which write no success line, make one handler fail on purpose and
   expect its failure line with `log.type: action` and `result_code: ERROR`; run either with any
   needle masking `log.type` removed ([C75.28]). A service with a database: run a query that
