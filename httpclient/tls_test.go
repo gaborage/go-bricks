@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -600,12 +601,7 @@ func TestClientTLSMutualAuthentication(t *testing.T) {
 		before := hits.Load()
 		_, reqErr := get(t, cfg)
 		require.Error(t, reqErr)
-		// The alert reaches the client either directly (its text kept) or under a net/http
-		// wrapper whose text the client withholds (ADR-191), depending on whether the read or
-		// the write side sees it first; the chain still carries the TLS stack's OpError.
-		var alertErr *net.OpError
-		require.ErrorAs(t, reqErr, &alertErr)
-		assert.Equal(t, "remote error", alertErr.Op, "the server must reject us with a TLS alert")
+		requireHandshakeRejected(t, reqErr, "")
 		assert.NotContains(t, reqErr.Error(), "x509:", "must not be a local server-cert verification failure")
 		assert.Equal(t, before, hits.Load(), "a rejected handshake must not reach the handler")
 	})
@@ -654,9 +650,29 @@ func TestClientTLSMutualAuthentication(t *testing.T) {
 		before := hits.Load()
 		_, reqErr := get(t, cfg)
 		require.Error(t, reqErr)
-		assert.Contains(t, reqErr.Error(), "remote error: tls: unknown certificate authority")
+		requireHandshakeRejected(t, reqErr, "tls: unknown certificate authority")
 		assert.Equal(t, before, hits.Load(), "a rejected handshake must not reach the handler")
 	})
+}
+
+// requireHandshakeRejected asserts that the server refused the client's certificate during the
+// handshake. Under TLS 1.3 the client finishes its side first, so the refusal surfaces on its
+// first read or write, in one of three shapes depending on timing: the TLS alert returned
+// directly, the alert under a net/http wrapper whose text the client withholds (ADR-191), or a
+// reset when the server's close lands before the alert is read. The chain is searched by type,
+// never by text. wantAlert, when set, is checked against the alert's own text.
+func requireHandshakeRejected(t *testing.T, err error, wantAlert string) {
+	t.Helper()
+	var opErr *net.OpError
+	require.ErrorAs(t, err, &opErr, "a handshake refusal surfaces as a network error")
+	if opErr.Op == "remote error" {
+		if wantAlert != "" {
+			assert.Contains(t, opErr.Err.Error(), wantAlert)
+		}
+		return
+	}
+	assert.True(t, errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE),
+		"the server must reject us with a TLS alert or by resetting the connection, got %T op %q", opErr.Err, opErr.Op)
 }
 
 // TestTLSConfigCarriesMaterialPerClause pins every || clause of
