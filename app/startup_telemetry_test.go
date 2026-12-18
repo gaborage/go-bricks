@@ -406,3 +406,19 @@ func TestStartTelemetryShutsTheProviderDownWhenEnhancementPanics(t *testing.T) {
 	assert.Panics(t, func() { _, _ = b.startTelemetry(context.Background(), logger.New("info", true)) })
 	assert.Equal(t, 1, provider.shutdownCalls)
 }
+
+// TestResolveDependenciesSpendsTheBuilderWhenTelemetryPanics pins that a panic inside
+// startTelemetry (the pretty-mode fail-fast) also leaves the sticky error, so a recovering caller
+// cannot resolve again.
+func TestResolveDependenciesSpendsTheBuilderWhenTelemetryPanics(t *testing.T) {
+	provider, _ := newRecordingProvider(t)
+	builder := bootstrappedBuilder(t, loadConfigFromYAML(t, startupTelemetryYAML), stubConnectorOptions(), provider)
+	builder.logger = logger.New("info", true)
+
+	assert.Panics(t, func() { builder.ResolveDependencies() })
+	require.EqualError(t, builder.Error(), "dependency resolution panicked")
+	assert.Equal(t, 1, provider.shutdownCalls, "startTelemetry releases its own provider")
+
+	builder.ResolveDependencies()
+	assert.Equal(t, 1, provider.shutdownCalls, "a recovered panic must not start telemetry again")
+}

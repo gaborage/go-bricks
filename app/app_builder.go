@@ -250,18 +250,9 @@ func (b *Builder) ResolveDependencies() *Builder {
 
 	// Telemetry starts first, inside this step, so no resource manager can be built with the
 	// stdout-only logger: dependencies takes the enhanced logger as an argument (ADR-194).
-	ctx := context.Background()
-	tel, err := b.bootstrap.startTelemetry(ctx, b.logger)
-	if err != nil {
-		b.err = fmt.Errorf("dependency resolution failed: %w", err)
-		return b
-	}
-	b.rawLogger = b.logger
-	b.provider = tel.provider
-
-	// A panic inside dependencies (a consumer's ResourceSource, a connector) would otherwise strand
-	// the provider it started, which no global references yet; b.err keeps a recovering caller
-	// from driving the chain on.
+	// A panic in either step (the pretty-mode fail-fast, a consumer's ResourceSource, a connector)
+	// sets b.err, so a recovering caller cannot drive the chain on, and releases a started
+	// provider no global references yet (startTelemetry releases its own on a panic).
 	returned := false
 	defer func() {
 		if !returned {
@@ -269,6 +260,16 @@ func (b *Builder) ResolveDependencies() *Builder {
 			b.closeStartupResources()
 		}
 	}()
+	ctx := context.Background()
+	tel, err := b.bootstrap.startTelemetry(ctx, b.logger)
+	if err != nil {
+		returned = true
+		b.err = fmt.Errorf("dependency resolution failed: %w", err)
+		return b
+	}
+	b.rawLogger = b.logger
+	b.provider = tel.provider
+
 	bundle, err := b.bootstrap.dependencies(ctx, tel)
 	returned = true
 	if err != nil {
