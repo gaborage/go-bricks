@@ -18915,19 +18915,22 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   classic lane, and every log query, alert or runbook that reads a resource manager's line
   (`No database configured`, `Created AMQP client for key`, `Closing <name> database connection`,
   `AMQP client closed`, a slow or failed query line) from stdout.
-- gate: match = OTLP log export on (`observability.enabled: true` with
-  `observability.logs.enabled` unset or true) and any of: `logs.disablestdout: true` where an
+- gate: match = a host that retries `app.New` in the same process after a failed startup and
+  reads its database, AMQP or cache metrics, with `observability.enabled: true` (log export on or
+  off); or OTLP log export on (`observability.enabled: true` with `observability.logs.enabled`
+  unset or true) and any of: `logs.disablestdout: true` where an
   alert, query or runbook reads a manager line from stdout; a service consuming enough classic
   messages for one exported action record each to matter in OTLP volume or cost, or a service
   with a high slow-query rate or a flapping broker; a root, named (`databases.<name>`) or tenant
   (`multitenant.tenants.<id>.database`) database, or one a custom `Options.ResourceSource`
-  returns, with `query.log.parameters: true`; or a custom `Options.DatabaseConnector` or
+  returns, with `query.log.parameters: true`; SQL that embeds a sensitive literal (an email, a
+  name, an account number) in the statement text instead of binding it, since a slow or failed
+  query's line now carries that text to the backend; or a custom `Options.DatabaseConnector` or
   `Options.MessagingClientFactory` that logs through the logger it receives (a custom
-  `Options.CacheConnector` takes no logger, so only the framework's own cache lines move); or a
-  host that retries `app.New` in the same process after a failed startup and reads its database,
-  AMQP or cache metrics.
-  no-match = log export off, observability fell back to the no-op provider (startup WARN
-  `Failed to initialize observability, using no-op provider`), or none of those applies.
+  `Options.CacheConnector` takes no logger, so only the framework's own cache lines move).
+  no-match = observability off or fallen back to the no-op provider (startup WARN
+  `Failed to initialize observability, using no-op provider`), log export off with no
+  in-process retry, or none of those applies.
 - scope: the logger the resource manager factory and the managers it builds are given (the
   factory's own lines, such as the `No database configured` WARN, included), and every logger they
   hand down:
@@ -18961,8 +18964,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   process keeps recording the database, AMQP and cache metrics into the first attempt's stopped
   provider (each package binds its meter once per process); before, that provider leaked and
   kept exporting them.
-- apply: move a stdout reader of a manager line to the log backend, keeping in mind that INFO
-  lines are sampled there; budget one OTLP record per classic consumed message, or add a backend
+- apply: for a stdout reader of a manager INFO line under `logs.disablestdout: true`, either
+  keep stdout on or raise `observability.logs.samplingrate` until the backend receives the lines
+  it needs (at 0.0 they reach neither sink, see after); move a reader of a WARN or ERROR line to
+  the log backend; bind sensitive values as parameters instead of embedding them in SQL, or make
+  sure the log backend may hold the statement text; budget one OTLP record per classic consumed message, or add a backend
   drop rule or set `log.level: warn` to stop the success records; turn `query.log.parameters` off
   outside development on every database that sets it, or make sure the log backend may hold bind
   values; check that a custom connector logs nothing through its logger that should not leave the

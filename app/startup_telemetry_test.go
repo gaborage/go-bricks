@@ -235,6 +235,12 @@ func TestStartupFailureShutsTheProviderDown(t *testing.T) {
 			assert.Nil(t, app)
 			assert.Equal(t, 1, provider.shutdownCalls, "the provider must be shut down exactly once")
 			assert.Same(t, raw, log, "Build must return the raw logger once the provider is down")
+
+			// The failure sticks: driving the chain on cannot assemble an App over the
+			// resources just released.
+			again, _, againErr := builder.CreateApp().Build()
+			require.ErrorContains(t, againErr, tt.wantErr)
+			assert.Nil(t, again)
 		})
 	}
 }

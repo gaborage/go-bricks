@@ -514,9 +514,11 @@ func (b *Builder) Build() (*App, logger.Logger, error) {
 
 	if b.app == nil {
 		// A hand-driven chain that resolved dependencies but never built the app
-		// strands the same managers and provider as an error does.
+		// strands the same managers and provider as an error does. The error sticks, so a
+		// later CreateApp().Build() cannot assemble an App over the closed managers.
+		b.err = errors.New("app building incomplete")
 		b.closeStartupResources()
-		return nil, b.buildLogger(), errors.New("app building incomplete")
+		return nil, b.buildLogger(), b.err
 	}
 
 	return b.app, b.buildLogger(), nil
