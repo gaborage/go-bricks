@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -671,8 +672,30 @@ func requireHandshakeRejected(t *testing.T, err error, wantAlert string) {
 		}
 		return
 	}
-	assert.True(t, errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE),
+	assert.True(t, isConnReset(err),
 		"the server must reject us with a TLS alert or by resetting the connection, got %T op %q", opErr.Err, opErr.Op)
+}
+
+// Windows reports a peer reset as its own socket codes, which the portable syscall constants
+// there do not match: WSAECONNABORTED and WSAECONNRESET.
+const (
+	wsaeConnAborted syscall.Errno = 10053
+	wsaeConnReset   syscall.Errno = 10054
+)
+
+// isConnReset reports a connection the peer reset or closed under a pending write.
+func isConnReset(err error) bool {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE:
+		return true
+	case wsaeConnAborted, wsaeConnReset:
+		return runtime.GOOS == "windows"
+	}
+	return false
 }
 
 // TestTLSConfigCarriesMaterialPerClause pins every || clause of
