@@ -72,15 +72,21 @@ func probeRunConfig(probePort int) *config.Config {
 // rather than on the judgment.
 func awaitReadyCommit(t *testing.T, srv *server.Server) {
 	t.Helper()
+	awaitReadyCommitOrExit(t, srv, nil, probeRunDeadline)
+}
 
-	require.Eventually(t, func() bool {
-		select {
-		case <-srv.ReadyCh():
-			return true
-		default:
-			return false
-		}
-	}, probeRunDeadline, 10*time.Millisecond, "the server never committed readiness")
+// awaitReadyCommitOrExit is awaitReadyCommit for a server Run is serving: it fails the test
+// with Run's error as soon as done delivers, rather than waiting out deadline. A nil done
+// never delivers.
+func awaitReadyCommitOrExit(t *testing.T, srv *server.Server, done <-chan error, deadline time.Duration) {
+	t.Helper()
+	select {
+	case <-srv.ReadyCh():
+	case err := <-done:
+		t.Fatalf("Run returned before the server committed readiness: %v", err)
+	case <-time.After(deadline):
+		t.Fatal("the server never committed readiness")
+	}
 }
 
 // probeRunClient keeps each request on its own connection, so no idle connection outlives a
@@ -100,9 +106,14 @@ func newProbeRunApp(t *testing.T, cfg *config.Config, srv ServerRunner) (*App, *
 	return a, sig
 }
 
+// runInBackground delivers Run's result once and then closes, so a later non-blocking read
+// still tells that Run has returned after another reader took the result.
 func runInBackground(a *App) <-chan error {
 	done := make(chan error, 1)
-	go func() { done <- a.Run() }()
+	go func() {
+		done <- a.Run()
+		close(done)
+	}()
 	return done
 }
 
@@ -116,10 +127,16 @@ func loggedMsg(t *testing.T, a *App, msg string) bool {
 
 func awaitRun(t *testing.T, done <-chan error) error {
 	t.Helper()
+	return awaitRunWithin(t, done, probeRunDeadline)
+}
+
+// awaitRunWithin is awaitRun with the caller's deadline.
+func awaitRunWithin(t *testing.T, done <-chan error, deadline time.Duration) error {
+	t.Helper()
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(probeRunDeadline):
+	case <-time.After(deadline):
 		t.Fatal("Run did not return")
 		return nil
 	}
