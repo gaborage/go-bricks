@@ -239,6 +239,15 @@ func (b *Builder) ResolveDependencies() *Builder {
 		return b
 	}
 
+	// A second call would start a second provider over the first one's managers. Nothing
+	// is closed here: before Build the first call's resources are still the builder's and
+	// Build's error path releases them; after Build they are the App's, and Build cleared
+	// them from the builder.
+	if b.provider != nil || b.app != nil {
+		b.err = errors.New("dependencies already resolved")
+		return b
+	}
+
 	// Telemetry starts first, inside this step, so no resource manager can be built with the
 	// stdout-only logger: dependencies takes the enhanced logger as an argument (ADR-194).
 	ctx := context.Background()
@@ -521,6 +530,15 @@ func (b *Builder) Build() (*App, logger.Logger, error) {
 		return nil, b.buildLogger(), b.err
 	}
 
+	// The App exists, so startup can no longer abort: only now does its provider become the
+	// process-wide tracer and meter provider (ADR-194). An abort before this point shuts down
+	// a provider no global ever referenced, so a host's own provider survives, and the
+	// instruments otel delegates from the default globals bind to the provider that commits.
+	observability.RegisterGlobals(b.provider)
+	// The App owns its managers and provider from here: a later error on this builder
+	// must not close them.
+	b.bundle = nil
+	b.provider = nil
 	return b.app, b.buildLogger(), nil
 }
 

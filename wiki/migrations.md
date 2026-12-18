@@ -18918,10 +18918,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   a statement that writes a value into its text (`WHERE email = 'a@b.c'`) instead of binding it
   (`WHERE email = $1`); the builder binds every value it is given, so look at `database.Raw`,
   `f.Raw`, `qb.Expr` and the other `// SECURITY: Manual SQL review completed` call sites.
-- gate: match = a host that retries `app.New` in the same process after a failed startup and
-  reads its database, AMQP or cache metrics, with `observability.enabled: true` (log export on or
-  off); or OTLP log export on (`observability.enabled: true` with `observability.logs.enabled`
-  unset or true) and any of: `logs.disablestdout: true` where an
+- gate: match = OTLP log export on (`observability.enabled: true` with
+  `observability.logs.enabled` unset or true) and any of: `logs.disablestdout: true` where an
   alert, query or runbook reads a manager line from stdout; a service consuming enough classic
   messages for one exported action record each to matter in OTLP volume or cost, or a service
   with a high slow-query rate or a flapping broker; a root, named (`databases.<name>`) or tenant
@@ -18932,8 +18930,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `Options.MessagingClientFactory` that logs through the logger it receives (a custom
   `Options.CacheConnector` takes no logger, so only the framework's own cache lines move).
   no-match = observability off or fallen back to the no-op provider (startup WARN
-  `Failed to initialize observability, using no-op provider`), log export off with no
-  in-process retry, or none of those applies.
+  `Failed to initialize observability, using no-op provider`), log export off, or none of
+  those applies.
 - scope: the logger the resource manager factory and the managers it builds are given (the
   factory's own lines, such as the `No database configured` WARN, included), and every logger they
   hand down:
@@ -18943,7 +18941,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `Options.DatabaseConnector` or `Options.MessagingClientFactory` receives. Each now writes
   through the same logger as `deps.Logger`: stdout plus OTLP, or OTLP only under
   `logs.disablestdout: true`. A failed startup now shuts the observability provider down, and
-  `app.New` then returns the stdout-only logger. **Unchanged**: every message text, level and
+  `app.New` then returns the stdout-only logger; the provider becomes the process-wide
+  OpenTelemetry tracer and meter provider only when `app.New` succeeds. **Unchanged**: every message text, level and
   field; the sampling rules; the shutdown order (ADR-029); every signature and config key.
 - before: on v0.74.0 the managers were built before the provider started and kept the
   stdout-only logger, so none of these lines reached OTLP. This held for [C75.28]'s action
@@ -18963,29 +18962,32 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `[]byte` arg is logged as its length, and a JSON-looking string is still needle-walked); spans
   never carry them. At shutdown, the managers close after the provider, so under
   `logs.disablestdout: true` their close lines reach no sink, as the App's own closer lines
-  already did. A failed startup now shuts its provider down, so a retried `app.New` in the same
-  process keeps recording the database, AMQP and cache metrics into the first attempt's stopped
-  provider (each package binds its meter once per process); before, that provider leaked and
-  kept exporting them.
-- apply: for a stdout reader of a manager INFO line under `logs.disablestdout: true`, either
-  keep stdout on or raise `observability.logs.samplingrate` until the backend receives the lines
-  it needs (at 0.0 they reach neither sink, see after); move a reader of a WARN or ERROR line to
+  already did. A span or measurement made through the otel globals while `app.New` runs, after
+  the managers exist (for example during database pre-initialization), is no longer recorded by
+  the App's provider: it is dropped, or goes to a provider the host published itself; before, the provider was published as
+  soon as the managers were built.
+- apply: for a stdout reader of a manager close line under `logs.disablestdout: true`, keep
+  stdout on: the provider has stopped when the managers close, so no sampling rate exports them.
+  For a stdout reader of another manager INFO line there, either keep stdout on or raise
+  `observability.logs.samplingrate` until the backend receives the lines it needs (at 0.0 they
+  reach neither sink, see after); move a reader of a WARN or ERROR line to
   the log backend; bind sensitive values as parameters instead of embedding them in SQL, or make
   sure the log backend may hold the statement text; budget one OTLP record per classic consumed message, or add a backend
   drop rule or set `log.level: warn` to stop the success records; turn `query.log.parameters` off
   outside development on every database that sets it, or make sure the log backend may hold bind
-  values; check that a custom connector logs nothing through its logger that should not leave the
-  process; and restart the process after a failed startup, instead of retrying `app.New` in it,
-  where those metrics matter.
-- verify: with OTLP log export on, consume one message on the classic lane and expect its
-  `Message processed successfully` line in the log backend with `log.type: action`; under
-  `log.level: warn`, which writes no success line, make one handler fail on purpose and expect
-  its failure line with `log.type: action` and `result_code: ERROR`. Run either check with any
-  needle masking `log.type` removed ([C75.28]). With `query.log.parameters: true`, a query with
-  bound values that runs longer than `database.query.slow.threshold` (200ms by default) produces
-  a WARN line in the backend carrying `args`. With `query.log.parameters: false`, a slow query
-  carrying a non-sensitive inline literal (`WHERE status = 'probe'`) produces a WARN line in the
-  backend whose `query` field holds that literal and that has no `args`.
+  values; and check that a custom connector logs nothing through its logger that should not leave
+  the process.
+- verify: with OTLP log export on, run the check for each branch that matched. A classic-lane
+  consumer: consume one message and expect its `Message processed successfully` line in the log
+  backend with `log.type: action`; under `log.level: warn` or `error`, which write no success
+  line, make one handler fail on purpose and expect its failure line with `log.type: action` and
+  `result_code: ERROR`; run either with any needle masking `log.type` removed ([C75.28]). A
+  service with a database (no consumer needed): run a query that fails, such as a select from a
+  table that does not exist, and expect its ERROR line in the backend; ERROR lines are written at
+  every `log.level`. With `query.log.parameters: true`, give that query a bound value and expect
+  the line to carry `args`. For SQL with inline literals, give it a non-sensitive one
+  (`WHERE status = 'probe'`) under `query.log.parameters: false` and expect the line's `query`
+  field to hold it, with no `args`.
 - ref: [ADR-194](adr_194_startup_telemetry_before_managers.md) · `app/bootstrap.go`
   (`startTelemetry`) · `app/app_builder.go` (`ResolveDependencies`, `closeStartupResources`)
 

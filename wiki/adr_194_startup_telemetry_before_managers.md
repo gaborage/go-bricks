@@ -45,7 +45,18 @@ silently.
    provider and its exporters on each attempt. The pretty-mode fail-fast panic fires inside
    `startTelemetry`, now before any manager exists; it is a panic, not an abort, and the provider
    is not shut down on it, as before.
-4. **The shutdown order is unchanged.** `App.Shutdown` still shuts the provider down before the
+4. **The provider is published only when `Build` returns an App.** It is built with
+   `observability.NewUnpublishedProviderWithContext`, which leaves `otel.GetTracerProvider`,
+   `otel.GetMeterProvider` and the global propagator as they were; `Build` calls
+   `observability.RegisterGlobals` once the App exists, the point after which startup can no
+   longer abort. An abort therefore shuts down a provider no global ever referenced: a host's own
+   provider stays published, and the instruments otel delegates from its default globals (the
+   database, AMQP, cache and HTTP client meters bind through them once per process) bind to the
+   provider of the attempt that succeeds, so in a process that still has otel's default globals a
+   host that retries `app.New` loses no metrics. The
+   Builder hands the managers and the provider to the App at that point, and a second
+   `ResolveDependencies` on the same Builder is refused without starting or closing anything.
+5. **The shutdown order is unchanged.** `App.Shutdown` still shuts the provider down before the
    closers run (ADR-029). With `logs.disablestdout: true`, the managers' close lines
    (`Closing <name> database connection`, `AMQP client closed`) are written after the logger
    provider stops, so no sink receives them. The App's own closer lines already behaved this way.
@@ -77,11 +88,11 @@ enforced by the function signatures instead of a convention.
   never carry them.
 - The startup WARN `database.query.log.parameters is enabled` now also says the values are
   exported with the logs when OTLP log export is on.
-- A host that retries `app.New` after a failed startup loses the database, AMQP and cache
-  metrics for the rest of the process: those packages bind their meter once per process to the
-  global provider of the first attempt that reached them, and that provider is now shut down
-  instead of leaked. A process that builds a second App after shutting the first down already
-  lost them the same way.
+- A span or measurement made through the otel globals while `app.New` runs, after the managers
+  exist (for example during database pre-initialization), is no longer recorded: before, the
+  provider was published as soon as the managers were built. Where a host already published its
+  own meter provider, a framework meter first used in that window (the database meter, on a
+  pre-initialization query) binds to the host's provider for the rest of the process.
 - An `observability:` section that `Validate` rejects now fails startup before the resource plan
   runs, so it hides a resource-plan or cache-config error that would otherwise have been reported
   first.
@@ -96,6 +107,8 @@ App down. That path is out of scope here.
 ## References
 
 - `app/bootstrap.go`: `startTelemetry`, `dependencies`, `coreComponents`
-- `app/app_builder.go`: `ResolveDependencies`, `closeStartupResources`, `shutdownStartupProvider`
-- `app/startup_telemetry_test.go`: the manager-line, server-line and provider-shutdown tests
+- `app/app_builder.go`: `ResolveDependencies`, `Build`, `closeStartupResources`, `shutdownStartupProvider`
+- `observability/provider.go`: `NewUnpublishedProviderWithContext`, `RegisterGlobals`
+- `app/startup_telemetry_test.go`: the manager-line, server-line, provider-shutdown, global
+  publication and second-resolution tests
 - [migrations.md](migrations.md) `[C75.30]`

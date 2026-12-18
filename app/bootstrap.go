@@ -24,8 +24,9 @@ type appBootstrap struct {
 	opts *Options
 
 	// newProvider constructs the observability provider under the supplied
-	// context. Defaults to observability.NewProviderWithContext; overridable
-	// in tests to drive the startup-budget timeout path deterministically.
+	// context. Defaults to observability.NewUnpublishedProviderWithContext: Build
+	// publishes the globals only once the App exists (ADR-194). Overridable in tests
+	// to drive the startup-budget timeout path deterministically.
 	newProvider func(context.Context, *observability.Config) (observability.Provider, error)
 
 	// closeManagers stops dbManager/messagingManager's idle-cleanup sweeps when a later
@@ -299,7 +300,7 @@ func (b *appBootstrap) initializeObservability(startupCtx context.Context, log l
 	budget := b.cfg.App.Startup.Observability
 	construct := b.newProvider
 	if construct == nil {
-		construct = observability.NewProviderWithContext
+		construct = observability.NewUnpublishedProviderWithContext
 	}
 	ctx := startupCtx
 	if budget > 0 {
