@@ -314,6 +314,99 @@ never carries the header's value, and is never retried. A downgrade hop without 
 redirects (`httpclient: stopped after 10 redirects`). A caller's `CheckRedirect` governs
 entirely and is not chained with this one; the caller's client is never mutated (ADR-129).
 
+The same policy drops the `Referer` header net/http derives on a followed redirect. net/http
+sets it to the previous URL, path and query included, so the next host would receive whatever
+the request's path carried. A `Referer` the caller set on the request is kept on every hop.
+Under a caller's own `CheckRedirect` net/http's behavior is unchanged (ADR-191).
+
+### Outbound URL rendering
+
+A request path is caller data: an account number or a token in `GET /accounts/<number>` must not
+reach a log store, a trace backend or an error reporter through the client. Every sink the
+client owns renders an outbound URL as its scheme and authority followed by `/REDACTED`, from
+the request the client sent (ADR-191). No option turns this off.
+
+| Sink | Rendering |
+| --- | --- |
+| `url` field of the `REST client request` line (INFO and DEBUG) | `https://api.example.com/REDACTED` |
+| Spans | no `url.path`; `server.address`, `server.port`, `url.scheme` |
+| Transport error | `network error: request execution failed: Get "https://api.example.com/REDACTED": <reason>` |
+| Request-build error | `network error: failed to create HTTP request: parse "REDACTED": invalid URL`, or one of net/url's fixed reasons, such as `net/url: invalid control character in URL` for a stray newline |
+| Body-read error | `network error: failed to read response body: <reason>` |
+
+**Untrusted authority.** A URL with no host, a scheme other than `http` or `https` (none
+included), an opaque URL, a port outside 1-65535, an unencoded `@` in its path, query or
+fragment, or a host a request interceptor set by hand that `url.Parse` would not yield (one
+that does not read back as itself, such as one holding userinfo, a path, a space or a port that
+is not digits) renders as the bare `REDACTED`, and its
+spans carry no `server.address`, `server.port` or `url.scheme`. The scheme must be exactly
+`http` or `https`, as `url.Parse` yields it and as net/http's transport compares it: any other,
+however well formed, is text the caller or an interceptor chose, so a client whose own
+`RoundTripper` serves `ws` or `unix` renders `REDACTED` and is told apart by `peer.service`. A
+host `url.Parse` yields is the caller's and renders as written, without the zone of an IPv6
+address, which is free text: `[fe80::1%25eth0]:8443` renders as `[fe80::1]:8443` and
+`server.address` reads `fe80::1`, whoever wrote the zone. Spans, metrics and the returned
+error read the URL as it stood when the attempt was sent, so a response interceptor or a
+`RoundTripper` that rewrites the request's URL afterwards changes none of them. `url.Parse` ends the
+authority at the first `/`, `?` or `#`, so a password holding one of those unencoded leaves password text where
+the host is read, and the `@` left behind is the only mark. A path such as `/users/a@b` has the
+same shape: write the `@` as `%40` to keep the host in the client's telemetry. A withheld
+error reason on such a request ends with the fault, for example `: the request URL has no
+scheme` when the scheme was forgotten.
+
+**Error reasons.** After a redirect, the URL and the reason inside net/http's error belong to
+the peer, so the client never prints that URL and prints a reason only when its text is fixed or
+names an address the caller wrote:
+
+- always: `context.Canceled`, `context.DeadlineExceeded`, `io.EOF`, `io.ErrUnexpectedEOF`,
+  `ErrRedirectDowngrade`, the ten-redirect refusal, `http.ErrSchemeMismatch` and the JOSE
+  plaintext refusal;
+- only when the failing hop is the request's own host: a `*net.OpError` every level of which
+  the network stack wrote (dial and read errnos, DNS verdicts, the I/O deadline, TLS alert
+  names such as `remote error: tls: unknown certificate authority`), unless its text holds a `%`.
+  Network-stack text has one only where it prints an IPv6 zone (the request's own, a
+  proxy's, a local address's or the resolver's own server's) or a host name written with
+  one, so such a reason is withheld.
+
+The address inside a kept dial error is the one the transport dialed: the request's own host,
+or the proxy the transport is configured with. The client compares the
+failing hop's URL with the request's, not the address behind it, so a consumer `RoundTripper`
+that clones the request and dials another address (a sidecar, a pinned IP, a unix socket) owns
+what its dial errors carry: return an error of your own type from such a transport when the
+dialed address must not be printed.
+
+Any other reason reads `transport error detail withheld (<Go types>)`, naming the types of the
+errors that wrote the text, outermost first, or the code of a `*jose.Error`. A TLS record
+error is never printed, because it can hold a number the peer sent. A certificate
+failure is never printed, because its text holds names from the peer's certificate: it reads
+`(*tls.CertificateVerificationError: x509.UnknownAuthorityError)` or `(… x509.HostnameError)`.
+To log the certificate detail, extract it yourself:
+
+```go
+var hostErr x509.HostnameError
+if errors.As(err, &hostErr) {
+    log.Warn().Str("peer", "partner").Msg("certificate does not cover the host")
+}
+```
+
+Match errors with `errors.Is`, `errors.As`, `httpclient.IsErrorType` or
+`Timeout()`, never by text: all four answer from the original error. `errors.As` to `*url.Error`
+is the one exception and yields the rendered error.
+
+**What the client does not cover:**
+
+- error text your own interceptor or `RoundTripper` writes is printed as written, so it must not
+  quote the URL (the error your own `CheckRedirect` returns is the opposite case: it is withheld
+  by type, so give it a sentinel and match it with `errors.Is`);
+- [payload logging](#payload-logging) at DEBUG prints peer headers, a redirect's `Location`
+  included;
+- an inner error you extract with `errors.As`, such as a `*net.OpError` or an x509 error,
+  carries its own text, certificate names included;
+- a value placed in a host name is printed with the host;
+- telemetry exported before the upgrade is not changed.
+
+To tell endpoints of one peer apart, give each group its own client with its own `WithPeerName`.
+
 ### Mutual TLS (client certificates)
 
 `NewClientTLSConfig` turns declarative certificate material into a hardened
@@ -971,10 +1064,9 @@ Set at span start (both Do span and attempt span unless noted):
 | --- | --- |
 | `peer.service` | From `WithPeerName`. Omitted when empty. |
 | `http.request.method` | Canonical uppercase. `"_OTHER"` for non-standard methods. |
-| `server.address` | Hostname from the parsed URL. |
+| `server.address` | Hostname from the parsed URL, without an IPv6 zone. Omitted, with `server.port` and `url.scheme`, when the URL's authority is not trusted ([Outbound URL rendering](#outbound-url-rendering)). |
 | `server.port` | Port from URL, defaulting to 80 (http) or 443 (https). |
 | `url.scheme` | `"http"` or `"https"`. |
-| `url.path` | Path component only — query string and userinfo are not included (`url.URL.Path` already excludes them). Omitted when empty. |
 | `network.protocol.name` | Constant `"http"`. HTTP/1.1 vs HTTP/2 is not distinguished — the OTel-recommended low-cardinality default. |
 | `http.request.resend_count` | **Attempt span only.** Omitted when `0` (first attempt) and always omitted on the parent Do span (which is the rollup, not any single attempt). |
 
@@ -986,7 +1078,7 @@ Set at span end:
 | `http.response.body.size` | Set when response body bytes > 0. |
 | `error.type` | Set on transport error (status 0), on response-build errors, and on the parent Do span for a terminal HTTP-status error (any 4xx, or 5xx after retries are exhausted — classified as `_OTHER`). Does not mirror the duration histogram's `error.type`, which stays empty for any completed roundtrip regardless of status code. |
 
-`url.full` is **never** emitted. Even with userinfo and query-string redaction, paths can still leak (`/users/{secret-token}/...`). Emitting `server.address` + `url.scheme` + `url.path` is sufficient for service-graph slicing without the leakage surface.
+`url.full` and `url.path` are **never** emitted. A path is caller data (`/users/{secret-token}/...`), and the OpenTelemetry HTTP client span conventions do not list `url.path`. `server.address` + `url.scheme` + `peer.service` are sufficient for service-graph slicing ([Outbound URL rendering](#outbound-url-rendering), ADR-191).
 
 ### Span Status Mapping
 
@@ -1056,7 +1148,7 @@ func TestModuleEmitsHTTPSpans(t *testing.T) {
 >
 > **PCI/PII workloads must extend the default sensitive-field list.** The framework ships defaults like `password`, `token`, `api_key`, `authorization`, plus card-data names like `cvv` and `otp`, but bare-PAN-style fields not already covered by the defaults (`pan`, `ssn`, `tax_id`, …) need to be added via `log.sensitivefields` in YAML or `app.Options.LoggerFilterConfig` in code before enabling payload logging — see [observability.md](observability.md#sensitive-data-filtering) for the full field list and customization seams.
 
-By default the client logs only request/response metadata (method, URL, status, elapsed, body size). Debug-level payload logging can be enabled via the builder:
+By default the client logs only request/response metadata (method, the URL's scheme and host, status, elapsed, body size). Debug-level payload logging can be enabled via the builder:
 
 ```go
 client, err := httpclient.NewBuilder(logger).
@@ -1076,5 +1168,7 @@ if err != nil {
 | Everything else (form-urlencoded, binary, multipart, missing/unknown) | Bytes are **not** logged. Instead `body_content_type` and `body_preview_dropped` (byte count) appear in the log. Form-urlencoded bodies often carry credential pairs; multipart and binary blobs are not filterable. |
 
 **JSON parse failure:** If the Content-Type is JSON but the body is malformed (e.g. truncated by `MaxPayloadLogBytes`), `body_content_type` and `body_preview_status: json_parse_failed` are logged instead of raw bytes.
+
+**Peer headers:** with payload logging on, response headers are logged after the sensitive-field filter masks them by name. A redirect response's `Location` is peer-written and can repeat the request's path; add `location` to `log.sensitivefields` to mask it.
 
 **Recommendation:** Keep `WithLogPayloads` disabled in production configs. If you need body inspection in production, log only the specific fields you need at the application layer (before or after the HTTP call) rather than enabling blanket payload logging.

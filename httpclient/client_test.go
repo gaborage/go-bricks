@@ -1386,11 +1386,11 @@ func TestShouldRetryOnErrorPlaintextJOSEResponseIsTerminal(t *testing.T) {
 	c := &client{config: &Config{RetryDelay: 0}}
 	refused := fmt.Errorf("round trip failed: %w", ErrJOSEPlaintextResponse)
 
-	retry, err := c.shouldRetryOnError(context.Background(), refused, 0, 3)
+	retry, err := c.shouldRetryOnError(context.Background(), refused, nil, 0, 3)
 	assert.False(t, retry, "a refused plaintext 2xx must not be re-sent")
 	require.ErrorIs(t, err, ErrJOSEPlaintextResponse)
 
-	retry, err = c.shouldRetryOnError(context.Background(), errors.New("connection reset"), 0, 3)
+	retry, err = c.shouldRetryOnError(context.Background(), errors.New("connection reset"), nil, 0, 3)
 	assert.True(t, retry, "an ordinary transport error under budget still retries")
 	require.NoError(t, err)
 }
@@ -1405,14 +1405,14 @@ func TestExecutionErrorPassesThroughAClientError(t *testing.T) {
 		err: fmt.Errorf("httpclient: read response body: %w", validation),
 	}}
 
-	got := executionError(overCap)
+	got := executionError(overCap, nil)
 	assert.Same(t, validation, got, "the ClientError the chain carries is returned itself")
 	assert.True(t, IsErrorType(got, ValidationError))
 	assert.Equal(t, classifyError(NewNetworkError(errMsgRequestExecutionFailed, overCap)), classifyError(got))
 	assert.Equal(t, errorTypeOther, classifyError(got))
 
 	plain := errors.New("connection reset")
-	got = executionError(plain)
+	got = executionError(plain, nil)
 	assert.True(t, IsErrorType(got, NetworkError), "an error without a ClientError is wrapped as a NetworkError")
 	assert.ErrorIs(t, got, plain)
 }

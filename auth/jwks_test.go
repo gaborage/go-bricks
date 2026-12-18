@@ -603,6 +603,8 @@ func TestJWKSTickIntervalStaysPositive(t *testing.T) {
 func TestJWKSPeerNameFallsBackForAnUnparsableURI(t *testing.T) {
 	assert.Equal(t, "idp.test", jwksPeerName("https://idp.test/jwks.json"))
 	assert.Equal(t, "jwks", jwksPeerName("::not a url::"))
+	assert.Equal(t, "jwks", jwksPeerName("https:///jwks.json"))
+	assert.Equal(t, "fe80::1", jwksPeerName("https://[fe80::1%25eth0]/jwks.json"), "an IPv6 zone is left out")
 }
 
 func TestJWKSResolverKeySetObservationReportsNoStateBeforeTheFirstFetch(t *testing.T) {

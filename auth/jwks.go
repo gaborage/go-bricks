@@ -221,6 +221,27 @@ func newJWKSHTTPClient() *nethttp.Client {
 // errJWKSRedirectRefused reports a redirect the key set fetch will not follow.
 var errJWKSRedirectRefused = errors.New("auth: jwks redirect refused")
 
+// jwksRedirectRefusals are jwksCheckRedirect's refusals, each wrapping
+// errJWKSRedirectRefused. They are values so fetch can report the one that fired in its own
+// words: httpclient names a redirect policy's error by type and does not print its text.
+var (
+	errJWKSRedirectTooManyHops = fmt.Errorf("%w: more than %d hops", errJWKSRedirectRefused, maxJWKSRedirects)
+	errJWKSRedirectNotHTTPS    = fmt.Errorf("%w: scheme is not %s", errJWKSRedirectRefused, schemeHTTPS)
+	errJWKSRedirectForeignHost = fmt.Errorf("%w: host does not match the configured endpoint", errJWKSRedirectRefused)
+
+	jwksRedirectRefusals = []error{errJWKSRedirectTooManyHops, errJWKSRedirectNotHTTPS, errJWKSRedirectForeignHost}
+)
+
+// redirectRefusal returns the jwksCheckRedirect refusal err carries, or nil.
+func redirectRefusal(err error) error {
+	for _, refusal := range jwksRedirectRefusals {
+		if errors.Is(err, refusal) {
+			return refusal
+		}
+	}
+	return nil
+}
+
 // jwksCheckRedirect is the default client's redirect policy: a hop is followed
 // only when it preserves BOTH the original host and the https scheme.
 //
@@ -240,14 +261,14 @@ var errJWKSRedirectRefused = errors.New("auth: jwks redirect refused")
 // WITH its port, so an origin-changing port hop is refused too.
 func jwksCheckRedirect(req *nethttp.Request, via []*nethttp.Request) error {
 	if len(via) > maxJWKSRedirects {
-		return fmt.Errorf("%w: more than %d hops", errJWKSRedirectRefused, maxJWKSRedirects)
+		return errJWKSRedirectTooManyHops
 	}
 	origin := via[0].URL
 	if req.URL.Scheme != schemeHTTPS {
-		return fmt.Errorf("%w: scheme is not %s", errJWKSRedirectRefused, schemeHTTPS)
+		return errJWKSRedirectNotHTTPS
 	}
 	if !strings.EqualFold(req.URL.Host, origin.Host) {
-		return fmt.Errorf("%w: host does not match the configured endpoint", errJWKSRedirectRefused)
+		return errJWKSRedirectForeignHost
 	}
 	return nil
 }
@@ -257,10 +278,15 @@ func jwksCheckRedirect(req *nethttp.Request, via []*nethttp.Request) error {
 // first — so the empty fallback is defensive only.
 func jwksPeerName(uri string) string {
 	parsed, err := url.Parse(uri)
-	if err != nil || parsed.Hostname() == "" {
+	if err != nil {
 		return "jwks"
 	}
-	return parsed.Hostname()
+	// An IPv6 zone is free text, which no telemetry attribute carries (ADR-191).
+	host, _, _ := strings.Cut(parsed.Hostname(), "%")
+	if host == "" {
+		return "jwks"
+	}
+	return host
 }
 
 // errBodyTooLarge reports a key set body past the configured cap.
@@ -504,6 +530,9 @@ func (r *jwksResolver) fetch(ctx context.Context) fetchOutcome {
 		}
 		if isOversizedBody(err) {
 			return fetchOutcome{errType: refreshErrorOversized, err: errBodyTooLarge}
+		}
+		if refusal := redirectRefusal(err); refusal != nil {
+			err = refusal
 		}
 		return fetchOutcome{errType: refreshErrorTransport, err: fmt.Errorf("auth: jwks request failed: %w", err)}
 	}

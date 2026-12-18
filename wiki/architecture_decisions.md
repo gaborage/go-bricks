@@ -4183,6 +4183,29 @@ streams replay). See [migrations.md](migrations.md) `[C72.29]`.
 - **Deprecated**: Superseded by newer decision (see related ADRs)
 - **Superseded**: Replaced by specific ADR (reference provided)
 
+### [ADR-191: Outbound URLs Render as Scheme and Authority Only](adr_191_outbound_urls_render_scheme_and_authority.md)
+
+**Date:** 2026-12-15 | **Status:** Accepted | **Breaking:** silently, the `httpclient` log `url` field reads `scheme://host/REDACTED`, client spans carry no `url.path`, and a returned transport error names the request's own scheme and host and prints its reason only when the reason cannot hold a path
+
+An outbound URL path is caller data: `GET /accounts/<number>` put the number in the INFO
+`REST client request` line, in `url.path` on the call span and each attempt span, and in the text
+of the error a failed request returns. The log filter matches field names and cannot see inside a
+URL. The client now renders an outbound URL as its scheme and authority followed by `/REDACTED`,
+from the request it sent and never from the URL inside net/http's error, which after a redirect
+is the peer's. A URL whose authority cannot be trusted (no host, a scheme other than `http` or
+`https`, opaque, a port outside 1-65535, or an unencoded `@` after the authority, the mark of a
+password read as a host) renders as the bare `REDACTED`, and an IPv6 zone is never rendered. A transport or body-read reason is printed only when its text is fixed or names
+an address the caller wrote, which excludes certificate errors, since they print names from
+the peer's certificate; any other prints `transport error detail withheld (<Go types>)`,
+while `errors.Is`, `errors.As`, `Timeout()` and retry classification answer as before. The
+framework redirect policy drops the `Referer` net/http derives from the previous URL. No key
+turns any of this off. The inbound counterpart is ADR-167. See [migrations.md](migrations.md)
+`[C75.25]`, `[C75.26]`, `[C75.27]`.
+
+**Key Benefits:** a value a service places in an outbound path no longer reaches its log store,
+its trace backend or its error reporters through the client, and a peer can no longer write
+into the client's error text through a redirect.
+
 ### Numbering Policy
 
 ADR numbers (ADR-001 through ADR-193) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.

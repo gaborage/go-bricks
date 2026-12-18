@@ -189,6 +189,8 @@ func TestJWKSResolverFetchKeepsTheRedirectRefusal(t *testing.T) {
 	outcome := r.fetch(context.Background())
 
 	require.ErrorIs(t, outcome.err, errJWKSRedirectRefused)
+	assert.Equal(t, "auth: jwks request failed: auth: jwks redirect refused: host does not match the configured endpoint",
+		outcome.err.Error(), "the refusal is reported in auth's own words, which name no URL")
 	assert.Equal(t, fetchFailure{class: fetchFailureConfiguration, stage: fetchStageRedirect}, classifyFetchFailure(outcome.err))
 }
 

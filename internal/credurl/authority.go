@@ -24,14 +24,16 @@ const AuthorityHint = "percent-encode '/', '?', '#' and '@' in the username and 
 // check's question.
 func CheckAuthority(raw string) error {
 	u, err := url.Parse(raw)
-	if err == nil && hasAtAfterAuthority(u) {
+	if err == nil && HasAtAfterAuthority(u) {
 		return ErrAtAfterAuthority
 	}
 	return nil
 }
 
-// hasAtAfterAuthority reads the escaped forms, never the decoded ones: %40 must stay legal.
-func hasAtAfterAuthority(u *url.URL) bool {
+// HasAtAfterAuthority reports an unencoded '@' in a parsed URL's path, query or fragment,
+// the mark CheckAuthority refuses. It reads the escaped forms, never the decoded ones: %40
+// must stay legal.
+func HasAtAfterAuthority(u *url.URL) bool {
 	return strings.Contains(u.EscapedPath(), "@") || strings.Contains(u.RawQuery, "@") ||
 		strings.Contains(u.EscapedFragment(), "@")
 }

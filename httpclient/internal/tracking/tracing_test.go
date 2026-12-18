@@ -104,7 +104,7 @@ func TestStartHTTPClientSpanSetsBaseAttributes(t *testing.T) {
 	obtest.AssertSpanAttribute(t, &got, "server.address", "api.example.com")
 	obtest.AssertSpanAttribute(t, &got, "server.port", int64(8443))
 	obtest.AssertSpanAttribute(t, &got, "url.scheme", "https")
-	obtest.AssertSpanAttribute(t, &got, "url.path", "/v1/users")
+	assertNoAttribute(t, got.Attributes, "url.path")
 	obtest.AssertSpanAttribute(t, &got, "network.protocol.name", "http")
 	obtest.AssertSpanAttribute(t, &got, "http.request.resend_count", int64(2))
 }
@@ -141,18 +141,16 @@ func TestStartHTTPClientSpanOmitsResendCountWhenZero(t *testing.T) {
 	}
 }
 
-func TestStartHTTPClientSpanOmitsURLPathWhenEmpty(t *testing.T) {
-	tp, cleanup := setupTestTraceProvider(t)
-	defer cleanup()
-
-	u := mustParseURL("https://api.example.com")
-	_, span := StartHTTPClientSpan(context.Background(), &HTTPSpanInfo{Method: "GET", URL: u})
-	span.End()
-
-	got := obtest.NewSpanCollector(t, tp.Exporter).First()
-	for _, kv := range got.Attributes {
-		assert.NotEqualf(t, "url.path", string(kv.Key),
-			"url.path should be omitted when the URL has no path")
+// TestStartHTTPClientSpanNeverSetsURLPath pins that no client span carries url.path: the
+// path is caller data (card numbers, tokens), and semconv's client span table omits it.
+func TestStartHTTPClientSpanNeverSetsURLPath(t *testing.T) {
+	for _, raw := range []string{"https://api.example.com", "https://api.example.com/", "https://api.example.com/accounts/4111111111111111"} {
+		tp, cleanup := setupTestTraceProvider(t)
+		_, span := StartHTTPClientSpan(context.Background(), &HTTPSpanInfo{Method: "GET", URL: mustParseURL(raw)})
+		span.End()
+		got := obtest.NewSpanCollector(t, tp.Exporter).First()
+		assertNoAttribute(t, got.Attributes, "url.path")
+		cleanup()
 	}
 }
 

@@ -2,13 +2,14 @@ package httpclient
 
 import (
 	"errors"
-	"fmt"
 	nethttp "net/http"
 	"strings"
 )
 
 // maxRedirects restates net/http's default cap, which a CheckRedirect replaces.
 const maxRedirects = 10
+
+const headerReferer = "Referer"
 
 // ErrRedirectDowngrade reports a refused redirect from https to http whose next
 // hop would carry Authorization, Cookie or Proxy-Authorization. It is terminal:
@@ -30,9 +31,14 @@ func guardRedirects(c *nethttp.Client) {
 // checkRedirect refuses a hop from https to http that would carry a credential
 // header. net/http copies the headers it forwards onto req before calling
 // CheckRedirect, and forwards them to the same hostname whatever the scheme or port.
+// It also drops the Referer net/http derives from the previous hop's URL (path, query
+// and fragment included), keeping one the caller set on the request.
 func checkRedirect(req *nethttp.Request, via []*nethttp.Request) error {
+	if req.Header.Get(headerReferer) != via[0].Header.Get(headerReferer) {
+		req.Header.Del(headerReferer)
+	}
 	if len(via) >= maxRedirects {
-		return fmt.Errorf("httpclient: stopped after %d redirects", maxRedirects)
+		return errTooManyRedirects
 	}
 	if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" && carriesCredential(req) {
 		return ErrRedirectDowngrade

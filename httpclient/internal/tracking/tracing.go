@@ -21,7 +21,6 @@ const httpTracerName = "go-bricks/httpclient"
 // Span attribute keys not surfaced by the metric attribute constants above.
 const (
 	attrNetworkProtocolName = "network.protocol.name"
-	attrURLPath             = "url.path"
 	attrResponseBodySize    = "http.response.body.size"
 
 	// networkProtocolHTTP is the constant value reported for network.protocol.name.
@@ -48,7 +47,7 @@ type HTTPSpanInfo struct {
 	PeerName string
 	// Method is the HTTP method (canonicalised to uppercase; "_OTHER" for non-standard).
 	Method string
-	// URL provides server.address, server.port, url.scheme, and url.path.
+	// URL provides server.address, server.port and url.scheme; nil omits all three.
 	URL *url.URL
 	// ResendCount is the number of prior attempts (0 = first). Omitted when 0,
 	// and always omitted on the parent "Do" span (the logical rollup).
@@ -189,7 +188,7 @@ func spanName(info *HTTPSpanInfo, method string) string {
 // spanStartAttributes builds the attribute set applied at span start. Per OTel
 // guidance, attributes with unknown values are OMITTED rather than emitted as
 // empty/zero — this keeps "missing" and "empty" distinguishable in trace
-// queries. peer.service, server.address, server.port, url.scheme, url.path,
+// queries. peer.service, server.address, server.port, url.scheme,
 // and http.request.resend_count are each omitted when their source is empty/nil.
 // http.request.method and network.protocol.name are always present because
 // canonicalMethod returns a sentinel ("_OTHER") rather than an empty string
@@ -197,7 +196,7 @@ func spanName(info *HTTPSpanInfo, method string) string {
 func spanStartAttributes(info *HTTPSpanInfo, method string) []attribute.KeyValue {
 	addr, port := serverAddressPort(info.URL)
 	scheme := urlScheme(info.URL)
-	attrs := make([]attribute.KeyValue, 0, 8)
+	attrs := make([]attribute.KeyValue, 0, 7)
 	if info.PeerName != "" {
 		attrs = append(attrs, attribute.String(attrPeerService, info.PeerName))
 	}
@@ -215,20 +214,8 @@ func spanStartAttributes(info *HTTPSpanInfo, method string) []attribute.KeyValue
 	if scheme != "" {
 		attrs = append(attrs, attribute.String(attrURLScheme, scheme))
 	}
-	if p := urlPath(info.URL); p != "" {
-		attrs = append(attrs, attribute.String(attrURLPath, p))
-	}
 	if info.ResendCount > 0 {
 		attrs = append(attrs, attribute.Int(attrHTTPResendCount, info.ResendCount))
 	}
 	return attrs
-}
-
-// urlPath returns the path component of u. url.URL.Path already excludes the
-// query string and userinfo, so this is effectively a nil-safe accessor.
-func urlPath(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	return u.Path
 }

@@ -26,7 +26,6 @@ import (
 
 	"github.com/gaborage/go-bricks/httpclient/internal/tracking"
 	"github.com/gaborage/go-bricks/internal/backoff"
-	"github.com/gaborage/go-bricks/internal/credurl"
 	"github.com/gaborage/go-bricks/jose"
 	"github.com/gaborage/go-bricks/logger"
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
@@ -769,6 +768,8 @@ type responseProcessingContext struct {
 	method       string
 	requestBytes int
 	httpReqURL   *url.URL
+	// sent is the attempt's URL as sent, for the error a failed body read returns.
+	sent *url.URL
 	// attemptSpan is the OTel span opened for this attempt. processHTTPResponse
 	// ends it at the same point it records the per-attempt metric, so the
 	// span and metric carry symmetric status/error attribution.
@@ -787,12 +788,15 @@ func (c *client) Do(ctx context.Context, method string, req *Request) (*Response
 
 	// Pre-extract host + parsed URL once for active_requests + Do-span attributes.
 	// URL parse failures surface in buildRequest, not here — leave addr empty if
-	// parse fails so the attribute is omitted rather than crashing the gauge.
+	// parse fails, or the authority is not trusted, so the attribute is omitted
+	// rather than crashing the gauge.
 	addr := ""
 	var parsedURL *url.URL
 	if parsed, err := url.Parse(req.URL); err == nil {
-		addr = parsed.Hostname()
-		parsedURL = parsed
+		parsedURL = trustedAuthority(parsed)
+	}
+	if parsedURL != nil {
+		addr = parsedURL.Hostname()
 	}
 
 	tracking.IncActiveRequests(ctx, c.config.PeerName, method, addr)
@@ -865,13 +869,19 @@ func (c *client) executeAttempt(
 		return attemptResult{err: err}
 	}
 
+	// The URL as sent, for every sink that runs after the send: a response interceptor
+	// or a RoundTripper can rewrite httpReq.URL. The attempt's span and metrics read it
+	// only when its authority is trusted.
+	sent := sentURL(httpReq.URL)
+	telemetryURL := trustedAuthority(sent)
+
 	// Open the child attempt span as a child of the parent Do span on ctx.
 	// Rebind the request to attemptCtx so the W3C trace-context injection that
 	// follows reflects the attempt span's trace/span IDs.
 	attemptCtx, attemptSpan := tracking.StartHTTPClientSpan(ctx, &tracking.HTTPSpanInfo{
 		PeerName:    c.config.PeerName,
 		Method:      method,
-		URL:         httpReq.URL,
+		URL:         telemetryURL,
 		ResendCount: attempt,
 	})
 	// Panic safety: if anything between this point and the explicit span-end
@@ -914,7 +924,7 @@ func (c *client) executeAttempt(
 		m := tracking.HTTPClientMeasurement{
 			PeerName:     c.config.PeerName,
 			Method:       method,
-			URL:          httpReq.URL,
+			URL:          telemetryURL,
 			StatusCode:   0,
 			ErrorType:    errType,
 			ResendCount:  attempt,
@@ -923,7 +933,7 @@ func (c *client) executeAttempt(
 		}
 		tracking.RecordHTTPClientMetrics(ctx, &m)
 		tracking.EndHTTPClientSpan(attemptSpan, 0, errType, 0, err)
-		return c.handleExecutionError(ctx, err, attempt, maxRetries)
+		return c.handleExecutionError(ctx, err, sent, attempt, maxRetries)
 	}
 
 	respCtx := &responseProcessingContext{
@@ -935,14 +945,15 @@ func (c *client) executeAttempt(
 		attemptStart: attemptStart,
 		method:       method,
 		requestBytes: len(req.Body),
-		httpReqURL:   httpReq.URL,
+		httpReqURL:   telemetryURL,
+		sent:         sent,
 		attemptSpan:  attemptSpan,
 	}
 	return c.processHTTPResponse(ctx, httpReq, httpResp, respCtx)
 }
 
-func (c *client) handleExecutionError(ctx context.Context, err error, attempt, maxRetries int) attemptResult {
-	retry, handledErr := c.handleExecError(ctx, err, attempt, maxRetries)
+func (c *client) handleExecutionError(ctx context.Context, err error, sent *url.URL, attempt, maxRetries int) attemptResult {
+	retry, handledErr := c.handleExecError(ctx, err, sent, attempt, maxRetries)
 	if handledErr != nil {
 		return attemptResult{err: handledErr}
 	}
@@ -959,18 +970,19 @@ func (c *client) handleExecutionError(ctx context.Context, err error, attempt, m
 		}
 		return attemptResult{retry: true, retryReason: reason}
 	}
-	return attemptResult{err: executionError(err)}
+	return attemptResult{err: executionError(err, sent)}
 }
 
 // executionError types a terminal transport error. One that already carries a ClientError
 // — the JOSE transport's over-cap ValidationError, say — returns that ClientError itself;
-// anything else is wrapped as a NetworkError.
-func executionError(err error) error {
+// anything else is wrapped as a NetworkError whose *url.Error names sent, the URL of the
+// attempt, as renderTarget renders it (see redactTransportError).
+func executionError(err error, sent *url.URL) error {
 	var clientErr ClientError
 	if errors.As(err, &clientErr) {
 		return clientErr
 	}
-	return NewNetworkError(errMsgRequestExecutionFailed, credurl.RedactURLErrorIn(err, withheldTransportReason))
+	return NewNetworkError(errMsgRequestExecutionFailed, redactTransportError(err, sent))
 }
 
 func (c *client) processHTTPResponse(
@@ -979,7 +991,7 @@ func (c *client) processHTTPResponse(
 	httpResp *nethttp.Response,
 	respCtx *responseProcessingContext,
 ) attemptResult {
-	resp, err := c.buildResponse(ctx, respCtx.start, respCtx.callCount, httpReq, httpResp)
+	resp, err := c.buildResponse(ctx, respCtx, httpReq, httpResp)
 	if err != nil {
 		// The wire was hit and the server returned a status code, but the response
 		// could not be successfully assembled (interceptor error or body-read failure).
@@ -1061,8 +1073,8 @@ func (c *client) finalizeResponse(ctx context.Context, resp *Response, attempt, 
 }
 
 // handleExecError delegates to shouldRetryOnError and normalizes its results.
-func (c *client) handleExecError(ctx context.Context, err error, attempt, maxRetries int) (bool, error) {
-	cont, herr := c.shouldRetryOnError(ctx, err, attempt, maxRetries)
+func (c *client) handleExecError(ctx context.Context, err error, sent *url.URL, attempt, maxRetries int) (bool, error) {
+	cont, herr := c.shouldRetryOnError(ctx, err, sent, attempt, maxRetries)
 	if herr != nil {
 		return false, herr
 	}
@@ -1081,14 +1093,14 @@ func (c *client) handleBuildRespError(ctx context.Context, err error, attempt, m
 // shouldRetryOnError determines whether to retry after a request execution error
 // and waits with context if appropriate. Returns (true, nil) to retry, or (false, err)
 // when no retry should occur and an error should be propagated.
-func (c *client) shouldRetryOnError(ctx context.Context, err error, attempt, maxRetries int) (bool, error) {
+func (c *client) shouldRetryOnError(ctx context.Context, err error, sent *url.URL, attempt, maxRetries int) (bool, error) {
 	// Terminal: the peer answered 2xx, so it already honored the request. A retry would
 	// re-send it — duplicating any non-idempotent side effect — and the verdict cannot
 	// change, since the JOSE transport refused the response itself, not a transport fault.
 	// A refused redirect downgrade is terminal too: every retry meets the same redirect.
 	if errors.Is(err, ErrJOSEPlaintextResponse) || errors.Is(err, errJOSERejectedSuccess) ||
 		errors.Is(err, ErrRedirectDowngrade) {
-		return false, executionError(err)
+		return false, executionError(err, sent)
 	}
 	if c.isTimeout(err) {
 		if attempt < maxRetries {
@@ -1105,7 +1117,7 @@ func (c *client) shouldRetryOnError(ctx context.Context, err error, attempt, max
 		}
 		return true, nil
 	}
-	return false, executionError(err)
+	return false, executionError(err, sent)
 }
 
 // shouldRetryOnBuildRespError handles errors that occur while building the response
@@ -1319,7 +1331,7 @@ func (c *client) buildRequest(ctx context.Context, method string, req *Request) 
 
 	httpReq, err := nethttp.NewRequestWithContext(ctx, method, req.URL, body)
 	if err != nil {
-		return nil, NewNetworkError("failed to create HTTP request", credurl.RedactURLErrorIn(err, invalidURLReason))
+		return nil, NewNetworkError("failed to create HTTP request", redactInvalidURL(err))
 	}
 
 	c.applyHeaders(httpReq, req)
@@ -1335,7 +1347,9 @@ func (c *client) buildRequest(ctx context.Context, method string, req *Request) 
 }
 
 // buildResponse runs response interceptors, reads body, and builds a Response.
-func (c *client) buildResponse(ctx context.Context, start time.Time, callCount int64, httpReq *nethttp.Request, httpResp *nethttp.Response) (*Response, error) {
+func (c *client) buildResponse(
+	ctx context.Context, respCtx *responseProcessingContext, httpReq *nethttp.Request, httpResp *nethttp.Response,
+) (*Response, error) {
 	defer httpResp.Body.Close()
 
 	if err := c.runResponseInterceptors(ctx, httpReq, httpResp); err != nil {
@@ -1344,17 +1358,17 @@ func (c *client) buildResponse(ctx context.Context, start time.Time, callCount i
 
 	respBody, err := io.ReadAll(httpResp.Body)
 	if err != nil {
-		return nil, NewNetworkError("failed to read response body", err)
+		return nil, NewNetworkError("failed to read response body", safeReason(err, finalHop(httpResp), respCtx.sent))
 	}
 
-	elapsed := time.Since(start)
+	elapsed := time.Since(respCtx.start)
 	return &Response{
 		StatusCode: httpResp.StatusCode,
 		Body:       respBody,
 		Headers:    httpResp.Header,
 		Stats: Stats{
 			ElapsedTime: elapsed,
-			CallCount:   callCount,
+			CallCount:   respCtx.callCount,
 		},
 	}, nil
 }
@@ -1514,32 +1528,14 @@ func logBodyPreview(dbg logger.LogEvent, preview []byte, ct string) logger.LogEv
 	return dbg.Interface("body_preview", m)
 }
 
-// redactURLForLog returns a log-safe string form of u with credentials, the query
-// string, and the fragment removed. Go's (*url.URL).String() emits the userinfo
-// password, the full raw query, and the fragment verbatim — all three routinely carry
-// secrets (API keys, OAuth tokens including implicit-flow tokens returned in the
-// fragment, presigned-URL signatures) — and the "url" log field is not matched by the
-// SensitiveDataFilter, so the redaction must happen here, at the boundary. Only scheme,
-// host, port, and path survive.
-func redactURLForLog(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	redacted := *u            // shallow copy — never mutate the caller's request URL
-	redacted.User = nil       // strip user:pass@ (String() otherwise leaks the password)
-	redacted.RawQuery = ""    // strip ?api_key=...&token=...
-	redacted.Fragment = ""    // strip #access_token=... (OAuth 2.0 implicit grant)
-	redacted.RawFragment = "" // clear the encoded form so String() cannot re-emit it
-	return redacted.String()
-}
-
 // logRequest logs the outgoing request
 func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID string) {
 	// Info-level: only metadata to avoid leaking PII/secrets
+	target := renderTarget(httpReq.URL)
 	infoEvent := c.logger.Info().
 		Str("direction", "outbound").
 		Str("method", httpReq.Method).
-		Str("url", redactURLForLog(httpReq.URL)).
+		Str("url", target).
 		Str("request_id", traceID)
 	if headerCount := len(httpReq.Header); headerCount > 0 {
 		infoEvent.Int("header_count", headerCount)
@@ -1552,13 +1548,13 @@ func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID strin
 	// Optional debug payload logging, gated by config
 	if c.config != nil && c.config.LogPayloads {
 		// Skip field building when the debug event is dropped: this block otherwise
-		// pays a reflective filter walk over the header map (and, here, a second
-		// redactURLForLog). DEBUG is below WarnLevel, so the adapter's
-		// Msg -> trackSeverity hook is a no-op and skipping Msg is safe.
+		// pays a reflective filter walk over the header map. DEBUG is below
+		// WarnLevel, so the adapter's Msg -> trackSeverity hook is a no-op and
+		// skipping Msg is safe.
 		if dbg := c.logger.Debug(); dbg.Enabled() {
 			dbg = dbg.Str("direction", "outbound").
 				Str("method", httpReq.Method).
-				Str("url", redactURLForLog(httpReq.URL)).
+				Str("url", target).
 				Str("request_id", traceID)
 			if len(httpReq.Header) > 0 {
 				// Headers go through logger filter to mask sensitive keys/values

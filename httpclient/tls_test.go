@@ -617,7 +617,10 @@ func TestClientTLSMutualAuthentication(t *testing.T) {
 		before := hits.Load()
 		_, reqErr := get(t, cfg)
 		require.Error(t, reqErr)
-		assert.Contains(t, reqErr.Error(), "x509: certificate signed by unknown authority")
+		assert.Contains(t, reqErr.Error(), "transport error detail withheld (*tls.CertificateVerificationError: x509.UnknownAuthorityError)",
+			"a certificate error is named by type: its text prints names from the peer's certificate")
+		var unknownAuthority x509.UnknownAuthorityError
+		require.ErrorAs(t, reqErr, &unknownAuthority, "the detail stays reachable with errors.As")
 		assert.Equal(t, before, hits.Load(), "a rejected handshake must not reach the handler")
 	})
 

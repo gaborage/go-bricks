@@ -34,6 +34,13 @@ var ErrJOSEPlaintextResponse = errors.New("httpclient: successful response was n
 // request, so the client's retry loop treats a match as terminal (ADR-107).
 var errJOSERejectedSuccess = errors.New("httpclient: JOSE transport rejected a successful response")
 
+// A hand-built JOSETransport with a policy and no Resolver fails every round trip with one
+// of these. Their text is fixed, so the client prints it (reasonIsSafe).
+var (
+	errJOSEOutboundNeedsResolver = errors.New("httpclient: JOSETransport requires a KeyResolver when Outbound is set")
+	errJOSEInboundNeedsResolver  = errors.New("httpclient: JOSETransport requires a KeyResolver when Inbound is set")
+)
+
 // rejectedSuccessError carries errJOSERejectedSuccess beside the refusal without changing
 // its message, so the cause stays matchable with errors.Is and errors.As.
 type rejectedSuccessError struct{ err error }
@@ -226,7 +233,7 @@ func (t *JOSETransport) wrapRequest(req *nethttp.Request) (*nethttp.Request, err
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, errors.New("httpclient: JOSETransport requires a KeyResolver when Outbound is set")
+		return nil, errJOSEOutboundNeedsResolver
 	}
 
 	// Sealing a request that has no body would stamp a JWE body onto it: gateways, CDNs and
@@ -302,7 +309,7 @@ func (t *JOSETransport) unwrapResponse(req *nethttp.Request, resp *nethttp.Respo
 	}
 
 	if t.Resolver == nil {
-		return errors.New("httpclient: JOSETransport requires a KeyResolver when Inbound is set")
+		return errJOSEInboundNeedsResolver
 	}
 	maxBytes := t.MaxResponseBytes
 	if maxBytes == 0 {
@@ -473,8 +480,21 @@ func (t *JOSETransport) refusePlaintextSuccess(req *nethttp.Request, status int)
 		}
 		event.Msg("REST client refused an unprotected successful response")
 	}
-	return fmt.Errorf("%w (peer: %q, status: %d)", ErrJOSEPlaintextResponse, t.PeerName, status)
+	return &plaintextRefusalError{peer: t.PeerName, status: status}
 }
+
+// plaintextRefusalError is refusePlaintextSuccess's error: fixed text naming the configured
+// peer and the status, matchable as ErrJOSEPlaintextResponse.
+type plaintextRefusalError struct {
+	peer   string
+	status int
+}
+
+func (e *plaintextRefusalError) Error() string {
+	return fmt.Sprintf("%v (peer: %q, status: %d)", ErrJOSEPlaintextResponse, e.peer, e.status)
+}
+
+func (e *plaintextRefusalError) Unwrap() error { return ErrJOSEPlaintextResponse }
 
 // refusalRequestID names the refused round trip the way logRequest and logResponse name
 // theirs: the trace id the client stamped on the outbound request. A hand-built transport,

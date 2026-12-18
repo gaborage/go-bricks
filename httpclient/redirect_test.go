@@ -338,21 +338,23 @@ func TestClientRedirectErrorDropsLocationCredentials(t *testing.T) {
 
 	_, err = c.Get(context.Background(), &Request{URL: secure.URL})
 	require.ErrorIs(t, err, ErrRedirectDowngrade)
-	assert.Equal(t, `network error: request execution failed: Get "`+plain.URL+`/landing?xxxxx": `+ErrRedirectDowngrade.Error(), err.Error())
+	assert.Equal(t, `network error: request execution failed: Get "`+secure.URL+`/REDACTED": `+ErrRedirectDowngrade.Error(), err.Error())
+	assert.NotContains(t, err.Error(), strings.TrimPrefix(plain.URL, "http://"), "the refused hop is never named")
 	assertNoLocationSecret(t, err)
 	assert.Empty(t, seen())
 }
 
 // net/http quotes a Location it cannot parse, or a header line it cannot read, in the
-// *url.Error's reason. The response is written raw so a control byte reaches the client.
+// *url.Error's reason: peer text, withheld by type. The response is written raw so a
+// control byte reaches the client.
 func TestClientLocationParseErrorWithholdsTheLocation(t *testing.T) {
-	const parseReason = `failed to parse Location header "xxxxx": parse "xxxxx": `
+	const parseReason = "transport error detail withheld (*errors.errorString)"
 	tests := []struct{ name, location, want string }{
-		{name: "absolute_password_location", location: "https://u:zq9x%zz@api.example/x?token=zq9x#frag", want: parseReason + `invalid URL escape "xxxxx"`},
-		{name: "scheme_relative_userinfo", location: "//u:zq9x%zz@api.example/x", want: parseReason + `invalid URL escape "xxxxx"`},
-		{name: "scheme_less_userinfo", location: ":zq9x@api.example/x", want: parseReason + "missing protocol scheme"},
-		{name: "relative_query_only", location: "/x%zz?token=zq9x", want: parseReason + `invalid URL escape "xxxxx"`},
-		{name: "control_byte_header_line", location: "/x\x01?token=zq9x", want: `net/http: HTTP/1.x transport connection broken: malformed MIME header line: "xxxxx"`},
+		{name: "absolute_password_location", location: "https://u:zq9x%zz@api.example/x?token=zq9x#frag", want: parseReason},
+		{name: "scheme_relative_userinfo", location: "//u:zq9x%zz@api.example/x", want: parseReason},
+		{name: "scheme_less_userinfo", location: ":zq9x@api.example/x", want: parseReason},
+		{name: "relative_query_only", location: "/x%zz?token=zq9x", want: parseReason},
+		{name: "control_byte_header_line", location: "/x\x01?token=zq9x", want: "transport error detail withheld (*fmt.wrapError)"},
 	}
 	c, err := NewBuilder(quietLogger()).Build()
 	require.NoError(t, err)
@@ -368,7 +370,7 @@ func TestClientLocationParseErrorWithholdsTheLocation(t *testing.T) {
 
 			_, err := c.Get(context.Background(), &Request{URL: srv.URL})
 			require.Error(t, err)
-			assert.Equal(t, `network error: request execution failed: Get "`+srv.URL+`": `+tc.want, err.Error())
+			assert.Equal(t, `network error: request execution failed: Get "`+srv.URL+`/REDACTED": `+tc.want, err.Error())
 			assertNoLocationSecret(t, err)
 		})
 	}
@@ -376,9 +378,15 @@ func TestClientLocationParseErrorWithholdsTheLocation(t *testing.T) {
 
 func TestClientRequestBuildErrorWithholdsTheURL(t *testing.T) {
 	tests := []struct{ name, url, want string }{
-		{name: "password_escape_withheld", url: "https://u:zq9x%zz@api.example/x?token=zq9x#frag", want: `parse "xxxxx": invalid URL`},
-		{name: "password_read_as_port_withheld", url: "https://user:s3@cret:zq9x", want: `parse "xxxxx": invalid URL`},
-		{name: "path_escape_withheld", url: "https://api.example/x%zz?token=zq9x#frag", want: `parse "xxxxx": invalid URL`},
+		{name: "password_escape_withheld", url: "https://u:zq9x%zz@api.example/x?token=zq9x#frag", want: `parse "REDACTED": invalid URL`},
+		{name: "password_read_as_port_withheld", url: "https://user:s3@cret:zq9x", want: `parse "REDACTED": invalid URL`},
+		{name: "path_escape_withheld", url: "https://api.example/x%zz?token=zq9x#frag", want: `parse "REDACTED": invalid URL`},
+		{name: "host_character_withheld", url: "https://api example/x?token=zq9x", want: `parse "REDACTED": invalid URL`},
+		{name: "control_character_named", url: "https://api.example/x?token=zq9x\n", want: `parse "REDACTED": net/url: invalid control character in URL`},
+		{name: "leading_space_named", url: " https://api.example/x?token=zq9x", want: `parse "REDACTED": first path segment in URL cannot contain colon`},
+		{name: "missing_scheme_named", url: "://api.example/x?token=zq9x", want: `parse "REDACTED": missing protocol scheme`},
+		{name: "open_bracket_named", url: "https://[::1/x?token=zq9x", want: `parse "REDACTED": missing ']' in host`},
+		{name: "userinfo_named", url: "https://u ser:zq9x@api.example/x", want: `parse "REDACTED": net/url: invalid userinfo`},
 	}
 	c, err := NewBuilder(quietLogger()).Build()
 	require.NoError(t, err)
@@ -392,37 +400,39 @@ func TestClientRequestBuildErrorWithholdsTheURL(t *testing.T) {
 	}
 }
 
+// TestExecutionErrorRedactsTheURLError pins the terminal error's URL to the sent request's
+// authority, never the *url.Error's own URL, which after a redirect is the hop or the raw
+// Location, and keeps a reason only when its text cannot quote a path.
 func TestExecutionErrorRedactsTheURLError(t *testing.T) {
+	sent, err := url.Parse("https://user:" + redirectSecret + "@api.example:8443/accounts/4111111111111111?token=zq9x#frag")
+	require.NoError(t, err)
 	tests := []struct {
-		name string
-		url  string
-		err  error
-		want string
+		name   string
+		hopURL string
+		cause  error
+		want   string
 	}{
-		{name: "userinfo_dropped", url: "http://user:" + redirectSecret + "@host/landing", want: `"http://host/landing": ` + ErrRedirectDowngrade.Error()},
-		{name: "lone_userinfo_dropped", url: "http://" + redirectSecret + "@host/landing", want: `"http://host/landing": ` + ErrRedirectDowngrade.Error()},
-		{name: "query_masked_fragment_dropped", url: "http://host/landing?token=zq9x#frag", want: `"http://host/landing?xxxxx": ` + ErrRedirectDowngrade.Error()},
-		{name: "no_userinfo_unchanged", url: "http://host/landing", want: `"http://host/landing": ` + ErrRedirectDowngrade.Error()},
+		{name: "sentinel_kept", hopURL: "http://u:zq9x@other.example/landing?token=zq9x#frag", cause: ErrRedirectDowngrade, want: ErrRedirectDowngrade.Error()},
+		{name: "unparseable_hop_ignored", hopURL: "http://user:" + redirectSecret + "@[::1%zz]/", cause: errTooManyRedirects, want: errTooManyRedirects.Error()},
 		{
-			name: "quoting_reason_withheld",
-			url:  "http://host/landing",
-			err:  errors.New(`refusing "https://u:zq9x@h"`),
-			want: `"http://host/landing": transport error detail withheld`,
+			name:   "quoting_reason_withheld",
+			hopURL: sent.String(),
+			cause:  errors.New(`refusing "https://u:zq9x@h/4111111111111111"`),
+			want:   "transport error detail withheld (*errors.errorString)",
 		},
-		{name: "unparseable_host_masked_whole", url: "http://user:" + redirectSecret + "@[::1%zz]/", want: `"xxxxx": ` + ErrRedirectDowngrade.Error()},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cause := tc.err
-			if cause == nil {
-				cause = ErrRedirectDowngrade
-			}
-			urlErr := &url.Error{Op: "Get", URL: tc.url, Err: cause}
-			got := executionError(urlErr)
-			assert.Equal(t, "network error: request execution failed: Get "+tc.want, got.Error())
+			urlErr := &url.Error{Op: "Get", URL: tc.hopURL, Err: tc.cause}
+			got := executionError(urlErr, sent)
+			assert.Equal(t, `network error: request execution failed: Get "https://api.example:8443/REDACTED": `+tc.want, got.Error())
 			assertNoLocationSecret(t, got)
-			assert.Equal(t, tc.url, urlErr.URL, "the transport's error is never mutated")
-			assert.ErrorIs(t, got, cause)
+			assert.NotContains(t, got.Error(), "4111111111111111")
+			assert.Equal(t, tc.hopURL, urlErr.URL, "the transport's error is never mutated")
+			require.ErrorIs(t, got, tc.cause)
+			var rendered *url.Error
+			require.ErrorAs(t, got, &rendered)
+			assert.NotSame(t, urlErr, rendered, "the transport's *url.Error is not in the chain")
 		})
 	}
 }

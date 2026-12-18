@@ -207,7 +207,7 @@ func TestClientLogRequest(t *testing.T) {
 		assert.Equal(t, testRestClientRequest, infoEvent.message)
 		assert.Equal(t, "outbound", infoEvent.fields["direction"])
 		assert.Equal(t, "POST", infoEvent.fields["method"])
-		assert.Equal(t, "https://api.example.com/users", infoEvent.fields["url"])
+		assert.Equal(t, "https://api.example.com/REDACTED", infoEvent.fields["url"])
 		assert.Equal(t, "test-trace-123", infoEvent.fields["request_id"])
 		assert.Equal(t, 2, infoEvent.fields["header_count"])
 		assert.Equal(t, len(body), infoEvent.fields["body_size"])
@@ -695,55 +695,36 @@ func TestClientLogRequestJSONBodyParsedAsMap(t *testing.T) {
 	assert.Contains(t, preview, "password", "parsed map must contain all JSON keys")
 }
 
-// TestClientLogRequestRedactsURL verifies that the outbound request URL is redacted
-// before logging in BOTH the INFO and Debug branches: the userinfo (user:pass@), the
-// raw query string, and the fragment are stripped, so credentials and secrets carried
-// in any of those positions (API keys, OAuth tokens — including implicit-flow tokens
-// returned in the fragment — presigned-URL signatures) never reach application logs.
-//
-// Regression test for the High audit finding: Go's (*url.URL).String() emits the full
-// URL including the userinfo password, the entire query string, and the fragment, and
-// the "url" log field is not matched by the SensitiveDataFilter, so it was written
-// verbatim. Each case isolates one secret-bearing position so a future conditional
-// redaction (e.g. "only strip query when userinfo present") cannot silently reintroduce
-// a leak.
+// TestClientLogRequestRedactsURL pins the url field to the request's scheme and authority
+// followed by /REDACTED: the path, query, fragment and userinfo never reach a log line,
+// since the field is not matched by the SensitiveDataFilter and paths can carry card
+// numbers. A URL whose authority cannot be trusted (opaque, hostless, or an unencoded '@'
+// after the authority, which url.Parse reads as a password ending early) renders REDACTED.
 func TestClientLogRequestRedactsURL(t *testing.T) {
+	const pan = "4111111111111111"
 	cases := []struct {
 		name           string
 		rawURL         string
 		wantURL        string
 		mustNotContain []string
 	}{
+		{name: "ordinary_path", rawURL: "https://api.example.com/accounts/" + pan, wantURL: "https://api.example.com/REDACTED"},
+		{name: "port_kept", rawURL: "http://api.example.com:8080/accounts/" + pan, wantURL: "http://api.example.com:8080/REDACTED"},
 		{
 			name:           "userinfo_and_query",
 			rawURL:         "https://alice:s3cr3t@api.example.com/users?api_key=ABC123&access_token=xyz789",
-			wantURL:        "https://api.example.com/users",
-			mustNotContain: []string{"s3cr3t", "api_key", "ABC123", "access_token", "xyz789"},
+			wantURL:        "https://api.example.com/REDACTED",
+			mustNotContain: []string{"alice", "s3cr3t", "ABC123", "xyz789"},
 		},
 		{
-			name:           "userinfo_only",
-			rawURL:         "https://bob:hunter2@api.example.com/v1/accounts",
-			wantURL:        "https://api.example.com/v1/accounts",
-			mustNotContain: []string{"bob", "hunter2"},
+			name:           "query_and_fragment",
+			rawURL:         "https://api.example.com/callback?pan=" + pan + "#access_token=FRAGTOKEN",
+			wantURL:        "https://api.example.com/REDACTED",
+			mustNotContain: []string{"FRAGTOKEN"},
 		},
-		{
-			name:           "query_only",
-			rawURL:         "https://api.example.com/search?token=SECRET&q=hi",
-			wantURL:        "https://api.example.com/search",
-			mustNotContain: []string{"token", "SECRET"},
-		},
-		{
-			// OAuth 2.0 implicit grant returns the access token in the URL fragment.
-			name:           "fragment_token",
-			rawURL:         "https://api.example.com/callback#access_token=FRAGTOKEN&state=foo",
-			wantURL:        "https://api.example.com/callback",
-			mustNotContain: []string{"access_token", "FRAGTOKEN"},
-		},
-		{
-			name:    "clean_url_unchanged",
-			rawURL:  "https://api.example.com/users",
-			wantURL: "https://api.example.com/users",
-		},
+		{name: "at_in_path", rawURL: "https://api.example.com/users/a@b.example/cards/" + pan, wantURL: "REDACTED", mustNotContain: []string{"b.example"}},
+		{name: "opaque", rawURL: "http:accounts/" + pan, wantURL: "REDACTED"},
+		{name: "password_slash", rawURL: "http://u:12/x@api.example.com/accounts/" + pan, wantURL: "REDACTED", mustNotContain: []string{"u:12"}},
 	}
 
 	for _, tc := range cases {
@@ -767,7 +748,7 @@ func TestClientLogRequestRedactsURL(t *testing.T) {
 				assert.Len(t, events, 1, "expected exactly one %s event", level)
 				loggedURL, _ := events[0].fields["url"].(string)
 				assert.Equal(t, tc.wantURL, loggedURL, "%s url must be redacted", level)
-				for _, secret := range tc.mustNotContain {
+				for _, secret := range append(tc.mustNotContain, pan) {
 					assert.NotContains(t, loggedURL, secret, "%s url must not leak %q", level, secret)
 				}
 			}
@@ -869,7 +850,7 @@ func TestIsJSONContentTypeEdgeCases(t *testing.T) {
 
 // TestClientLogRequestSkipsPayloadFieldBuildWhenDebugDisabled verifies the
 // logRequest guard: when the debug event is disabled, the header/body-preview
-// field chain (and the second redactURLForLog call) is never built, and the
+// field chain is never built, and the
 // INFO line is unaffected.
 func TestClientLogRequestSkipsPayloadFieldBuildWhenDebugDisabled(t *testing.T) {
 	fakeLog := &fakeLogger{debugDisabled: true}
