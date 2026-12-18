@@ -374,6 +374,10 @@ func TestResolveDependenciesReleasesTheProviderOnAPanic(t *testing.T) {
 
 	assert.PanicsWithValue(t, "secrets client is nil", func() { builder.ResolveDependencies() })
 	assert.Equal(t, 1, provider.shutdownCalls)
+	require.EqualError(t, builder.Error(), "dependency resolution panicked")
+
+	builder.ResolveDependencies()
+	assert.Equal(t, 1, provider.shutdownCalls, "a recovered panic must not start telemetry again")
 }
 
 // TestBuilderErrorIsNilAfterASuccessfulBuild pins that the spent marker Build leaves behind is

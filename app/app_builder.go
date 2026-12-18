@@ -260,10 +260,12 @@ func (b *Builder) ResolveDependencies() *Builder {
 	b.provider = tel.provider
 
 	// A panic inside dependencies (a consumer's ResourceSource, a connector) would otherwise strand
-	// the provider it started, which no global references yet.
+	// the provider it started, which no global references yet; b.err keeps a recovering caller
+	// from driving the chain on.
 	returned := false
 	defer func() {
 		if !returned {
+			b.err = errors.New("dependency resolution panicked")
 			b.closeStartupResources()
 		}
 	}()
