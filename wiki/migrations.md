@@ -17600,9 +17600,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gist: the App starts telemetry before it builds the database, messaging and cache managers, so
   their lines, and those of every logger they hand down (the AMQP client, the consumer registry
   and its per-message action records, query tracking, the cache connector wrapper and the custom
-  database and messaging connectors), reach OTLP, where they reached stdout only; the provider
-  is published once the managers exist, as before, so an earlier failed startup shuts down a
-  provider no global references and a later one leaves it running (C75.30). ADR-194.
+  database and messaging connectors), reach the log exporter (OTLP), where they reached stdout
+  only (close lines written at shutdown still do not); the provider is published once the
+  managers exist, as before, so an earlier failed startup shuts down a provider no global
+  references and a later one leaves it running (C75.30). ADR-194.
 
 ### [C75.1] the outbox and inbox store constructors refuse a table name outside the store vendor's alphabet · breaking · when: match
 
@@ -18900,101 +18901,119 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C75.30] The resource managers log through the OTLP logger · silent-behavior · when: match
 
-- detect: whether OTLP log export is on: `observability.enabled` and `observability.logs.enabled`
-  in every configuration source (env `OBSERVABILITY_ENABLED`, `OBSERVABILITY_LOGS_ENABLED`); the
+- detect: whether log export is on: `observability.enabled` and `observability.logs.enabled` in
+  every configuration source (env `OBSERVABILITY_ENABLED`, `OBSERVABILITY_LOGS_ENABLED`); the
   startup INFO `OTLP log export enabled`, with its `mode` field, confirms it unless `log.level` is
   above info. In every configuration source,
-  `git grep -niE 'disable_?stdout|disablestdout|query[._]log[._]parameters|samplingrate'`
+  `git grep -niE 'disable_?stdout|disablestdout|query[._]log[._]parameters|samplingrate|logs[._]endpoint|log[._]level|sensitivefields'`
   (case-insensitive: the env loader takes the lower-case names too), plus, in each YAML file, a
   `parameters:` leaf under a `query:` → `log:` block in the root `database:`, each
   `databases.<name>` and each `multitenant.tenants.<id>.database`, and the startup WARN
   `database.query.log.parameters is enabled` outside development (root and named databases only).
-  In Go, for a custom connector on `app.Options` or a query-log config built in code, a custom
-  `Options.ResourceSource` included:
-  `git grep -nE 'DatabaseConnector|MessagingClientFactory|QueryLogConfig|Parameters: true' -- '*.go'`.
-  Also the OTLP log volume and cost budget of each service that consumes RabbitMQ messages on the
+  In Go, for a custom connector on `app.Options`, a query-log config built in code or a filter
+  set in code, a custom `Options.ResourceSource` included:
+  `git grep -nE 'DatabaseConnector|MessagingClientFactory|QueryLogConfig|Parameters *[:=] *true|LoggerFilterConfig' -- '*.go'`.
+  Also the log volume and cost budget of each service that consumes RabbitMQ messages on the
   classic lane, and every log query, alert or runbook that reads a resource manager's line
   (`No database configured`, `Created AMQP client for key`, `Closing <name> database connection`,
   `AMQP client closed`, a slow or failed query line) from stdout. And the service's SQL itself:
   a statement that writes a value into its text (`WHERE email = 'a@b.c'`) instead of binding it
   (`WHERE email = $1`); the builder binds every value it is given, so look at `database.Raw`,
   `f.Raw`, `qb.Expr` and the other `// SECURITY: Manual SQL review completed` call sites.
-- gate: match = OTLP log export on (`observability.enabled: true` with
-  `observability.logs.enabled` unset or true) and any of: `logs.disablestdout: true` where an
-  alert, query or runbook reads a manager line from stdout; a service consuming enough classic
-  messages for one exported action record each to matter in OTLP volume or cost, or a service
-  with a high slow-query rate or a flapping broker; a root, named (`databases.<name>`) or tenant
+- gate: match = log export on (`observability.enabled: true` with `observability.logs.enabled`
+  unset or true; the exporter is the OTLP collector at `observability.logs.endpoint`, or the
+  stdout exporter where that key is unset or `stdout`) and any of: a stdout reader of a manager
+  line (under `logs.disablestdout: true` the line leaves stdout; with stdout on and the stdout
+  exporter, an exported line prints twice); a service consuming enough classic messages for one
+  exported action record each to matter in log volume or cost, or a service with a high
+  slow-query rate or a flapping broker; a root, named (`databases.<name>`) or tenant
   (`multitenant.tenants.<id>.database`) database, or one a custom `Options.ResourceSource`
   returns, with `query.log.parameters: true`; SQL that embeds a sensitive literal (an email, a
   name, an account number) in the statement text instead of binding it, since a slow or failed
-  query's line now carries that text to the backend; or a custom `Options.DatabaseConnector` or
-  `Options.MessagingClientFactory` that logs through the logger it receives (a custom
-  `Options.CacheConnector` takes no logger, so only the framework's own cache lines move).
-  no-match = observability off or fallen back to the no-op provider (startup WARN
-  `Failed to initialize observability, using no-op provider`), log export off, or none of
-  those applies.
+  query's line (and, under `log.level: debug`, a sampled DEBUG query line) now carries that text
+  to the backend; or a custom `Options.DatabaseConnector` or `Options.MessagingClientFactory`
+  that logs through the logger it receives (a custom `Options.CacheConnector` takes no logger,
+  so only the framework's own cache lines move). no-match = observability off or fallen back to
+  the no-op provider (startup WARN `Failed to initialize observability, using no-op provider`),
+  log export off, or none of those applies.
 - scope: the logger the resource manager factory and the managers it builds are given (the
   factory's own lines, such as the `No database configured` WARN, included), and every logger they
-  hand down:
-  the AMQP client, the consumer registry that writes each consumed message's action record
-  ([C75.28]), every database connection, tenant ones included, and its query tracking, the
-  framework's cache connector wrapper, and the `logger.Logger` a custom
-  `Options.DatabaseConnector` or `Options.MessagingClientFactory` receives. Each now writes
-  through the same logger as `deps.Logger`: stdout plus OTLP, or OTLP only under
-  `logs.disablestdout: true`. **Unchanged**: every message text, level and field; the sampling
-  rules; the shutdown order (ADR-029); when the provider becomes the process-wide OpenTelemetry
-  tracer and meter provider (once the managers exist), and what a failed startup leaves behind
-  for a retry; every signature and config key.
+  hand down: the AMQP client, the classic consumer registry that writes each consumed message's
+  action record ([C75.28]), every database connection, tenant ones included, and its query
+  tracking (for a custom `Options.DatabaseConnector`, only when it builds through
+  `database.NewConnection` or wraps with `database.NewTrackedConnection`), the framework's cache
+  connector wrapper, and the `logger.Logger` a custom `Options.DatabaseConnector` or
+  `Options.MessagingClientFactory` receives. Each now writes through the same logger as
+  `deps.Logger`: stdout plus the log exporter, or the exporter only under
+  `logs.disablestdout: true`. The observability config is now decoded and validated before the
+  resource plan runs, so a rejected observability setting is reported ahead of a resource-plan or
+  cache-config error. **Unchanged**: every message text, level and field; the sampling rules;
+  the shutdown order (ADR-029); when the provider becomes the process-wide OpenTelemetry tracer
+  and meter provider (once the managers exist); every signature and config key.
 - before: on v0.74.0 the managers were built before the provider started and kept the
-  stdout-only logger, so none of these lines reached OTLP. This held for [C75.28]'s action
-  records too: until this change they reached stdout only, whatever the sampling rate.
-- after: the lines reach the log exporter (OTLP). Under `logs.disablestdout: true` they leave
-  stdout. Manager INFO lines are trace records, so the default `samplingrate: 0.0` drops them.
-  Every manager WARN and ERROR exports at every sampling rate, including the AMQP client's
-  reconnect ERRORs (one per backoff attempt during a broker outage) and each slow-query WARN.
-  Each classic consumed message's action record is exported at every sampling rate, one OTLP
-  record per message, unless a sensitive-field needle masks `log.type` ([C75.28]). Slow (WARN)
-  and failed (ERROR) query lines carry the statement text (credential clauses scrubbed by
-  `database/sqlredact`, any other inline literal verbatim), which a sampled db span's
-  `db.query.text` also carries; with tracing off or the trace unsampled, that text is new to the
-  backend. With `query.log.parameters: true` every tracked line the level writes also carries
-  `args`: under `log.level: debug` and a `samplingrate` above 0 that includes sampled DEBUG
-  lines. The bind values reach OTLP with no name masking (`args` matches no default needle; a
-  `[]byte` arg is logged as its length, and a JSON-looking string is still needle-walked); spans
-  never carry them. At shutdown, the managers close after the provider, so under
-  `logs.disablestdout: true` their close lines reach no sink, as the App's own closer lines
-  already did.
-- apply: for a stdout reader of a manager close line under `logs.disablestdout: true`, keep
-  stdout on: the provider has stopped when the managers close, so no sampling rate exports them.
-  For a stdout reader of another manager INFO line there, either keep stdout on or raise
-  `observability.logs.samplingrate` until the backend receives the lines it needs (at 0.0 they
-  reach neither sink, see after); move a reader of a WARN or ERROR line to
-  the log backend; bind sensitive values as parameters instead of embedding them in SQL, or make
-  sure the log backend may hold the statement text; budget one OTLP record per classic consumed message, or add a backend
-  drop rule or set `log.level: warn` to stop the success records; turn `query.log.parameters` off
-  outside development on every database that sets it, or make sure the log backend may hold bind
-  values; and check that a custom connector logs nothing through its logger that should not leave
-  the process.
-- verify: with OTLP log export on, run the check for each branch that matched. Each check
-  expects one line, so first make sure that line is written: `log.level` must admit its level.
-  A check that looks in the backend also needs the line exported: an INFO or DEBUG line other
-  than an action record is sampled per trace, so set `observability.logs.samplingrate: 1.0` for
-  the check, or probe with a WARN or ERROR line, which exports at any rate.
+  stdout-only logger, so none of these lines reached the log exporter. This held for [C75.28]'s
+  classic-lane action records too: until this change they reached stdout only, whatever the
+  sampling rate. The streams lane already logged through the exporting logger.
+- after: the lines reach the log exporter. Under `logs.disablestdout: true` they leave stdout;
+  with the stdout exporter (`logs.endpoint` unset or `stdout`) each exported line also prints in
+  the exporter's shape, so it stays on stdout under `disablestdout` and prints twice without it.
+  Manager INFO lines are trace records: the default `samplingrate: 0.0` drops them, and a line
+  written outside a trace (startup lines, an eviction's close line) is sampled on its timestamp,
+  so only 1.0 delivers each one. Every manager WARN and ERROR written while the provider runs
+  exports at every sampling rate, including the AMQP client's reconnect ERRORs (one per backoff
+  attempt during a broker outage) and each slow-query WARN. Each classic consumed message's
+  action record is exported at every sampling rate, one record per message, unless a
+  sensitive-field needle masks `log.type` ([C75.28]), a full log queue drops it ([C75.29]), or
+  its handler is still unwinding when `App.Shutdown` stops the provider. Slow (WARN) and failed
+  (ERROR) query lines carry the statement text (credential clauses scrubbed by
+  `database/sqlredact`, any other inline literal as written, truncated at
+  `database.query.log.max` and passed through the effective log filter), which a sampled db
+  span's `db.query.text` also carries (truncated at its own limit, unfiltered); with tracing off
+  or the trace unsampled, that text is new to the backend. With `query.log.parameters: true`
+  every tracked line the level writes also carries `args`: under `log.level: debug` and a
+  `samplingrate` above 0 that includes sampled DEBUG lines. The bind values reach the backend
+  with no name masking (`args` matches no default needle; a `[]byte` arg is logged as its length,
+  a JSON-looking string is still needle-walked, or masked whole once truncation breaks it); spans
+  never carry them. At shutdown, `App.Shutdown` stops the provider before the managers close, so
+  their shutdown close lines, and any close-time WARN or ERROR, never reach the exporter: under
+  `logs.disablestdout: true` they reach no sink, as the App's own closer lines already did. A
+  close line from runtime eviction or idle cleanup is an ordinary INFO line.
+- apply: for a stdout reader of a manager close line written at shutdown under
+  `logs.disablestdout: true`, keep stdout on: nothing exports it. For a stdout reader of another
+  manager INFO line there, either keep stdout on or set `observability.logs.samplingrate: 1.0`
+  (any lower rate drops each line at random, see after); move a reader of a WARN or ERROR line to
+  the log backend; with the stdout exporter and stdout on, dedupe a stdout reader that counts
+  lines; bind sensitive values as parameters instead of embedding them in SQL, or make sure the
+  log backend may hold the statement text; budget one record per classic consumed message, or
+  add a backend drop rule or set `log.level: warn` to stop the success records; budget one record
+  per slow query and per AMQP reconnect attempt during an outage, or raise
+  `database.query.slow.threshold` (`query.slow.enabled: false` does not stop the WARN); turn
+  `query.log.parameters` off outside development on every database that sets it, or make sure
+  the log backend may hold bind values; and check that a custom connector logs nothing through
+  its logger that should not leave the process.
+- verify: with log export on, run the check for each branch that matched. Each check expects one
+  line, so first make sure that line is written: `log.level` must admit its level. A check that
+  looks in the backend also needs the line exported: an INFO or DEBUG line other than an action
+  record is sampled (per trace, or on its timestamp outside one), so set
+  `observability.logs.samplingrate: 1.0` for the check, or probe with a WARN or ERROR line,
+  which exports at any rate; the backend is the exporter's (stdout for the stdout exporter).
   A classic-lane consumer: consume one message and expect its `Message processed successfully`
-  line in the log backend with `log.type: action`; under
-  `log.level: warn` or `error`, which write no success line, make one handler fail on purpose and
-  expect its failure line with `log.type: action` and `result_code: ERROR`; run either with any
-  needle masking `log.type` removed ([C75.28]). A service with a database: run a query that
+  line in the backend with `log.type: action`; under `log.level: warn` or `error`, which write
+  no success line, make one handler fail on purpose and expect its failure line with
+  `log.type: action` and `result_code: ERROR`; run either with any needle masking `log.type`
+  removed ([C75.28]). A service with a database whose connections are tracked (the default
+  connector, or a custom one that wraps with `database.NewTrackedConnection`): run a query that
   fails, such as a select from a table that does not exist, and expect its ERROR line in the
   backend. With `query.log.parameters: true`, give that query a bound value and expect the line
-  to carry `args`. For SQL with inline literals, give it a non-sensitive one
-  (`WHERE status = 'probe'`) under `query.log.parameters: false` and expect the line's `query`
-  field to carry it as the service's log filter and `database.query.log.maxlength` render it
-  (masked where the effective filter lists `query`, truncated past the limit), with no `args`.
-  A stdout reader of a manager line: produce that line (a service started without a database
-  writes `No database configured`) and expect it where the reader now looks; a reader of a close
-  line, which apply keeps on stdout, confirms it there. A custom connector that logs through its
-  logger: make it write one line and expect that line in the backend.
+  to carry `args` (masked where the effective filter has a needle matching `args`). For SQL with
+  inline literals, give it a non-sensitive one (`WHERE status = 'probe'`) under
+  `query.log.parameters: false` and expect the line's `query` field to carry it as the
+  service's effective log filter (`log.sensitivefields`, or `Options.LoggerFilterConfig`, which
+  replaces it) and `database.query.log.max` (default 1000) render it, with no `args`. A stdout
+  reader of a manager line: produce that line (a service started without a database writes
+  `No database configured`) and expect it where the reader now looks; a reader of a shutdown
+  close line, which apply keeps on stdout, confirms it there. A custom connector that logs
+  through its logger: make it write one line and expect that line in the backend.
 - ref: [ADR-194](adr_194_startup_telemetry_before_managers.md) · `app/bootstrap.go`
   (`startTelemetry`) · `app/app_builder.go` (`ResolveDependencies`, `closeStartupResources`)
 

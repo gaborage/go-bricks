@@ -12,8 +12,8 @@ the observability provider and replaced the bootstrap logger with one that also 
 OTLP. `ZeroLogger.WithOTelProvider` returns a copy, so each manager kept the stdout-only logger
 it was built with, and so did every logger handed down from it:
 
-- the AMQP client and the consumer registry, which writes each consumed message's action record
-  (ADR-192);
+- the AMQP client and the classic consumer registry, which writes each consumed message's action
+  record (ADR-192; the streams lane already logged through the exporting logger);
 - the database connection, whose query tracking writes slow and failed query lines;
 - the framework's cache connector wrapper;
 - a custom `Options.DatabaseConnector` or `Options.MessagingClientFactory`, which receive the
@@ -76,11 +76,13 @@ enforced by the function signatures instead of a convention.
 - Under `logs.disablestdout: true`, the managers' close lines at shutdown reach no sink.
 - OTLP log volume grows by one action record per message consumed on the classic lane, exported
   at every sampling rate, unless a sensitive-field needle masks `log.type` (`[C75.28]`).
-- Every manager WARN and ERROR exports at every sampling rate, including the AMQP client's
+- Every manager WARN and ERROR written while the provider runs exports at every sampling rate,
+  including the AMQP client's
   reconnect ERRORs (one per backoff attempt during a broker outage) and each slow-query WARN.
 - Slow (WARN) and failed (ERROR) query lines carry the statement text (credential clauses
-  scrubbed by `database/sqlredact`, any other inline literal verbatim), which a sampled db span's
-  `db.query.text` also carries; with tracing off or the trace unsampled, that text is new to the
+  scrubbed by `database/sqlredact`, any other inline literal as written, truncated at
+  `database.query.log.max`), which a sampled db span's `db.query.text` also
+  carries; with tracing off or the trace unsampled, that text is new to the
   backend. With `query.log.parameters: true` every tracked line the level writes also carries
   `args`: under `log.level: debug` and a `samplingrate` above 0 that includes sampled DEBUG
   lines. The bind values reach OTLP with no name masking (`args` matches no default needle; a
@@ -96,7 +98,9 @@ enforced by the function signatures instead of a convention.
 
 **Neutral.** Lines written before telemetry starts, such as "Starting application" and the
 observability setup lines, never reach OTLP; neither do lines from the logger `app.New` returns
-after a startup that failed before the managers existed (the stdout-only logger), nor lines written after the provider shuts down.
+after a startup that failed before `ResolveDependencies` published the provider, such as a
+resource-plan or cache-manager failure (the stdout-only logger), nor lines written after the
+provider shuts down.
 `App.Run` is unchanged: when its runtime preparation fails, `Run` returns the error without
 calling `App.Shutdown`, so the provider and managers are released only if the caller shuts the
 App down. That path is out of scope here.
