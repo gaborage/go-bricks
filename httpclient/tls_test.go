@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -676,26 +677,21 @@ func requireHandshakeRejected(t *testing.T, err error, wantAlert string) {
 		"the server must reject us with a TLS alert or by resetting the connection, got %T op %q", opErr.Err, opErr.Op)
 }
 
-// Windows reports a peer reset as its own socket codes, which the portable syscall constants
-// there do not match: WSAECONNABORTED and WSAECONNRESET.
-const (
-	wsaeConnAborted syscall.Errno = 10053
-	wsaeConnReset   syscall.Errno = 10054
-)
+// resetErrnos are the codes of a connection the peer reset or closed under a pending write.
+// Windows reports those as its own socket codes, WSAECONNABORTED (10053) and WSAECONNRESET
+// (10054), which the portable syscall constants there do not match.
+func resetErrnos() []syscall.Errno {
+	codes := []syscall.Errno{syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE}
+	if runtime.GOOS == "windows" {
+		codes = append(codes, 10053, 10054)
+	}
+	return codes
+}
 
 // isConnReset reports a connection the peer reset or closed under a pending write.
 func isConnReset(err error) bool {
 	var errno syscall.Errno
-	if !errors.As(err, &errno) {
-		return false
-	}
-	switch errno {
-	case syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE:
-		return true
-	case wsaeConnAborted, wsaeConnReset:
-		return runtime.GOOS == "windows"
-	}
-	return false
+	return errors.As(err, &errno) && slices.Contains(resetErrnos(), errno)
 }
 
 // TestTLSConfigCarriesMaterialPerClause pins every || clause of
