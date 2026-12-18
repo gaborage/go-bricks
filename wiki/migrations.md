@@ -18923,8 +18923,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - gate: match = log export on (`observability.enabled: true` with `observability.logs.enabled`
   unset or true; the exporter is the OTLP collector at `observability.logs.endpoint`, or the
   stdout exporter where that key is unset or `stdout`) and any of: a stdout reader of a manager
-  line (under `logs.disablestdout: true` the line leaves stdout; with stdout on and the stdout
-  exporter, an exported line prints twice); a service consuming enough classic messages for one
+  line (with an OTLP endpoint and `logs.disablestdout: true` the line leaves stdout; with the
+  stdout exporter it stays on stdout, printed twice while stdout is on); a service consuming enough classic messages for one
   exported action record each to matter in log volume or cost, or a service with a high
   slow-query rate or a flapping broker; a root, named (`databases.<name>`) or tenant
   (`multitenant.tenants.<id>.database`) database, or one a custom `Options.ResourceSource`
