@@ -16,7 +16,9 @@ import (
 // appBootstrap handles the initialization sequence for creating an App instance.
 // It encapsulates the step-by-step process of setting up all dependencies.
 //
-// It holds no logger: each step takes the logger it must use as an argument.
+// It holds no logger: startTelemetry returns the logger every later component must use, and
+// each step after it takes that logger as an argument, so no component can be built with the
+// stdout-only logger by running before observability starts (ADR-194).
 type appBootstrap struct {
 	cfg  *config.Config
 	opts *Options
@@ -38,10 +40,30 @@ func newAppBootstrap(cfg *config.Config, opts *Options) *appBootstrap {
 	return &appBootstrap{cfg: cfg, opts: opts}
 }
 
+// telemetry is what startTelemetry started: the observability provider and the logger that
+// exports through it (the raw logger itself when OTLP log export is off).
+type telemetry struct {
+	provider observability.Provider
+	log      logger.Logger
+}
+
+// startTelemetry builds the observability provider and the logger every later startup step
+// uses. It runs before any resource manager exists, so the managers, and every logger they hand
+// down (connectors, AMQP clients, consumer registries), export over OTLP like the rest of the
+// framework (ADR-194). raw is never modified; the returned logger is a separate instance.
+// The caller owns the returned provider and must shut it down if startup fails after this.
+func (b *appBootstrap) startTelemetry(startupCtx context.Context, raw logger.Logger) (telemetry, error) {
+	provider, err := b.initializeObservability(startupCtx, raw)
+	if err != nil {
+		return telemetry{}, err
+	}
+	return telemetry{provider: provider, log: enhanceLoggerWithOTel(raw, provider)}, nil
+}
+
 // coreComponents resolves and creates the core application components.
 // Returns the signal handler and server runner instances. checker is the resource source's
 // existence check (dependencyBundle.tenantChecker), which the server's tenant seat asks about a
-// path-read tenant (ADR-170). log is the logger dependencies put in deps.Logger.
+// path-read tenant (ADR-170). log is the logger startTelemetry returned.
 func (b *appBootstrap) coreComponents(checker multitenant.TenantChecker, log logger.Logger) (SignalHandler, ServerRunner) {
 	return resolveSignalHandler(b.opts), resolveServer(b.cfg, log, b.opts, checker)
 }
@@ -84,7 +106,7 @@ func newManagerConfigBuilderFromConfig(cfg *config.Config, plan resourcePlan) *M
 // construction (ADR-067) when a later manager in the same dependencies() call fails to
 // build. dependencies() returns (nil, err) on that path and the builder never assembles
 // an App, so nothing downstream ever gets a handle to these two — this call is all that can
-// stop their goroutines (Builder.closeBundleManagers is the sibling for an abort after the
+// stop their goroutines (Builder.closeStartupResources is the sibling for an abort after the
 // bundle exists, and reuses this). Nil-guarded: the factory never returns a nil
 // *database.DbManager or *messaging.Manager today, but Close on a nil pointer would
 // panic, and this stays correct if that ever changes.
@@ -99,13 +121,14 @@ func closeManagersOnDependencyError(dbManager *database.DbManager, messagingMana
 
 // dependencies creates and configures all resource managers and dependencies.
 // Returns a bundle containing the database manager, messaging manager, cache manager, resource provider, and observability.
-// log is the raw logger: every manager logs through it, and deps.Logger gets the logger
-// enhanceLoggerWithOTel returns once observability starts after them.
+// tel is what startTelemetry returned: every manager logs through tel.log, and tel.provider
+// becomes the bundle's observability. dependencies never shuts tel.provider down; the caller
+// that started it owns it (Builder.closeStartupResources).
 // dbManager and messagingManager each hold a cleanup goroutine from construction (ADR-067),
 // so a manager that cannot be constructed from the supplied configuration must close
 // whichever of the two already exist before aborting startup — no bundle exists yet, so
-// Builder.closeBundleManagers cannot reach them (see closeManagersOnDependencyError).
-func (b *appBootstrap) dependencies(startupCtx context.Context, log logger.Logger) (*dependencyBundle, error) {
+// Builder.closeStartupResources cannot reach them (see closeManagersOnDependencyError).
+func (b *appBootstrap) dependencies(startupCtx context.Context, tel telemetry) (*dependencyBundle, error) {
 	resolver := newFactoryResolverForConfig(b.opts, b.cfg)
 	resourceSource := resolver.ResourceSource(b.cfg)
 	builtInStore := b.opts == nil || b.opts.ResourceSource == nil
@@ -115,7 +138,7 @@ func (b *appBootstrap) dependencies(startupCtx context.Context, log logger.Logge
 		return nil, err
 	}
 	configBuilder := newManagerConfigBuilderFromConfig(b.cfg, plan)
-	factory := NewResourceManagerFactory(resolver, configBuilder, log)
+	factory := NewResourceManagerFactory(resolver, configBuilder, tel.log)
 
 	factory.LogFactoryInfo()
 
@@ -126,7 +149,7 @@ func (b *appBootstrap) dependencies(startupCtx context.Context, log logger.Logge
 
 	// Create managers using the factory
 	dbManager := factory.CreateDatabaseManager(resourceSource)
-	warnIfDatabaseAbsent(log, plan.database)
+	warnIfDatabaseAbsent(tel.log, plan.database)
 	messagingManager := factory.CreateMessagingManager(resourceSource)
 	cacheManager, err := factory.CreateCacheManager(resourceSource)
 	if err != nil {
@@ -148,31 +171,11 @@ func (b *appBootstrap) dependencies(startupCtx context.Context, log logger.Logge
 		provider = NewSingleTenantResourceProvider(dbManager, messagingManager, cacheManager, nil)
 	}
 
-	// Initialize observability provider (no-op if disabled)
-	obsProvider, err := b.initializeObservability(startupCtx, log)
-	if err != nil {
-		if cacheManager != nil {
-			_ = cacheManager.Close()
-		}
-		closeManagers := b.closeManagers
-		if closeManagers == nil {
-			closeManagers = closeManagersOnDependencyError
-		}
-		closeManagers(dbManager, messagingManager)
-		return nil, err
-	}
-
-	// Enhance logger with OTLP export if enabled
-	// This returns an upgraded copy of log so all subsequent components share a single
-	// stdout + OTLP (or OTLP-only) instance.
-	enhancedLogger := enhanceLoggerWithOTel(log, obsProvider)
-
-	// Create ModuleDeps using the enhanced logger and observability
 	deps := &ModuleDeps{
-		Logger:        enhancedLogger, // Use enhanced logger with OTLP export
+		Logger:        tel.log,
 		Config:        b.cfg,
-		Tracer:        obsProvider.TracerProvider().Tracer(b.cfg.App.Name),
-		MeterProvider: obsProvider.MeterProvider(),
+		Tracer:        tel.provider.TracerProvider().Tracer(b.cfg.App.Name),
+		MeterProvider: tel.provider.MeterProvider(),
 		DB:            provider.DB,
 		DBByName:      provider.DBByName,
 		Messaging:     provider.Messaging,
@@ -187,7 +190,7 @@ func (b *appBootstrap) dependencies(startupCtx context.Context, log logger.Logge
 		messagingManager: messagingManager,
 		cacheManager:     cacheManager,
 		provider:         provider,
-		observability:    obsProvider,
+		observability:    tel.provider,
 		tenantChecker:    tenantChecker,
 	}, nil
 }

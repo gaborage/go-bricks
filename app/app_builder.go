@@ -10,6 +10,7 @@ import (
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/multitenant"
+	"github.com/gaborage/go-bricks/observability"
 	"github.com/gaborage/go-bricks/server"
 )
 
@@ -26,6 +27,15 @@ type Builder struct {
 	bootstrap *appBootstrap
 	bundle    *dependencyBundle
 	app       *App
+
+	// rawLogger is the stdout-only logger CreateLogger built. Build returns it on failure,
+	// because the provider behind the enhanced logger is shut down by then and, in
+	// OTLP-only mode, the enhanced logger would print nowhere.
+	rawLogger logger.Logger
+	// provider is the observability provider ResolveDependencies started. The Builder owns
+	// it until Build returns an App, and closeStartupResources shuts it down on every
+	// failure in between; nil before it starts and after it is shut down.
+	provider observability.Provider
 
 	// State tracking
 	err error
@@ -229,17 +239,27 @@ func (b *Builder) ResolveDependencies() *Builder {
 		return b
 	}
 
-	bundle, err := b.bootstrap.dependencies(context.Background(), b.logger)
+	// Telemetry starts first, inside this step, so no resource manager can be built with the
+	// stdout-only logger: dependencies takes the enhanced logger as an argument (ADR-194).
+	ctx := context.Background()
+	tel, err := b.bootstrap.startTelemetry(ctx, b.logger)
 	if err != nil {
 		b.err = fmt.Errorf("dependency resolution failed: %w", err)
 		return b
 	}
+	b.rawLogger = b.logger
+	b.provider = tel.provider
 
-	// Synchronize the builder's logger with the enhanced instance returned from bootstrap.
-	// No nil guard: a bundle only reaches here on success, dependencies always populates
-	// deps, and enhanceLoggerWithOTel falls back to the raw logger rather than nil.
+	bundle, err := b.bootstrap.dependencies(ctx, tel)
+	if err != nil {
+		b.err = fmt.Errorf("dependency resolution failed: %w", err)
+		// Now, not only in Build: a hand-driven chain may never call Build.
+		b.closeStartupResources()
+		return b
+	}
+
 	b.bundle = bundle
-	b.logger = bundle.deps.Logger
+	b.logger = tel.log
 	return b
 }
 
@@ -485,45 +505,69 @@ func (b *Builder) RegisterReadyHandler() *Builder {
 // Build returns the completed App instance, logger, or any error encountered during building.
 // The logger is always returned, even on error, to enable proper error logging.
 func (b *Builder) Build() (*App, logger.Logger, error) {
-	// Ensure we always have a logger available
-	log := b.logger
-	if log == nil {
-		// Fallback to a bootstrap logger if no logger was created
-		log = createBootstrapLogger()
-	}
-
 	if b.err != nil {
-		b.closeBundleManagers()
-		return nil, log, b.err
+		b.closeStartupResources()
+		return nil, b.buildLogger(), b.err
 	}
 
 	if b.app == nil {
 		// A hand-driven chain that resolved dependencies but never built the app
-		// strands the same managers as an error does.
-		b.closeBundleManagers()
-		return nil, log, errors.New("app building incomplete")
+		// strands the same managers and provider as an error does.
+		b.closeStartupResources()
+		return nil, b.buildLogger(), errors.New("app building incomplete")
 	}
 
-	return b.app, log, nil
+	return b.app, b.buildLogger(), nil
 }
 
-// closeBundleManagers stops the background work the bundle's three managers started at
-// construction when a step AFTER ResolveDependencies aborts — the ADR-050 untyped-connectionstring
-// abort in ConfigureRuntimeHelpers, or a fatal slot pre-initialization. Build returns
-// (nil, log, err) there, so no App is ever assembled and the close phase never runs over them:
+// buildLogger is the logger Build returns: b.logger, which closeStartupResources resets to the
+// raw logger once the provider is shut down, or a bootstrap logger if none was created.
+func (b *Builder) buildLogger() logger.Logger {
+	if b.logger == nil {
+		return createBootstrapLogger()
+	}
+	return b.logger
+}
+
+// closeStartupResources releases what startup built before an App owned it, when a step
+// aborts: the ADR-050 untyped-connectionstring abort in ConfigureRuntimeHelpers, a fatal slot
+// pre-initialization, a failed dependencies call, or an incomplete hand-driven chain. Build
+// returns (nil, log, err) there, so no App is ever assembled and its close phase never runs:
 // a host that retries app.New after a broker outage would otherwise leak one idle-cleanup sweep
-// per manager per attempt. A no-op when the failure predates the bundle (b.bundle nil), which
-// covers every guard before ResolveDependencies as well as its own failure — that path closes
-// its own partial set (closeManagersOnDependencyError).
-func (b *Builder) closeBundleManagers() {
-	if b.bundle == nil {
+// per manager and one observability provider (with its exporters) per attempt.
+//
+// The managers close first, while the enhanced logger still exports, and the provider's
+// Shutdown then flushes their close lines. That is the reverse of App.Shutdown (ADR-029), which
+// has no failure to report. Each half is a no-op when its resource does not exist: the bundle is
+// nil after a failure before or inside dependencies (that call closes its own partial set,
+// closeManagersOnDependencyError), and the provider is nil before telemetry starts.
+func (b *Builder) closeStartupResources() {
+	if b.bundle != nil {
+		closeManagersOnDependencyError(b.bundle.dbManager, b.bundle.messagingManager)
+		// The cache manager is the third: unlike the ADR-067 pair it has self-started its sweep
+		// all along, so it strands the same way and dependencies() never has one to close.
+		if b.bundle.cacheManager != nil {
+			_ = b.bundle.cacheManager.Close()
+		}
+	}
+	b.shutdownStartupProvider()
+}
+
+// shutdownStartupProvider shuts down the provider startTelemetry started and switches b.logger
+// back to the raw logger, the only one still able to print. The provider bounds its own Shutdown
+// by observability.shutdown.timeout (as in App.shutdownObservability), so a Background context
+// cannot hang startup. The provider is cleared first, so a second call is a no-op.
+func (b *Builder) shutdownStartupProvider() {
+	if b.provider == nil {
 		return
 	}
-	closeManagersOnDependencyError(b.bundle.dbManager, b.bundle.messagingManager)
-	// The cache manager is the third: unlike the ADR-067 pair it has self-started its sweep all
-	// along, so it strands the same way and dependencies() never has one to close.
-	if b.bundle.cacheManager != nil {
-		_ = b.bundle.cacheManager.Close()
+	provider := b.provider
+	b.provider = nil
+	if b.rawLogger != nil {
+		b.logger = b.rawLogger
+	}
+	if err := provider.Shutdown(context.Background()); err != nil {
+		b.buildLogger().Warn().Err(err).Msg(observabilityShutdownWarnMsg)
 	}
 }
 

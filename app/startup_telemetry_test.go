@@ -1,0 +1,260 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/gaborage/go-bricks/config"
+	"github.com/gaborage/go-bricks/database"
+	"github.com/gaborage/go-bricks/logger"
+	"github.com/gaborage/go-bricks/messaging"
+	"github.com/gaborage/go-bricks/observability"
+	testmocks "github.com/gaborage/go-bricks/testing/mocks"
+)
+
+// startupTelemetryYAML enables observability, so initializeObservability reaches the newProvider
+// seam instead of returning the no-op provider for an absent section.
+const startupTelemetryYAML = `
+app:
+  name: telemetry-test
+  version: 1.0.0
+  env: development
+server:
+  host: localhost
+  port: 8080
+database:
+  type: postgresql
+  host: localhost
+  port: 5432
+  database: testdb
+  username: testuser
+  password: testpass
+messaging:
+  broker:
+    url: amqp://guest:guest@localhost:5672/
+log:
+  level: info
+observability:
+  enabled: true
+  service:
+    name: telemetry-test
+`
+
+// stubConnectorOptions stubs every connector so no test here dials anything.
+func stubConnectorOptions() *Options {
+	return &Options{
+		DatabaseConnector: func(*config.DatabaseConfig, logger.Logger) (database.Interface, error) {
+			return &testmocks.MockDatabase{}, nil
+		},
+		MessagingClientFactory: func(string, logger.Logger) messaging.AMQPClient {
+			return testmocks.NewMockAMQPClient()
+		},
+	}
+}
+
+// bootstrappedBuilder runs the chain up to CreateBootstrap and installs provider behind the
+// newProvider seam, so ResolveDependencies starts telemetry with it.
+func bootstrappedBuilder(t *testing.T, cfg *config.Config, opts *Options, provider observability.Provider) *Builder {
+	t.Helper()
+	builder := NewAppBuilder().WithConfig(cfg, opts).CreateLogger().CreateBootstrap()
+	require.NoError(t, builder.err)
+	builder.bootstrap.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
+		return provider, nil
+	}
+	return builder
+}
+
+// TestStartTelemetryReturnsEnhancedLogger pins startTelemetry's contract: the seam's provider
+// comes back verbatim with a logger that exports through it, and the raw logger it was given
+// stays stdout-only.
+func TestStartTelemetryReturnsEnhancedLogger(t *testing.T) {
+	cfg := loadConfigFromYAML(t, startupTelemetryYAML)
+	provider, exporter := newRecordingProvider(t)
+	b := newAppBootstrap(cfg, &Options{})
+	b.newProvider = func(context.Context, *observability.Config) (observability.Provider, error) {
+		return provider, nil
+	}
+	raw := logger.New("info", false)
+
+	tel, err := b.startTelemetry(context.Background(), raw)
+
+	require.NoError(t, err)
+	assert.Same(t, provider, tel.provider)
+	require.NotSame(t, raw, tel.log)
+	tel.log.Info().Msg("enhanced line")
+	raw.Info().Msg("raw line")
+	assert.True(t, exporter.exported("enhanced line"))
+	assert.False(t, exporter.exported("raw line"))
+}
+
+// TestStartTelemetryFailsOnInvalidObservabilityConfig pins that a rejected observability
+// section fails startTelemetry with no provider, so the Builder has nothing to shut down.
+func TestStartTelemetryFailsOnInvalidObservabilityConfig(t *testing.T) {
+	cfg := loadConfigFromYAML(t, startupTelemetryYAML+"  shutdown:\n    timeout: -1s\n")
+	b := newAppBootstrap(cfg, &Options{})
+
+	tel, err := b.startTelemetry(context.Background(), logger.New("info", false))
+
+	require.ErrorIs(t, err, observability.ErrInvalidShutdownTimeout)
+	assert.Nil(t, tel.provider)
+	assert.Nil(t, tel.log)
+}
+
+// TestResolveDependenciesHandsManagersTheExportingLogger is the ADR-194 regression: the
+// resource managers are built after telemetry starts, so their own lines, and the logger they
+// hand a consumer's connector, reach OTLP. On the old wiring the managers kept the stdout-only
+// logger and neither line was exported.
+func TestResolveDependenciesHandsManagersTheExportingLogger(t *testing.T) {
+	cfg := loadConfigFromYAML(t, startupTelemetryYAML)
+	provider, exporter := newRecordingProvider(t)
+	opts := stubConnectorOptions()
+	var factoryLog logger.Logger
+	opts.MessagingClientFactory = func(_ string, log logger.Logger) messaging.AMQPClient {
+		factoryLog = log
+		return testmocks.NewMockAMQPClient()
+	}
+
+	builder := bootstrappedBuilder(t, cfg, opts, provider).ResolveDependencies()
+	require.NoError(t, builder.err)
+	t.Cleanup(builder.closeStartupResources)
+
+	// The messaging manager creates its client, and logs it, on first use.
+	_, _, err := builder.bundle.messagingManager.Publisher(context.Background(), "")
+	require.NoError(t, err)
+
+	assert.True(t, exporter.exported("Created AMQP client for key"), "the messaging manager's own line must reach OTLP")
+	require.NotNil(t, factoryLog, "the client factory must have been called")
+	factoryLog.Info().Msg("line from the client factory's logger")
+	assert.True(t, exporter.exported("line from the client factory's logger"),
+		"the logger a manager hands a consumer's factory must export")
+	assert.Same(t, builder.bundle.deps.Logger, builder.logger, "ModuleDeps and the Builder must share the enhanced logger")
+}
+
+// TestCreateAppHandsTheServerTheExportingLogger pins that the HTTP server is built with the
+// enhanced logger. The server logs at construction only for an invalid server.trustedproxies
+// entry, which config.Validate refuses, so the entry is set after validation.
+func TestCreateAppHandsTheServerTheExportingLogger(t *testing.T) {
+	cfg := loadConfigFromYAML(t, startupTelemetryYAML)
+	provider, exporter := newRecordingProvider(t)
+
+	builder := bootstrappedBuilder(t, cfg, stubConnectorOptions(), provider).ResolveDependencies()
+	require.NoError(t, builder.err)
+	t.Cleanup(builder.closeStartupResources)
+	cfg.Server.TrustedProxies = []string{"not-a-cidr"}
+
+	builder.CreateApp()
+
+	require.NoError(t, builder.err)
+	assert.True(t, exporter.exported("Ignoring invalid server.trustedproxies entry; its proxy will be treated as an untrusted client"),
+		"the server's construction-time ERROR must reach OTLP")
+}
+
+// TestStartupFailureShutsTheProviderDown pins that every startup abort after telemetry started
+// shuts the provider down exactly once, and that Build then returns the raw logger: the enhanced
+// one exports through the provider just shut down. The dependency failures shut it down inside
+// ResolveDependencies, because a hand-driven chain may never call Build.
+func TestStartupFailureShutsTheProviderDown(t *testing.T) {
+	lookupFailure := errors.New("secrets backend unreachable")
+	tests := []struct {
+		name string
+		// configure adjusts cfg and opts before WithConfig validates them.
+		configure func(cfg *config.Config, opts *Options)
+		// afterResolve runs only when ResolveDependencies succeeded; it drives the chain on.
+		afterResolve func(b *Builder)
+		// failsInResolve is true when ResolveDependencies itself must fail.
+		failsInResolve bool
+		wantErr        string
+	}{
+		{
+			name: "plan_resources_error",
+			configure: func(_ *config.Config, opts *Options) {
+				opts.ResourceSource = &answeringStore{answers: map[string]error{componentDatabase: lookupFailure}}
+			},
+			failsInResolve: true,
+			wantErr:        "resource plan: database lookup",
+		},
+		{
+			name:           "cache_manager_error",
+			configure:      func(cfg *config.Config, _ *Options) { cfg.Cache.Manager.MaxSize = -1 },
+			failsInResolve: true,
+			wantErr:        "maxsize cannot be negative",
+		},
+		{
+			name: "untyped_database",
+			configure: func(_ *config.Config, opts *Options) {
+				opts.DatabaseConnector = nil
+			},
+			afterResolve: func(b *Builder) {
+				// Validate refuses an untyped connection string, so it is set after validation.
+				b.cfg.Database = config.DatabaseConfig{ConnectionString: unrecognizedSchemeDSN}
+				b.CreateApp().InitializeRegistry().ConfigureRuntimeHelpers()
+			},
+			wantErr: "connectionstring has no resolved database type",
+		},
+		{
+			name: "fatal_pre_initialization",
+			configure: func(_ *config.Config, opts *Options) {
+				opts.DatabaseConnector = func(*config.DatabaseConfig, logger.Logger) (database.Interface, error) {
+					return nil, errors.New("dial tcp 127.0.0.1:5432: connect: connection refused")
+				}
+			},
+			afterResolve: func(b *Builder) { b.CreateApp().InitializeRegistry().ConfigureRuntimeHelpers() },
+			wantErr:      "connection failed during startup",
+		},
+		{
+			name:         "incomplete_build",
+			configure:    func(*config.Config, *Options) {},
+			afterResolve: func(*Builder) {},
+			wantErr:      "app building incomplete",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadConfigFromYAML(t, startupTelemetryYAML)
+			opts := stubConnectorOptions()
+			tt.configure(cfg, opts)
+			provider, _ := newRecordingProvider(t)
+
+			builder := bootstrappedBuilder(t, cfg, opts, provider)
+			raw := builder.logger
+			builder.ResolveDependencies()
+			if tt.failsInResolve {
+				require.Error(t, builder.err)
+				assert.Equal(t, 1, provider.shutdownCalls, "a failed ResolveDependencies must shut the provider down itself")
+				assert.Same(t, raw, builder.logger, "the Builder must fall back to the raw logger")
+			} else {
+				require.NoError(t, builder.err)
+				require.NotSame(t, raw, builder.logger, "telemetry must have enhanced the logger, or this pins nothing")
+				tt.afterResolve(builder)
+				assert.Zero(t, provider.shutdownCalls, "nothing may shut the provider down before Build")
+			}
+
+			app, log, err := builder.Build()
+
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Nil(t, app)
+			assert.Equal(t, 1, provider.shutdownCalls, "the provider must be shut down exactly once")
+			assert.Same(t, raw, log, "Build must return the raw logger once the provider is down")
+		})
+	}
+}
+
+// TestShutdownStartupProviderWarnsOnFailure pins that a provider whose Shutdown fails is
+// reported on the raw logger and does not fail the abort it is part of.
+func TestShutdownStartupProviderWarnsOnFailure(t *testing.T) {
+	raw := &recLogger{}
+	provider := &testObservabilityProvider{shutdownErr: errors.New("collector unreachable")}
+	builder := &Builder{logger: logger.New("info", false), rawLogger: raw, provider: provider}
+
+	builder.closeStartupResources()
+	builder.closeStartupResources()
+
+	assert.Equal(t, 1, provider.shutdownCalls, "a second close must not shut the provider down again")
+	assert.Same(t, raw, builder.logger)
+	assert.Equal(t, 1, loggedCount(raw, observabilityShutdownWarnMsg))
+}

@@ -12,8 +12,10 @@ dual-mode log processor exports at every severity and every sampling rate, with 
 `tenant`, a `result_code` and four counters (`amqp_published`, `amqp_elapsed`, `db_queries`,
 `db_elapsed`). A consumed message had no record of that kind. Its outcome line carried
 `correlation_id` and `processing_time`, but no counters, no tenant and no `log.type`, so a
-success line was an ordinary INFO line, sampled away at the default
-`observability.logs.samplingrate` of 0.0, and nothing on it said how much work the message did.
+success line was an ordinary INFO line that never reached OTLP (the registry kept the stdout-only
+logger, [ADR-194](adr_194_startup_telemetry_before_managers.md)), and the default
+`observability.logs.samplingrate` of 0.0 would have sampled it away; nothing on it said how much
+work the message did.
 Since ADR-190 the message's unit of work holds those counters; nothing wrote them.
 
 The access line and the scheduler's job line each wrote the shared fields by hand. A third copy
