@@ -18914,7 +18914,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   Also the OTLP log volume and cost budget of each service that consumes RabbitMQ messages on the
   classic lane, and every log query, alert or runbook that reads a resource manager's line
   (`No database configured`, `Created AMQP client for key`, `Closing <name> database connection`,
-  `AMQP client closed`, a slow or failed query line) from stdout.
+  `AMQP client closed`, a slow or failed query line) from stdout. And the service's SQL itself:
+  a statement that writes a value into its text (`WHERE email = 'a@b.c'`) instead of binding it
+  (`WHERE email = $1`); the builder binds every value it is given, so look at `database.Raw`,
+  `f.Raw`, `qb.Expr` and the other `// SECURITY: Manual SQL review completed` call sites.
 - gate: match = a host that retries `app.New` in the same process after a failed startup and
   reads its database, AMQP or cache metrics, with `observability.enabled: true` (log export on or
   off); or OTLP log export on (`observability.enabled: true` with `observability.logs.enabled`
@@ -18980,7 +18983,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   its failure line with `log.type: action` and `result_code: ERROR`. Run either check with any
   needle masking `log.type` removed ([C75.28]). With `query.log.parameters: true`, a query with
   bound values that runs longer than `database.query.slow.threshold` (200ms by default) produces
-  a WARN line in the backend carrying `args`.
+  a WARN line in the backend carrying `args`. With `query.log.parameters: false`, a slow query
+  carrying a non-sensitive inline literal (`WHERE status = 'probe'`) produces a WARN line in the
+  backend whose `query` field holds that literal and that has no `args`.
 - ref: [ADR-194](adr_194_startup_telemetry_before_managers.md) · `app/bootstrap.go`
   (`startTelemetry`) · `app/app_builder.go` (`ResolveDependencies`, `closeStartupResources`)
 
