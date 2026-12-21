@@ -106,6 +106,23 @@ var (
 	// ErrUpsertConflictColumnInUpdateSet is returned when a BuildUpsert conflict column is also an update column.
 	ErrUpsertConflictColumnInUpdateSet = errors.New("update column collides with conflict column (Oracle MERGE forbids updating ON-clause columns, ORA-38104; rejected on all vendors for parity)")
 
+	// ErrUpsertInvalidOption is returned when a BuildUpsert option is misused: a
+	// nil option, a nil conflict predicate, the conflict predicate given twice, or
+	// a conflict predicate whose own rendering fails (that error is wrapped too).
+	ErrUpsertInvalidOption = errors.New("invalid upsert option")
+
+	// ErrUpsertConflictPredicateBindsValue is returned when a BuildUpsert conflict
+	// predicate binds a value: it renders an argument, an unescaped `?` or a `$N`
+	// (ADR-196).
+	ErrUpsertConflictPredicateBindsValue = errors.New("upsert conflict predicate binds a value: a bound value cannot select a partial index " +
+		"(PostgreSQL stops matching it once the statement runs on a generic plan); " +
+		"a predicate comparing to a constant belongs in the insert builder's Suffix, with its SECURITY annotation")
+
+	// ErrUpsertConflictPredicateUnsupported is returned when the vendor cannot
+	// express a BuildUpsert conflict predicate: Oracle accepts only NotNull on the
+	// single conflict column (ADR-196).
+	ErrUpsertConflictPredicateUnsupported = errors.New("upsert conflict predicate not supported by this vendor")
+
 	// ErrNilSubquery is returned when ValidateSubquery() is called with nil subquery.
 	ErrNilSubquery = errors.New("subquery cannot be nil")
 
