@@ -28,6 +28,10 @@ import (
 // transaction's uncommitted row before that transaction ends.
 const dedupBlockWindow = 500 * time.Millisecond
 
+// dedupScenarioBudget bounds the scenarios on one vendor, separately from the container
+// boot, so a hung duplicate fails its subtest instead of the package's go test timeout.
+const dedupScenarioBudget = 2 * time.Minute
+
 // newOracleIT starts an Oracle container and returns a live connection plus a store, the
 // Oracle twin of newPostgresIT. The container helper skips the test without Docker.
 func newOracleIT(ctx context.Context, t *testing.T) (dbtypes.Interface, Store) {
@@ -53,18 +57,25 @@ func newOracleIT(ctx context.Context, t *testing.T) (dbtypes.Interface, Store) {
 }
 
 func TestOutboxDedupPostgresIntegration(t *testing.T) {
-	ctx := context.Background()
-	conn, store, _ := newPostgresIT(ctx, t)
+	conn, store, _ := newPostgresIT(context.Background(), t)
+	ctx := scenarioContext(t)
 	require.NoError(t, store.CreateTable(ctx, conn))
 	runDedupScenarios(ctx, t, conn, store, dbtypes.PostgreSQL)
 }
 
 func TestOutboxDedupOracleIntegration(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	t.Cleanup(cancel)
-	conn, store := newOracleIT(ctx, t)
+	bootCtx, cancelBoot := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancelBoot)
+	conn, store := newOracleIT(bootCtx, t)
+	ctx := scenarioContext(t)
 	require.NoError(t, store.CreateTable(ctx, conn))
 	runDedupScenarios(ctx, t, conn, store, dbtypes.Oracle)
+}
+
+func scenarioContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), dedupScenarioBudget)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 type dedupRow struct {
@@ -94,6 +105,9 @@ func runDedupScenarios(ctx context.Context, t *testing.T, conn dbtypes.Interface
 		t.Helper()
 		tx, err := conn.Begin(ctx)
 		require.NoError(t, err)
+		// A subtest that fails before its commit must not leave the row and connection held
+		// for the scenarios after it; after a commit the rollback is a no-op.
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		return tx
 	}
 
@@ -153,7 +167,12 @@ func runDedupScenarios(ctx context.Context, t *testing.T, conn dbtypes.Interface
 			second := publishConcurrently(ctx, t, begin(t), pub, keyed(tt.name, `{"n":2}`))
 			require.NoError(t, tt.end(tx1))
 
-			got := <-second
+			var got publishResult
+			select {
+			case got = <-second:
+			case <-time.After(dedupScenarioBudget / 2):
+				t.Fatalf("the concurrent duplicate never returned after the first transaction ended")
+			}
 			require.NoError(t, got.err)
 			assert.Equal(t, first, got.id)
 			assert.JSONEq(t, tt.wantPayload, string(onlyRow(t, first).payload))
