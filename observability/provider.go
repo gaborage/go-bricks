@@ -100,11 +100,14 @@ type Provider interface {
 	ShouldDisableStdout() bool
 
 	// Shutdown gracefully shuts down the provider, flushing any pending data.
-	// It should be called during application shutdown.
+	// It should be called during application shutdown. On an enabled provider
+	// the first call cancels every ForceFlush still in flight.
 	Shutdown(ctx context.Context) error
 
 	// ForceFlush immediately flushes any pending telemetry data.
-	// Useful before critical operations or shutdown.
+	// Useful before critical operations. On an enabled provider, a Shutdown that
+	// starts while it runs cancels it, and a call made once Shutdown has begun
+	// returns at once; either way it returns an error matching context.Canceled.
 	ForceFlush(ctx context.Context) error
 }
 
@@ -116,11 +119,18 @@ type provider struct {
 	loggerProvider *sdklog.LoggerProvider
 
 	// mu guards shutdownDone, which the first Shutdown creates and closes once its
-	// signals have returned, after storing their joined result in shutdownErr.
+	// signals have returned, after storing their joined result in shutdownErr, and
+	// flushes, the ForceFlush calls in flight. A flush is admitted, or refused once
+	// shutdownDone is set, under mu, and the first Shutdown cancels the admitted
+	// ones in the same hold that sets it, so no flush outlives the shutdown's start.
 	mu           sync.Mutex
 	shutdownDone chan struct{}
 	shutdownErr  error
+	flushes      map[*inFlightFlush]struct{}
 }
+
+// inFlightFlush is one admitted ForceFlush; cancel ends its context.
+type inFlightFlush struct{ cancel context.CancelCauseFunc }
 
 // NewProvider creates a new observability provider based on the configuration.
 // If observability is disabled, returns a no-op provider.
@@ -581,9 +591,13 @@ func (p *provider) ShouldDisableStdout() bool {
 // cost the others their final export. Each gets ctx bounded by shutdown.timeout:
 // ctx can shorten the bound, never lengthen it.
 //
-// Only the first call shuts the signals down. A later call waits for it, within
-// its own bound, and returns the first call's result once that call has finished,
-// even on an ended context; otherwise an error wrapping its own context's error.
+// Only the first call shuts the signals down. It first cancels every ForceFlush
+// in flight, which the SDK would otherwise wait for, and whose batch can then be
+// lost; telemetry still queued is exported by the signals' own final drain, and
+// a ForceFlush that starts afterwards returns at once.
+// A later call waits for it, within its own bound, and returns the first call's
+// result once that call has finished, even on an ended context; otherwise an
+// error wrapping its own context's error.
 func (p *provider) Shutdown(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, p.shutdownTimeout())
 	defer cancel()
@@ -594,6 +608,9 @@ func (p *provider) Shutdown(ctx context.Context) error {
 	if first {
 		done = make(chan struct{})
 		p.shutdownDone = done
+		for f := range p.flushes {
+			f.cancel(errFlushSuperseded)
+		}
 	}
 	p.mu.Unlock()
 
@@ -630,11 +647,49 @@ func (p *provider) shutdownTimeout() time.Duration {
 }
 
 // ForceFlush exports pending telemetry from the trace, meter and logger
-// providers concurrently, each with ctx. It takes no lock: the signal providers
-// are fixed at construction, and the SDK's ForceFlush calls are safe to run
-// concurrently with each other and with Shutdown.
+// providers concurrently, each with ctx. Flushes run concurrently with each
+// other: the lock is held only to admit and release one. The first Shutdown
+// supersedes every flush: one in flight is canceled, and the batch it was
+// exporting can be lost; one that starts once Shutdown has begun reaches no
+// signal. Either returns an error matching context.Canceled, even while ctx is
+// alive.
 func (p *provider) ForceFlush(ctx context.Context) error {
-	return runConcurrently(ctx, "flush", p.signals(), signalProvider.ForceFlush)
+	flushCtx, release, err := p.admitFlush(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = runConcurrently(flushCtx, "flush", p.signals(), signalProvider.ForceFlush)
+	if errors.Is(context.Cause(flushCtx), errFlushSuperseded) {
+		return errors.Join(errFlushSuperseded, err)
+	}
+	return err
+}
+
+// errFlushSuperseded is the cause Shutdown cancels a flush in flight with, and
+// what a flush that starts once Shutdown has begun returns.
+var errFlushSuperseded = fmt.Errorf("observability: flush superseded by shutdown: %w", context.Canceled)
+
+// admitFlush registers a flush that the first Shutdown can cancel, or refuses it
+// once Shutdown has begun. release unregisters the flush and ends its context.
+func (p *provider) admitFlush(ctx context.Context) (flushCtx context.Context, release func(), err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.shutdownDone != nil {
+		return nil, nil, errFlushSuperseded
+	}
+	if p.flushes == nil {
+		p.flushes = make(map[*inFlightFlush]struct{})
+	}
+	flushCtx, cancel := context.WithCancelCause(ctx)
+	f := &inFlightFlush{cancel: cancel}
+	p.flushes[f] = struct{}{}
+	return flushCtx, func() {
+		p.mu.Lock()
+		delete(p.flushes, f)
+		p.mu.Unlock()
+		cancel(nil)
+	}, nil
 }
 
 // signalProvider is the lifecycle surface the three SDK providers share.
