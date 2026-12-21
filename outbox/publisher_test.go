@@ -1141,47 +1141,39 @@ func keyedOrderEvent(exchange, routingKey string) *app.OutboxEvent {
 // the ID is the fixed vector for the resolved destination, and an event relying on the
 // default exchange and routing key gets the same ID as one stating them.
 func TestPublisherPublishKeyedEventDerivesItsID(t *testing.T) {
-	const want = "5ac2b8ec-4c81-564e-8a8b-55ad3366645d"
+	streamEvent := &app.OutboxEvent{
+		EventType:   eventTypeOrderCreated,
+		AggregateID: aggregateOrderID,
+		Stream:      "orders-stream",
+		DedupKey:    dedupKeyFixture,
+	}
 	tests := []struct {
-		name  string
-		event *app.OutboxEvent
+		name    string
+		streams []string
+		event   *app.OutboxEvent
+		want    string
 	}{
-		{name: "explicit_destination", event: keyedOrderEvent("orders", eventTypeOrderCreated)},
-		{name: "default_exchange", event: keyedOrderEvent("", eventTypeOrderCreated)},
-		{name: "default_routing_key", event: keyedOrderEvent("orders", "")},
-		{name: "both_defaults", event: keyedOrderEvent("", "")},
+		{name: "explicit_destination", event: keyedOrderEvent("orders", eventTypeOrderCreated), want: vectorAMQPWithTenant},
+		{name: "default_exchange", event: keyedOrderEvent("", eventTypeOrderCreated), want: vectorAMQPWithTenant},
+		{name: "default_routing_key", event: keyedOrderEvent("orders", ""), want: vectorAMQPWithTenant},
+		{name: "both_defaults", event: keyedOrderEvent("", ""), want: vectorAMQPWithTenant},
+		{name: "stream", streams: []string{"orders-stream"}, event: streamEvent, want: vectorStream},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &keyedStore{}
-			pub := newPublisher(store, "orders", nil)
+			pub := newPublisher(store, "orders", tt.streams)
 			ctx := multitenant.SetTenant(context.Background(), "acme")
 
 			id, err := pub.Publish(ctx, &mockTx{}, tt.event)
 
 			require.NoError(t, err)
-			assert.Equal(t, want, id)
+			assert.Equal(t, tt.want, id)
 			require.Len(t, store.keyedRecords, 1)
-			assert.Equal(t, want, store.keyedRecords[0].ID)
+			assert.Equal(t, tt.want, store.keyedRecords[0].ID)
 			assert.Empty(t, store.insertedRecords, "a keyed event never takes the plain insert")
 		})
 	}
-}
-
-func TestPublisherPublishKeyedStreamEventDerivesItsID(t *testing.T) {
-	store := &keyedStore{}
-	pub := newPublisher(store, "", []string{"orders-stream"})
-	ctx := multitenant.SetTenant(context.Background(), "acme")
-
-	id, err := pub.Publish(ctx, &mockTx{}, &app.OutboxEvent{
-		EventType:   eventTypeOrderCreated,
-		AggregateID: aggregateOrderID,
-		Stream:      "orders-stream",
-		DedupKey:    dedupKeyFixture,
-	})
-
-	require.NoError(t, err)
-	assert.Equal(t, "4fe42736-0a60-5c33-ae15-4b2ed92c2ecb", id)
 }
 
 func TestPublisherPublishKeyedDuplicateReturnsTheFirstID(t *testing.T) {

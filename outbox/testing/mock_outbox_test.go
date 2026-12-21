@@ -177,26 +177,32 @@ func TestMockOutboxPublishKeyedDuplicateIsRecordedOnce(t *testing.T) {
 
 func TestMockOutboxPublishKeyedEventsDifferingInIdentity(t *testing.T) {
 	base := app.OutboxEvent{EventType: "order.created", AggregateID: "1", Exchange: "orders", RoutingKey: "rk", DedupKey: "k1"}
+	onStream := func(e *app.OutboxEvent) { e.Exchange, e.RoutingKey, e.Stream = "", "", "orders" }
 	tests := []struct {
 		name   string
 		tenant string
-		mutate func(e *app.OutboxEvent)
+		base   func(e *app.OutboxEvent) // applied to both events
+		mutate func(e *app.OutboxEvent) // applied to the second only
 	}{
 		{name: "tenant", tenant: "acme"},
 		{name: "event_type", mutate: func(e *app.OutboxEvent) { e.EventType = "order.updated" }},
 		{name: "exchange", mutate: func(e *app.OutboxEvent) { e.Exchange = "billing" }},
 		{name: "routing_key", mutate: func(e *app.OutboxEvent) { e.RoutingKey = "other" }},
-		{name: "stream", mutate: func(e *app.OutboxEvent) { e.Exchange, e.RoutingKey, e.Stream = "", "", "orders" }},
+		{name: "stream", mutate: onStream},
+		{name: "stream_name", base: onStream, mutate: func(e *app.OutboxEvent) { e.Stream = "invoices" }},
 		{name: "key", mutate: func(e *app.OutboxEvent) { e.DedupKey = "k2" }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := NewMockOutbox()
 			first := base
+			if tt.base != nil {
+				tt.base(&first)
+			}
 			_, err := mock.Publish(context.Background(), nil, &first)
 			require.NoError(t, err)
 
-			second := base
+			second := first
 			if tt.mutate != nil {
 				tt.mutate(&second)
 			}
@@ -223,16 +229,4 @@ func TestMockOutboxResetForgetsKeyedEvents(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Len(t, mock.Events(), 1)
-}
-
-func TestMockOutboxPublishKeyedEventsOnTwoStreams(t *testing.T) {
-	mock := NewMockOutbox()
-	for _, stream := range []string{"orders", "invoices"} {
-		_, err := mock.Publish(context.Background(), nil, &app.OutboxEvent{
-			EventType: "order.created", AggregateID: "1", Stream: stream, DedupKey: "k1",
-		})
-		require.NoError(t, err)
-	}
-
-	assert.Len(t, mock.Events(), 2)
 }

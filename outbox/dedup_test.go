@@ -29,7 +29,7 @@ func TestDedupEventIDFixedVectors(t *testing.T) {
 			stamp:  "acme",
 			record: amqpDedupRecord("orders", "order.created"),
 			key:    "webhook-42",
-			want:   "5ac2b8ec-4c81-564e-8a8b-55ad3366645d",
+			want:   vectorAMQPWithTenant,
 		},
 		{
 			name:   "amqp_without_tenant",
@@ -42,7 +42,7 @@ func TestDedupEventIDFixedVectors(t *testing.T) {
 			stamp:  "acme",
 			record: &Record{Lane: LaneStream, EventType: "order.created", Stream: "orders-stream"},
 			key:    "webhook-42",
-			want:   "4fe42736-0a60-5c33-ae15-4b2ed92c2ecb",
+			want:   vectorStream,
 		},
 		{
 			name:   "multibyte_key",
@@ -58,6 +58,13 @@ func TestDedupEventIDFixedVectors(t *testing.T) {
 		})
 	}
 }
+
+// The fixed vectors the publisher tests pin too, computed outside Go from ADR-195's
+// namespace, field order and length encoding.
+const (
+	vectorAMQPWithTenant = "5ac2b8ec-4c81-564e-8a8b-55ad3366645d"
+	vectorStream         = "4fe42736-0a60-5c33-ae15-4b2ed92c2ecb"
+)
 
 // TestDedupEventIDSeparatesEveryField proves each field is part of the identity, and that
 // moving bytes between adjacent fields gives a different ID.
@@ -80,6 +87,8 @@ func TestDedupEventIDSeparatesEveryField(t *testing.T) {
 		{name: "routing_key_into_exchange", stamp: "acme", record: amqpDedupRecord("orderso", "rder.created"), key: "k1"},
 		{name: "tenant_into_event_type", stamp: "acm", record: &Record{Lane: LaneAMQP, EventType: "eorder.created", Exchange: "orders", RoutingKey: "order.created"}, key: "k1"},
 		{name: "routing_key_into_key", stamp: "acme", record: amqpDedupRecord("orders", "order.create"), key: "dk1"},
+		{name: "stream", stamp: "acme", record: &Record{Lane: LaneStream, EventType: "order.created", Stream: "invoices"}, key: "k1"},
+		{name: "stream_into_key", stamp: "acme", record: &Record{Lane: LaneStream, EventType: "order.created", Stream: "order"}, key: "sk1"},
 	}
 	seen := map[string]string{base: "base"}
 	for _, tt := range tests {
@@ -90,21 +99,6 @@ func TestDedupEventIDSeparatesEveryField(t *testing.T) {
 			seen[id] = tt.name
 		})
 	}
-}
-
-// TestDedupEventIDSeparatesStreams proves the stream alone is part of a stream-lane identity.
-func TestDedupEventIDSeparatesStreams(t *testing.T) {
-	a := dedupEventID("acme", &Record{Lane: LaneStream, EventType: "e", Stream: "orders"}, "k")
-	b := dedupEventID("acme", &Record{Lane: LaneStream, EventType: "e", Stream: "invoices"}, "k")
-	assert.NotEqual(t, a, b)
-}
-
-// TestDedupEventIDSeparatesStreamFromKeyShift covers the stream lane's own adjacent
-// fields: bytes moving from the stream into the key change the ID.
-func TestDedupEventIDSeparatesStreamFromKeyShift(t *testing.T) {
-	a := dedupEventID("acme", &Record{Lane: LaneStream, EventType: "e", Stream: "orders"}, "k")
-	b := dedupEventID("acme", &Record{Lane: LaneStream, EventType: "e", Stream: "order"}, "sk")
-	assert.NotEqual(t, a, b)
 }
 
 func TestInsertKeyedRefusesAStoreWithoutIdempotentInsert(t *testing.T) {

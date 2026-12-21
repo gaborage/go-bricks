@@ -80,8 +80,9 @@ func (m *MockOutbox) Publish(ctx context.Context, _ dbtypes.Tx, event *app.Outbo
 		return "", m.publishErr
 	}
 
+	keyed := event != nil && event.DedupKey != ""
 	var identity dedupIdentity
-	if event != nil && event.DedupKey != "" {
+	if keyed {
 		tenant, _ := multitenant.GetTenant(ctx)
 		identity = dedupIdentity{tenant, event.EventType, event.Exchange, event.RoutingKey, event.Stream, event.DedupKey}
 		if id, ok := m.keyed[identity]; ok {
@@ -94,7 +95,7 @@ func (m *MockOutbox) Publish(ctx context.Context, _ dbtypes.Tx, event *app.Outbo
 		EventID: id,
 		Event:   event,
 	})
-	if identity.key != "" {
+	if keyed {
 		if m.keyed == nil {
 			m.keyed = make(map[dedupIdentity]string)
 		}
