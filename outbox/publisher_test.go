@@ -1225,8 +1225,10 @@ func TestPublisherPublishKeepsTheDedupKeyOutOfRowsAndErrors(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, store.keyedRecords, 1)
 		r := store.keyedRecords[0]
-		for _, field := range []string{r.ID, r.EventType, r.AggregateID, string(r.Payload), string(r.Headers),
-			r.Exchange, r.RoutingKey, r.Lane, r.Stream, r.PartitionKey, r.Status, r.Error} {
+		for _, field := range []string{
+			r.ID, r.EventType, r.AggregateID, string(r.Payload), string(r.Headers),
+			r.Exchange, r.RoutingKey, r.Lane, r.Stream, r.PartitionKey, r.Status, r.Error,
+		} {
 			assert.NotContains(t, field, secretish)
 		}
 	})
