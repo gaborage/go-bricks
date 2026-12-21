@@ -62,6 +62,9 @@ func TestLogValueTextRendersWhatALoggerWrites(t *testing.T) {
 		{name: "error_field_outside_text", v: &scanFieldError{Path: "/a/needle"}, want: "/a/needle"},
 		{name: "nil_error_receiver", v: (*scanFieldError)(nil), want: "null"},
 		{name: "pointer_in_struct", v: struct{ U *url.URL }{u}, want: `"Path":"/a/needle"`},
+		{name: "named_bytes", v: scanBlob("needle"), want: "needle"},
+		{name: "bytes_in_struct", v: struct{ Raw []byte }{[]byte("needle")}, want: "needle"},
+		{name: "bytes_in_map", v: map[string][]byte{"k": []byte("needle")}, want: "needle"},
 		{name: "unmarshalable", v: make(chan int), want: "0x"},
 	}
 	for _, tc := range tests {
@@ -70,6 +73,8 @@ func TestLogValueTextRendersWhatALoggerWrites(t *testing.T) {
 		})
 	}
 }
+
+type scanBlob []byte
 
 type scanFieldError struct{ Path string }
 

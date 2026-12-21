@@ -79,8 +79,9 @@ func appendPoints[P any](out []string, points []P, attrs func(P) attribute.Set) 
 }
 
 // LogValueText renders one log field value for a needle scan: strings and byte slices as their
-// text, anything else (errors included) as both the JSON a structured logger writes and its %v
-// form, so a value nested in a struct, behind a pointer or outside an Error() text is still read.
+// text, anything else (errors included) as both the JSON a structured logger writes and its %s
+// form, so a value behind a pointer, outside an Error() text, or in bytes nested in a struct or
+// map (which the JSON carries as base64) is still read.
 func LogValueText(v any) string {
 	switch x := v.(type) {
 	case string:
@@ -88,7 +89,7 @@ func LogValueText(v any) string {
 	case []byte:
 		return string(x)
 	}
-	text := fmt.Sprint(v)
+	text := fmt.Sprintf("%s", v)
 	if b, err := json.Marshal(v); err == nil {
 		text = string(b) + " " + text
 	}
