@@ -63,8 +63,7 @@ const MaxTraceParentBytes = 255
 // silently forges correlation by mapping distinct upstream ids onto one, which
 // is why W3C, OpenTelemetry and Heroku all independently refuse it.
 func ValidateRequestID(id string) string {
-	// Length first: an oversized id is refused before any byte is read. An empty
-	// id needs no case of its own: it is returned as itself, which is "".
+	// Length first: an oversized id is refused before any byte is read.
 	if len(id) > maxRequestIDBytes {
 		return ""
 	}

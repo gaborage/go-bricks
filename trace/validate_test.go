@@ -45,7 +45,7 @@ func TestValidateRequestIDRejectsWhatCannotBeCorrelated(t *testing.T) {
 }
 
 // Each accepted range is pinned at both ends, and each byte just outside it is
-// refused. Table cases, not the fuzz target, are what the mutation gate runs.
+// refused.
 func TestValidateRequestIDCharsetAndLengthBoundaries(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -87,8 +87,7 @@ func TestValidateRequestIDCharsetAndLengthBoundaries(t *testing.T) {
 	}
 }
 
-// requestIDOracle is the regexp ValidateRequestID used to be, kept as the
-// reference its byte loop must agree with on every input.
+// requestIDOracle is the reference grammar ValidateRequestID must agree with.
 var requestIDOracle = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 func FuzzValidateRequestID(f *testing.F) {
