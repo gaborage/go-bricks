@@ -3266,3 +3266,101 @@ func TestClientLogsRequestIDOnlyWhenTheGrammarAcceptsIt(t *testing.T) {
 		})
 	}
 }
+
+// retriedTraceHeaders runs one call that is answered 503, 503, 200, asserts every attempt
+// sent the same values under the headers named, and returns them.
+func retriedTraceHeaders(ctx context.Context, t *testing.T, b *Builder, headers ...string) map[string]string {
+	t.Helper()
+	var attempts []map[string]string
+	server := newIPv4TestServer(t, nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		sent := make(map[string]string, len(headers))
+		for _, h := range headers {
+			sent[h] = r.Header.Get(h)
+		}
+		attempts = append(attempts, sent)
+		if len(attempts) < 3 {
+			w.WriteHeader(nethttp.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(nethttp.StatusOK)
+	}))
+	defer server.Close()
+	built, err := b.WithRetries(2, time.Millisecond).Build()
+	require.NoError(t, err)
+	_, err = built.Get(ctx, &Request{URL: server.URL})
+	require.NoError(t, err)
+	require.Len(t, attempts, 3)
+	assert.Equal(t, attempts[0], attempts[1])
+	assert.Equal(t, attempts[0], attempts[2])
+	return attempts[0]
+}
+
+func TestClientMintsOneTraceIDPerCall(t *testing.T) {
+	const rid = gobrickstrace.HeaderXRequestID
+	refusedCtx := gobrickstrace.WithTraceID(context.Background(), "bad id.x")
+
+	t.Run("every_attempt_sends_the_minted_id", func(t *testing.T) {
+		for name, ctx := range map[string]context.Context{"no_context_id": context.Background(), "refused_context_id": refusedCtx} {
+			t.Run(name, func(t *testing.T) {
+				first := retriedTraceHeaders(ctx, t, NewBuilder(createTestLogger()), rid)
+				second := retriedTraceHeaders(ctx, t, NewBuilder(createTestLogger()), rid)
+
+				assertFreshTraceID(t, first[rid], "bad id.x")
+				assert.NotEqual(t, first[rid], second[rid], "two calls mint two ids")
+			})
+		}
+	})
+
+	t.Run("generator_runs_once", func(t *testing.T) {
+		var calls int
+		b := NewBuilder(createTestLogger()).WithTraceIDGenerator(func() string {
+			calls++
+			return fmt.Sprintf("gen-%d", calls)
+		})
+
+		sent := retriedTraceHeaders(context.Background(), t, b, rid)
+
+		assert.Equal(t, "gen-1", sent[rid])
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("generator_is_not_run_for_a_usable_context_id", func(t *testing.T) {
+		b := NewBuilder(createTestLogger()).WithTraceIDGenerator(func() string {
+			t.Error("the generator ran")
+			return "gen"
+		})
+
+		sent := retriedTraceHeaders(gobrickstrace.WithTraceID(context.Background(), "ctx-ok"), t, b, rid)
+
+		assert.Equal(t, "ctx-ok", sent[rid])
+	})
+
+	t.Run("refused_generator_id_is_replaced_once", func(t *testing.T) {
+		b := NewBuilder(createTestLogger()).WithTraceIDGenerator(func() string { return "bad gen.x" })
+
+		sent := retriedTraceHeaders(context.Background(), t, b, rid)
+
+		assertFreshTraceID(t, sent[rid], "bad gen.x")
+	})
+
+	t.Run("interceptor_shares_the_minted_id", func(t *testing.T) {
+		b := NewBuilder(createTestLogger()).WithTraceIDHeader(testAmznTraceHeader).
+			WithRequestInterceptor(NewTraceIDInterceptor())
+
+		sent := retriedTraceHeaders(context.Background(), t, b, rid, testAmznTraceHeader)
+
+		assertFreshTraceID(t, sent[rid])
+		assert.Equal(t, sent[testAmznTraceHeader], sent[rid])
+	})
+
+	t.Run("interceptor_header_refuses_the_vendor_id", func(t *testing.T) {
+		b := NewBuilder(createTestLogger()).WithTraceIDHeader(testAmznTraceHeader).
+			WithTraceIDGenerator(func() string { return testVendorTraceID }).
+			WithRequestInterceptor(NewTraceIDInterceptor())
+
+		sent := retriedTraceHeaders(context.Background(), t, b, rid, testAmznTraceHeader)
+
+		assert.Equal(t, testVendorTraceID, sent[testAmznTraceHeader])
+		assertFreshTraceID(t, sent[rid], testVendorTraceID)
+	})
+}

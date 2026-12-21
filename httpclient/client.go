@@ -837,6 +837,7 @@ func (c *client) Do(ctx context.Context, method string, req *Request) (*Response
 		tracking.EndHTTPClientSpan(doSpan, finalStatus, finalErrType, finalRespBytes, finalErr)
 	}()
 
+	ctx = withCallTraceIDs(ctx, c.config.NewTraceID)
 	for attempt := 0; ; attempt++ {
 		result := c.executeAttempt(ctx, method, req, attempt, maxRetries, start, callCount)
 		if result.retry {
@@ -1211,8 +1212,8 @@ func (c *client) validateRequest(req *Request) error {
 	return nil
 }
 
-// extractTraceID returns the trace ID to send under header: the extractor's, else the
-// generator's, else a fresh UUID, taking the first that outboundTraceID accepts.
+// extractTraceID returns the trace ID to send under header: the extractor's when
+// outboundTraceID accepts it, else the id the call mints.
 func (c *client) extractTraceID(ctx context.Context, header string) string {
 	if c.config != nil && c.config.TraceIDExtractor != nil {
 		if traceID, ok := c.config.TraceIDExtractor(ctx); ok {
@@ -1221,12 +1222,7 @@ func (c *client) extractTraceID(ctx context.Context, header string) string {
 			}
 		}
 	}
-	if c.config != nil && c.config.NewTraceID != nil {
-		if id := outboundTraceID(header, c.config.NewTraceID()); id != "" {
-			return id
-		}
-	}
-	return freshTraceID()
+	return mintedTraceID(ctx, header)
 }
 
 func (c *client) traceHeaderName() string {

@@ -11,7 +11,9 @@
 > CR/LF failed the request. The client now sends, under `X-Request-ID` (any case), only an id
 > `ValidateRequestID` accepts, and under a custom header any id without a control byte, so
 > vendor formats still pass. It takes the extractor's id, else the generator's, else a fresh
-> UUID, and never truncates. A value the caller sets explicitly is sent as it is. Its log
+> UUID, and never truncates. An id it mints is minted once per call, and every attempt and both
+> interceptors send that one, so a peer can tell a retry from a new call (#2579). A value the
+> caller sets explicitly is sent as it is. Its log
 > lines carry `request_id` only when `ValidateRequestID` accepts the value, with no fallback to
 > the context's id, which the JOSE plaintext-refusal WARN still takes (#2536, `[C76.2]`).
 >
