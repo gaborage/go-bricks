@@ -24,7 +24,7 @@ GOLANGCI_LINT_VERSION := v2.16.0
 # renovate: datasource=go depName=github.com/go-gremlins/gremlins
 GREMLINS_VERSION := v0.8.0
 # renovate: datasource=npm depName=markdownlint-cli2
-MARKDOWNLINT_VERSION := 0.24.2
+MARKDOWNLINT_VERSION := 0.25.0
 # gremlins is INSTALLED, not `go run`, so the wrapper's cancel reaches it and its exit
 # code is its own; the path carries the version so a pin bump cannot be served a stale binary.
 GREMLINS_DIR := $(CURDIR)/.tools/gremlins-$(GREMLINS_VERSION)
