@@ -8,7 +8,7 @@ description: >-
 
 # Breaking changes index
 
-GoBricks breaks its own API surface when justified. Greenfield work uses the new APIs only. **The lines below are an index, not the migration** — entries carry a tracked ADR (`wiki/adr_NNN_*.md`) or a `wiki/migrations.md` atom, and hops that need one have a table in [wiki/migrations.md](../../../wiki/migrations.md). Read those before upgrading. Every `fix(scope)!:` adds a line here, newest last, next to its ADR and atom.
+GoBricks breaks its own API surface when justified. Greenfield work uses the new APIs only. **The lines below are an index, not the migration** — entries carry a tracked ADR (`wiki/adr_NNN_*.md`) or a `wiki/migrations.md` atom, and hops that need one have a table in [wiki/migrations.md](../../../wiki/migrations.md). Read those before upgrading. Every `fix(scope)!:` adds a line here, newest last, next to its ADR and atom: what moved, the config key or symbol, the error or value to match, and the ADR or atom id. The reasoning, edge cases and rejected options belong in the ADR and the atom, not here.
 
 - **S8179 (getter naming):** `GetX()` → `X()` across all packages.
 - **S8196 (interface naming):** `Job` → `Executor`, `HealthProbe` → `Prober`, `TenantStore` → `DBConfigProvider`, `TestContextOption` → `TestContextSeeder`.
