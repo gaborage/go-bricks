@@ -901,8 +901,7 @@ func TestRegisterConsumerCopiesEveryField(t *testing.T) {
 	require.Len(t, d.consumerOrder, 1)
 	stored := d.consumerIndex[d.consumerOrder[0]]
 
-	assert.Equal(t, original, stored,
-		"RegisterConsumer's deep copy dropped a field; add it to the copy in declarations.go")
+	assertConsumerCopied(t, original, stored, "RegisterConsumer's deep copy")
 	assert.NotSame(t, original, stored, "the declaration must be copied, not aliased")
 
 	// Args must be a copy of the caller's map, not a reference to it. Comparing the
@@ -911,6 +910,41 @@ func TestRegisterConsumerCopiesEveryField(t *testing.T) {
 	original.Args["added-after-registration"] = true
 	assert.NotContains(t, stored.Args, "added-after-registration",
 		"Args aliases the caller's map; a later caller mutation would rewrite a registered declaration")
+}
+
+// assertConsumerCopied compares a copied ConsumerDeclaration to its source field
+// by field. A non-nil func is never DeepEqual to anything, so a func field is
+// checked for surviving the copy and cleared before the whole-struct comparison.
+func assertConsumerCopied(t *testing.T, original, copied *ConsumerDeclaration, site string) {
+	t.Helper()
+	from, to := reflect.ValueOf(original).Elem(), reflect.ValueOf(copied).Elem()
+	for i := range from.NumField() {
+		if from.Field(i).Kind() != reflect.Func {
+			continue
+		}
+		assert.Falsef(t, to.Field(i).IsNil(), "%s dropped func field %s; add it to the copy in declarations.go",
+			site, from.Type().Field(i).Name)
+		from.Field(i).SetZero()
+		to.Field(i).SetZero()
+	}
+	assert.Equalf(t, original, copied, "%s dropped a field; add it to the copy in declarations.go", site)
+}
+
+// TestCloneCopiesEveryConsumerField is the same tripwire for Clone, the third
+// place a ConsumerDeclaration is copied field by field.
+func TestCloneCopiesEveryConsumerField(t *testing.T) {
+	original := &ConsumerDeclaration{}
+	fillNonZero(t, reflect.ValueOf(original).Elem())
+
+	d := NewDeclarations()
+	d.RegisterQueue(&QueueDeclaration{Name: original.Queue})
+	d.RegisterConsumer(original)
+	clone := d.Clone()
+
+	assert.Equal(t, d.Hash(), clone.Hash(), "a clone must hash identically to its source")
+	require.Len(t, clone.consumerOrder, 1)
+	// Last: the comparison clears the func fields it has checked.
+	assertConsumerCopied(t, d.consumerIndex[d.consumerOrder[0]], clone.consumerIndex[clone.consumerOrder[0]], "Clone")
 }
 
 // TestDeclarationStatsFieldSetIsPinned is a tripwire, not a behavior test. A
@@ -960,6 +994,9 @@ func fillNonZero(t *testing.T, v reflect.Value) {
 			require.Truef(t, reflect.TypeOf(&mockHandler{}).Implements(field.Type()),
 				"field %s is an interface this filler cannot populate", name)
 			field.Set(reflect.ValueOf(&mockHandler{}))
+		case reflect.Func:
+			// Never called: the tripwire only asks whether the copy kept it.
+			field.Set(reflect.MakeFunc(field.Type(), func([]reflect.Value) []reflect.Value { return nil }))
 		default:
 			t.Fatalf("field %s has kind %s, which fillNonZero does not know how to fill; "+
 				"extend it so this tripwire keeps covering every field", name, field.Kind())
@@ -1013,6 +1050,20 @@ func TestDeclarationsHashSeparatesTenantOptional(t *testing.T) {
 	firstHash := build(true).Hash()
 	secondHash := build(true).Hash()
 	assert.Equal(t, firstHash, secondHash, "the hash stays deterministic")
+}
+
+func TestDeclarationsHashSeparatesARefusalHandler(t *testing.T) {
+	build := func(onRefused RefusalHandler) *Declarations {
+		d := NewDeclarations()
+		d.RegisterQueue(&QueueDeclaration{Name: testQueueName})
+		d.RegisterConsumer(&ConsumerDeclaration{
+			Queue: testQueueName, Consumer: "consumer-tag", EventType: testEventType, OnRefused: onRefused,
+		})
+		return d
+	}
+	dispose := func(context.Context, *amqp.Delivery, error) error { return nil }
+
+	assert.NotEqual(t, build(nil).Hash(), build(dispose).Hash())
 }
 
 // TestDeclarationsHashCoversAllArgTypes exercises Hash() with a publisher whose

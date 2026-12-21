@@ -120,6 +120,12 @@ queue, no user and no permission — it touches the database side only.
    unusable, and a stamp written as nil is present, not absent. Tenant EXISTENCE is proven at
    the first `deps.DB(ctx)` — an unknown tenant is a handler failure, not a delivery one.
 
+   > **Amended (2026-12-21, #2582, by [ADR-197](adr_197_consumer_refusal_handler.md)):** the
+   > classic lane's nack stays the default, and a consumer may declare `ConsumerOptions.OnRefused`
+   > to settle the refused delivery itself, which a queue that dead-letters into a retry route
+   > needs. The handler is still never called, the refusal handler's context carries no tenant,
+   > and the cause matches `messaging.ErrTenantStampUnusable`.
+
 8. **`multitenant.TenantID(ctx) (string, error)`** returning `multitenant.ErrNoTenant` gives
    every lane the same answer to "which tenant am I". `GetTenant`'s ok-form stays
    (`trace.IDFromContext` precedent) and `SetTenant` stays exported.

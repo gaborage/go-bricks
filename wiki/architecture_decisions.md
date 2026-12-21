@@ -3428,6 +3428,25 @@ tracing, and a refusal at build time instead of a failure after the plan cache s
 
 ---
 
+### [ADR-197: A Consumer Can Settle a Delivery the Framework Refused](adr_197_consumer_refusal_handler.md)
+
+**Date:** 2026-12-21 | **Status:** Accepted | **Breaking:** no; `ConsumerOptions` and `ConsumerDeclaration` gain an optional `OnRefused`
+
+Under shared tenancy the classic lane refuses a delivery whose tenant stamp is unusable before
+any consumer code runs, and nacks it without requeue. On a hand-built retry route that nack is
+one more lap, and the cap a handler reads with `DeathCount` never runs, so the delivery cycled
+with no end.
+`ConsumerOptions.OnRefused` is a `messaging.RefusalHandler` the pipeline calls in the handler's
+place for such a delivery: nil means the consumer disposed of it and the lane acks, an error or a
+panic nacks as before. A disposed refusal is still logged at ERROR and recorded as a failed
+consume. A stamp refusal matches the new `messaging.ErrTenantStampUnusable` and runs with no
+tenant in the context. A consumer that declares no refusal handler behaves as before.
+
+**Key Benefits:** a consumer on a retry route can end a stamp refusal, which no cap inside its
+handler could.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4269,7 +4288,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-196) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-197) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

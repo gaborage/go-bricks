@@ -141,6 +141,10 @@ type Request struct {
 	// NewRoot starts the consume span as a new root linked to the caller's span.
 	NewRoot bool
 
+	// Refused, when set, is handed a delivery refused before Handle ran, in place
+	// of Handle and under the same guard. See refuse.
+	Refused func(ctx context.Context, cause error) error
+
 	// LogOutcome writes the lane's own line for the finished delivery. It runs
 	// while the span is open and the lease scope still holds, so a handle the
 	// handler borrowed outlives the line.
@@ -179,6 +183,9 @@ type Result struct {
 	// merely discouraged.
 	PanicType string
 	Stack     []byte
+	// Disposed marks a refused delivery the consumer's refusal handler settled:
+	// still a failure to report, but one the lane must not dead-letter again.
+	Disposed bool
 	// Destination, BodySize and Summary fill the delivery's action record
 	// (ADR-192). Summary is read from the message's context when the handler has
 	// finished; it holds plain values, never the context.
@@ -285,7 +292,7 @@ func Run(ctx context.Context, req *Request) (res *Result) {
 	// failure must be refused before anything that can re-invoke the handler.
 	// runAttempts is exactly such a thing.
 	if stampCtx, err := seedTenant(msgCtx, req); err != nil {
-		res = handlerErrorResult(err)
+		res = refuse(msgCtx, log, traceID, req, err)
 	} else {
 		msgCtx = stampCtx
 		res = runAttempts(msgCtx, log, traceID, req)
@@ -452,6 +459,9 @@ func panickedResult(req *Request, res *Result, recovered any, start time.Time) *
 		res.Log = req.Log
 	}
 	res.Outcome = Panicked
+	// A disposal does not survive the panic: Panicked settles as a failure, and a
+	// refusal the lane could not finish reporting is no exception.
+	res.Disposed = false
 	res.PanicType = fmt.Sprintf("%T", recovered)
 	res.Stack = debug.Stack()
 	res.Err = fmt.Errorf(panicMessage, recovered)

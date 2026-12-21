@@ -571,6 +571,54 @@ AMQP lane only; stream messages carry no `x-death`. The framework builds no
 retry topology and enforces no cap — the retry-queue helper is tracked in
 [#1549](https://github.com/gaborage/go-bricks/issues/1549).
 
+### Settling a refused delivery
+
+A cap read in the handler bounds only the deliveries the handler sees. Under shared tenancy the
+framework refuses a delivery whose tenant stamp is unusable (missing on a consumer that needs
+one, not a string, or off the tenant-ID grammar) before any consumer code runs, and nacks it
+without requeue.
+
+With `DeclareQueueWithDLQ` that nack parks the message. On a retry route it is one more lap, with
+no end, because the handler and its cap never run. `ConsumerOptions.OnRefused` is the consumer
+code that does run for such a delivery ([ADR-197](adr_197_consumer_refusal_handler.md)):
+
+```go
+decls.DeclareConsumer(&messaging.ConsumerOptions{
+    Queue:     "orders.work",
+    Consumer:  "orders",
+    EventType: "order.created",
+    Handler:   handler,
+    OnRefused: func(ctx context.Context, delivery *amqp.Delivery, cause error) error {
+        // A refusal is never made valid by another lap: park it now.
+        return parkRefused(ctx, delivery, cause) // nil acks; an error nacks without requeue
+    },
+}, queue)
+```
+
+- **Return nil** when the consumer disposed of the delivery (parked a copy, or chose to drop it):
+  the framework acks. The delivery is still reported as a failure, on an ERROR line
+  `Message refused before its handler - settled by the refusal handler`.
+- **Return an error, or panic**, and it is nacked without requeue, as with no refusal handler.
+- **`cause`** matches `messaging.ErrTenantStampUnusable`, and renders the reason and the byte
+  length only.
+- **No tenant.** The context carries none, so `deps.DB(ctx)` and the other
+  per-tenant accessors fail.
+- **SECURITY:** the delivery still holds the refused `x-tenant-id` value, which is
+  producer-written and unauthenticated. Do not log it or put it in an error, and drop the header
+  from any copy published onward: the publish doors refuse a caller-supplied stamp. That copy then
+  carries no stamp at all. Mark it as refused (a header of your own naming the cause), and never
+  redrive it onto the queue of a `TenantOptional` consumer, which would run it as a tenant-less
+  event.
+- It runs once per refused delivery, is never retried, and must be safe for concurrent use. A
+  delivery that is nacked and comes back is refused again, so a park must tolerate a repeat. Under
+  `AutoAck` it still runs, and its return decides only what is logged.
+- A typed consumer's decode or validation failure and a sealed consumer's open refusal are not
+  handed to it: they are nacked as before.
+
+A consumer that declares no refusal handler is unchanged, so on a retry route it still loops on
+a refused delivery. Classic AMQP lane only: a refused stream delivery leaves its offset
+uncommitted and a later success commits past it.
+
 ## Stream Queues (AMQP lane)
 
 A RabbitMQ **stream** is an append-only replicated log rather than a classic
@@ -720,6 +768,11 @@ A delivery whose stamp is **missing or malformed never reaches the handler**. Th
 nacks it without requeue (dead-lettered if the queue declares a DLQ); the streams lane leaves its
 offset uncommitted. The failure line names the reason and the byte length and **never the value**,
 because the stamp is producer-written and arrives unauthenticated.
+
+On a queue that dead-letters into a retry route the nack repeats with no end. A consumer there
+declares a refusal handler; see [Settling a refused delivery](#settling-a-refused-delivery). The
+failure line then also carries whatever error that handler returns, so the handler must keep the
+stamp value out of its errors.
 
 A consumer whose events legitimately belong to no tenant — a control-plane consumer — opts out:
 

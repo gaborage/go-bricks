@@ -115,6 +115,12 @@ type ReadError struct {
 	Type string
 }
 
+// ErrUnusable matches every *ReadError, so a consumer can name a stamp refusal
+// without the reason or the internal type.
+var ErrUnusable = errors.New("messaging: tenant stamp unusable")
+
+func (e *ReadError) Is(target error) bool { return target == ErrUnusable }
+
 func (e *ReadError) Error() string {
 	if e.Type != "" {
 		return fmt.Sprintf("tenant stamp %s (%s)", e.Reason, e.Type)

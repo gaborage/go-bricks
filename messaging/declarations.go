@@ -444,6 +444,7 @@ func (d *Declarations) RegisterConsumer(c *ConsumerDeclaration) {
 		Workers:        c.Workers,
 		PrefetchCount:  c.PrefetchCount,
 		TenantOptional: c.TenantOptional,
+		OnRefused:      c.OnRefused,
 		Args:           make(map[string]any),
 	}
 
@@ -1035,18 +1036,20 @@ func (d *Declarations) Clone() *Declarations {
 	for _, key := range d.consumerOrder {
 		consumer := d.consumerIndex[key]
 		cloneConsumer := &ConsumerDeclaration{
-			Queue:         consumer.Queue,
-			Consumer:      consumer.Consumer,
-			AutoAck:       consumer.AutoAck,
-			Exclusive:     consumer.Exclusive,
-			NoLocal:       consumer.NoLocal,
-			NoWait:        consumer.NoWait,
-			EventType:     consumer.EventType,
-			Description:   consumer.Description,
-			Handler:       consumer.Handler, // Handlers are stateless, so shallow copy is fine
-			Workers:       consumer.Workers,
-			PrefetchCount: consumer.PrefetchCount,
-			Args:          make(map[string]any),
+			Queue:          consumer.Queue,
+			Consumer:       consumer.Consumer,
+			AutoAck:        consumer.AutoAck,
+			Exclusive:      consumer.Exclusive,
+			NoLocal:        consumer.NoLocal,
+			NoWait:         consumer.NoWait,
+			EventType:      consumer.EventType,
+			Description:    consumer.Description,
+			Handler:        consumer.Handler, // Handlers are stateless, so shallow copy is fine
+			Workers:        consumer.Workers,
+			PrefetchCount:  consumer.PrefetchCount,
+			TenantOptional: consumer.TenantOptional,
+			OnRefused:      consumer.OnRefused,
+			Args:           make(map[string]any),
 		}
 		if consumer.Args != nil {
 			maps.Copy(cloneConsumer.Args, consumer.Args)
@@ -1126,6 +1129,9 @@ func (d *Declarations) Hash() uint64 {
 		// refused, so two declaration sets that differ only in it are not the same
 		// set — the same reason AutoAck is hashed.
 		writeBool(h, c.TenantOptional)
+		// A refusal handler changes how a refused delivery settles, so its
+		// presence is hashed; which function it is cannot be.
+		writeBool(h, c.settlesRefusals())
 		// Consumer Args change broker-visible behavior (x-stream-offset, ...), so
 		// they must invalidate the replay-idempotency hash.
 		writeMapArgs(h, c.Args)
