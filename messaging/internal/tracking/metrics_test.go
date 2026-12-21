@@ -671,10 +671,17 @@ func assertRecorded(t *testing.T, rm metricdata.ResourceMetrics) {
 	require.NotNil(t, duration)
 	hist, ok := duration.Data.(metricdata.Histogram[float64])
 	require.True(t, ok)
-	require.Len(t, hist.DataPoints, 3, "AMQP publish, consume and stream publish each record")
+	counts := make(map[string]uint64, len(hist.DataPoints))
 	for _, dp := range hist.DataPoints {
-		assert.Equal(t, uint64(1), dp.Count, "each attribute set records once")
+		op, _ := dp.Attributes.Value(attrMessagingOperation)
+		dest, _ := dp.Attributes.Value(attrMessagingDestination)
+		counts[op.AsString()+" "+dest.AsString()] = dp.Count
 	}
+	assert.Equal(t, map[string]uint64{
+		operationPublish + " " + formatDestinationName(testExchange, testRoutingKey, ""):            1,
+		operationReceive + " " + formatDestinationName(testExchange, testRoutingKey, testQueueName): 1,
+		operationPublish + " " + testStreamName:                                                     1,
+	}, counts, "AMQP publish, consume and stream publish each record once")
 	for name, want := range map[string]int64{
 		metricMessagesSent:           2,
 		metricMessagesConsumed:       1,
