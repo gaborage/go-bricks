@@ -19044,14 +19044,18 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   from the tenant stamp, `EventType`, the destination after `outbox.defaultexchange` and the
   routing-key fallback are applied (or the stream) and the key, and a second `Publish` of the
   same event writes nothing, returns the same id with a nil error and leaves the transaction
-  usable, whatever the existing row's status. The first payload and headers win.
+  usable, whatever the existing row's status (under SERIALIZABLE a concurrent duplicate
+  returns an error instead, and a retry in a new transaction skips it). The first payload and
+  headers win.
 - apply: write the field names into each literal the build names
   (`app.OutboxEvent{EventType: "order.created", AggregateID: id, …}`). Adopting `DedupKey` is
   optional; before relying on it, read its limits in
   [outbox.md](outbox.md#idempotent-publishing-dedupkey): a key published again after
   `outbox.retentionperiod` has removed the row writes it again, a re-sealed payload carries a
-  new seal id consumers deduplicate on, changing `outbox.defaultexchange` changes the id, and
-  the key must not hold a secret or a card number.
+  new seal id consumers deduplicate on, changing `outbox.defaultexchange` changes the id, the
+  id leaves out the aggregate and the producing service (key each event, prefix the service
+  name when services share a destination), and the key must not hold a secret or a card
+  number.
 - verify: `go vet ./...` is clean.
 - ref: [ADR-195](adr_195_outbox_caller_dedup_key.md) · `app/module.go` (`OutboxEvent`) ·
   `outbox/dedup.go` (`dedupEventID`) · `outbox/publisher.go`

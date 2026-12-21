@@ -3398,7 +3398,9 @@ event type, the resolved destination and the key, each length-prefixed, under a 
 A keyed row is written by an insert that skips an id already in the ledger and leaves the
 caller's transaction usable (`ON CONFLICT DO NOTHING` on PostgreSQL, ORA-00001 caught on
 Oracle), so a duplicate writes nothing and returns the same id with a nil error, whatever the
-existing row's status. `outbox.Store` and `outbox.Record` do not change. An unkeyed event keeps
+existing row's status; under SERIALIZABLE a concurrent duplicate returns an error and a retry in
+a new transaction skips it. The id leaves out the aggregate and the producing service, so a key
+names one event. `outbox.Store` and `outbox.Record` do not change. An unkeyed event keeps
 the random id and the plain insert. See [migrations.md](migrations.md) `[C76.4]`.
 
 **Key Benefits:** a retried producer publishes once per key, and consumers deduplicate the retry
