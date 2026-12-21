@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type recordingSkipper struct{ msg string }
@@ -45,5 +46,6 @@ func TestSkipOnWindowsHardwareFaultFollowsTheHost(t *testing.T) {
 		SkipOnWindowsHardwareFault(t)
 	})
 
+	require.NotNil(t, probe, "the probe subtest never ran: a -run filter must not exclude it")
 	assert.Equal(t, runtime.GOOS == "windows", probe.Skipped())
 }
