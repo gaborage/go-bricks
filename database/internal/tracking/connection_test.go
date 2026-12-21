@@ -65,13 +65,21 @@ type stubConnection struct {
 var _ types.Interface = (*stubConnection)(nil)
 
 func closeSilently(rows *sql.Rows) {
-	if rows == nil {
-		return
+	if rows != nil {
+		_ = rows.Close()
 	}
-	defer func() {
-		_ = recover()
-	}()
-	_ = rows.Close()
+}
+
+// closableRows returns an empty result set that closes cleanly: a bare new(sql.Rows)
+// has no driver connection, so closing it takes a nil-pointer fault.
+func closableRows() (*sql.Rows, error) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	mock.ExpectQuery(selectOne).WillReturnRows(sqlmock.NewRows([]string{"n"}))
+	return db.QueryContext(context.Background(), selectOne)
 }
 
 func (s *stubConnection) Query(_ context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -82,7 +90,7 @@ func (s *stubConnection) Query(_ context.Context, query string, args ...any) (*s
 	if s.queryErr != nil {
 		return nil, s.queryErr
 	}
-	return new(sql.Rows), nil
+	return closableRows()
 }
 
 func (s *stubConnection) QueryRow(_ context.Context, query string, args ...any) types.Row {

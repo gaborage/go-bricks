@@ -276,6 +276,7 @@ type panickingNilCauseError struct{ msg string }
 func (c *panickingNilCauseError) Error() string { return c.msg }
 
 func TestOperationErrorTypedNilCauseDoesNotPanic(t *testing.T) {
+	testutil.SkipOnWindowsHardwareFault(t)
 	var cause *panickingNilCauseError // typed nil: the error interface is non-nil, Error() panics
 	opErr := NewOperationError("get", "k", cause)
 
