@@ -1226,7 +1226,7 @@ func (c *client) extractTraceID(ctx context.Context, header string) string {
 			return id
 		}
 	}
-	return gobrickstrace.EnsureTraceID(context.Background())
+	return freshTraceID()
 }
 
 func (c *client) traceHeaderName() string {

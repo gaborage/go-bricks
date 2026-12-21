@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
@@ -101,7 +103,7 @@ func NewTraceIDInterceptorFor(header string) RequestInterceptor {
 		if req.Header.Get(header) == "" {
 			id, _ := gobrickstrace.IDFromContext(ctx)
 			if id = outboundTraceID(header, id); id == "" {
-				id = gobrickstrace.EnsureTraceID(context.Background())
+				id = freshTraceID()
 			}
 			req.Header.Set(header, id)
 		}
@@ -111,8 +113,8 @@ func NewTraceIDInterceptorFor(header string) RequestInterceptor {
 
 // outboundTraceID returns id when the client may send it under header, otherwise "".
 // X-Request-ID answers to the one request-id grammar every other door applies (ADR-070);
-// a custom header carries vendor formats that grammar refuses, so only a control byte,
-// which net/http would refuse to send, disqualifies the id there.
+// a custom header carries vendor formats that grammar refuses, so only a control byte
+// (tab included, though net/http would send it) disqualifies the id there.
 func outboundTraceID(header, id string) string {
 	if strings.EqualFold(header, gobrickstrace.HeaderXRequestID) {
 		return gobrickstrace.ValidateRequestID(id)
@@ -121,4 +123,9 @@ func outboundTraceID(header, id string) string {
 		return ""
 	}
 	return id
+}
+
+// freshTraceID mints the id sent when no source yields one the header accepts.
+func freshTraceID() string {
+	return uuid.New().String()
 }
