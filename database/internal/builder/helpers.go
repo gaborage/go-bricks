@@ -327,6 +327,7 @@ func (qb *QueryBuilder) isConflictNullExclusion(predicate dbtypes.Filter, confli
 
 // dollarPlaceholder spots a PostgreSQL positional parameter written into a
 // predicate, a literal included; a `$` inside an identifier (col$1) is not one.
+// The scan is lexical, so a quoted identifier such as "price $1" is refused too.
 var dollarPlaceholder = regexp.MustCompile(`(^|[^A-Za-z0-9_$])\$\d`)
 
 // hasUnescapedPlaceholder reports whether sql carries a `?` that squirrel's

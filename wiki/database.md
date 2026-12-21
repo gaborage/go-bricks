@@ -513,7 +513,8 @@ query, args, err := qb.BuildUpsert("accounts",
   `ID`, since `f.NotNull("ID")` names the folded column `id`.
 - **Refused at build, before anything runs:** a predicate that binds a value (`Eq`, `In`,
   `Between`, a `Raw` with arguments, an unescaped `?` or a `$N`), with
-  `types.ErrUpsertConflictPredicateBindsValue`. PostgreSQL proves at plan time that the
+  `types.ErrUpsertConflictPredicateBindsValue`. The `$N` scan is lexical, so it also refuses a
+  quoted identifier holding one, such as `"price $1"`; write such a predicate through `Suffix`. PostgreSQL proves at plan time that the
   predicate implies the index's own, and once pgx's cached statement runs on a generic plan a
   bound value no longer proves it, so such a statement works for its first executions on a
   connection and then fails with `there is no unique or exclusion constraint matching the ON

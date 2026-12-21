@@ -52,7 +52,9 @@ not: Oracle enforces uniqueness on a partly-null key, where a PostgreSQL partial
    placeholder pass would number (it would bind the statement's next value), or a `$N` naming one
    of the statement's own parameters (a literal included, as ADR-148's subquery guard; a `$` inside
    an identifier such as `col$1` is not one) is refused with
-   `types.ErrUpsertConflictPredicateBindsValue` before anything runs. Accepted shapes include
+   `types.ErrUpsertConflictPredicateBindsValue` before anything runs. The `$N` scan is lexical,
+   so it also refuses a quoted identifier holding one after a non-identifier character, such as
+   `"price $1"`: it fails closed, and such a predicate takes the `Suffix` route. Accepted shapes include
    `Null`, `NotNull`, `And`/`Or`/`Not` of those, and an argument-free `Raw` (a `??` escape is
    allowed), which keeps its `// SECURITY:` annotation. An argument-free `Raw` that writes a
    constant inline binds nothing, so the generic-plan hazard does not reach it and it stays
