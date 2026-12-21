@@ -90,8 +90,11 @@ func NewOracleStore(tableName string) (Store, error) {
 //
 // Under SERIALIZABLE a row committed by a concurrent transaction after this one began is
 // not visible to the read, so that race returns the violation instead of skipping, as
-// PostgreSQL's ON CONFLICT raises a serialization failure there; a retry in a new
-// transaction skips the row.
+// PostgreSQL's ON CONFLICT raises a serialization failure there. Under READ COMMITTED the
+// re-run insert can meet the same id committed by another publish after the read; that
+// double race (the row deleted, then written again, between two statements) also returns
+// the violation. Either way no duplicate is written, the transaction stays usable, and a
+// retry in a new transaction skips the row.
 func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error {
 	err := s.Insert(database.WithExpectedError(ctx, database.IsUniqueViolation), tx, record)
 	if !database.IsUniqueViolation(err) {
