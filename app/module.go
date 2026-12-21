@@ -189,9 +189,10 @@ type OutboxEvent struct {
 	// not part of the identity: a key must name one event, so one input that yields
 	// several events of a type to one destination needs a key per event, and services
 	// sharing an event type and destination must not reuse each other's keys (prefix
-	// the key with the service name). Any string is accepted; it is never
-	// stored, sent or logged as written, and it must not hold a secret or a card
-	// number. Empty keeps the random ID.
+	// the key with the service name). Any string is accepted. It is never stored,
+	// sent or logged as written, but every consumer receives the ID, and a guessable
+	// key can be recovered from it by trying candidates, so it must not hold a secret,
+	// a card number or other personal data. Empty keeps the random ID.
 	DedupKey string
 }
 
