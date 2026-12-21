@@ -7,12 +7,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	"github.com/gaborage/go-bricks/internal/otelbind"
 )
 
 const (
@@ -55,19 +55,17 @@ const (
 	methodPATCH   = "PATCH"
 )
 
-var (
-	// Singleton meter initialization guards.
-	httpMeter   metric.Meter
-	meterOnce   sync.Once
-	meterInitMu sync.Mutex
-
-	// Metric instruments.
+// httpInstruments are the HTTP client instruments, bound to the installed
+// MeterProvider and re-bound when another one is installed.
+type httpInstruments struct {
 	requestDuration  metric.Float64Histogram
 	activeRequests   metric.Int64UpDownCounter
 	requestBodySize  metric.Int64Histogram
 	responseBodySize metric.Int64Histogram
 	retriesTotal     metric.Int64Counter
-)
+}
+
+var httpMetrics = otelbind.NewMeter(httpMeterName, newHTTPInstruments)
 
 // logMetricError logs a metric initialization error to stderr.
 // Metric failures are best-effort and must not crash the application.
@@ -77,19 +75,14 @@ func logMetricError(metricName string, err error) {
 	}
 }
 
-// initHTTPMeter performs the one-time meter and instrument initialization.
-// Caller MUST hold meterInitMu.
-func initHTTPMeter() {
-	if httpMeter != nil {
-		return
-	}
-
-	httpMeter = otel.Meter(httpMeterName)
-
+// newHTTPInstruments creates the HTTP client instruments on meter. A creation
+// error is logged and leaves that instrument nil.
+func newHTTPInstruments(meter metric.Meter) httpInstruments {
+	var inst httpInstruments
 	var err error
 
 	// Duration histogram — explicit buckets per OTel HTTP client semconv recommendation.
-	requestDuration, err = httpMeter.Float64Histogram(
+	inst.requestDuration, err = meter.Float64Histogram(
 		metricRequestDuration,
 		metric.WithDescription("Duration of HTTP client requests"),
 		metric.WithUnit("s"),
@@ -98,7 +91,7 @@ func initHTTPMeter() {
 	logMetricError(metricRequestDuration, err)
 
 	// Up-down counter for in-flight requests.
-	activeRequests, err = httpMeter.Int64UpDownCounter(
+	inst.activeRequests, err = meter.Int64UpDownCounter(
 		metricActiveRequests,
 		metric.WithDescription("Number of in-flight HTTP client requests"),
 		metric.WithUnit("{request}"),
@@ -106,7 +99,7 @@ func initHTTPMeter() {
 	logMetricError(metricActiveRequests, err)
 
 	// Histogram for outgoing request body size.
-	requestBodySize, err = httpMeter.Int64Histogram(
+	inst.requestBodySize, err = meter.Int64Histogram(
 		metricRequestBodySize,
 		metric.WithDescription("Size of HTTP client request bodies"),
 		metric.WithUnit("By"),
@@ -114,7 +107,7 @@ func initHTTPMeter() {
 	logMetricError(metricRequestBodySize, err)
 
 	// Histogram for incoming response body size.
-	responseBodySize, err = httpMeter.Int64Histogram(
+	inst.responseBodySize, err = meter.Int64Histogram(
 		metricResponseBodySize,
 		metric.WithDescription("Size of HTTP client response bodies"),
 		metric.WithUnit("By"),
@@ -122,21 +115,14 @@ func initHTTPMeter() {
 	logMetricError(metricResponseBodySize, err)
 
 	// Counter for client-side retries.
-	retriesTotal, err = httpMeter.Int64Counter(
+	inst.retriesTotal, err = meter.Int64Counter(
 		metricRetriesTotal,
 		metric.WithDescription("Total number of HTTP client retry attempts"),
 		metric.WithUnit("{retry}"),
 	)
 	logMetricError(metricRetriesTotal, err)
-}
 
-// InitHTTPMeter initializes the HTTP client meter idempotently.
-// Subsequent calls after the first are no-ops. Holds meterInitMu so that
-// concurrent calls and ResetMeterForTesting cannot race on meterOnce.
-func InitHTTPMeter() {
-	meterInitMu.Lock()
-	defer meterInitMu.Unlock()
-	meterOnce.Do(initHTTPMeter)
+	return inst
 }
 
 // HTTPClientMeasurement carries all per-request data needed to emit OTel metrics.
@@ -167,7 +153,7 @@ type HTTPClientMeasurement struct {
 //   - http.client.request.body.size (bytes, when > 0)
 //   - http.client.response.body.size (bytes, when > 0)
 func RecordHTTPClientMetrics(ctx context.Context, m *HTTPClientMeasurement) {
-	InitHTTPMeter()
+	inst := httpMetrics.Get()
 
 	method := canonicalMethod(m.Method)
 	addr, port := serverAddressPort(m.URL)
@@ -187,43 +173,46 @@ func RecordHTTPClientMetrics(ctx context.Context, m *HTTPClientMeasurement) {
 	}
 	durationAttrs = append(durationAttrs, attribute.Int(attrHTTPResendCount, m.ResendCount))
 
-	if requestDuration != nil {
+	if inst.requestDuration != nil {
 		secs := float64(m.Elapsed.Nanoseconds()) / 1e9
-		requestDuration.Record(ctx, secs, metric.WithAttributes(durationAttrs...))
+		inst.requestDuration.Record(ctx, secs, metric.WithAttributes(durationAttrs...))
 	}
 
 	// Body-size histograms — only when bytes > 0.
-	if requestBodySize != nil && m.RequestBytes > 0 {
-		requestBodySize.Record(ctx, int64(m.RequestBytes), metric.WithAttributes(base...))
+	if inst.requestBodySize != nil && m.RequestBytes > 0 {
+		inst.requestBodySize.Record(ctx, int64(m.RequestBytes), metric.WithAttributes(base...))
 	}
-	if responseBodySize != nil && m.ResponseBytes > 0 {
-		responseBodySize.Record(ctx, int64(m.ResponseBytes), metric.WithAttributes(base...))
+	if inst.responseBodySize != nil && m.ResponseBytes > 0 {
+		inst.responseBodySize.Record(ctx, int64(m.ResponseBytes), metric.WithAttributes(base...))
 	}
 }
 
-// IncActiveRequests increments the http.client.active_requests counter.
-// Call this immediately before sending a request.
+// IncActiveRequests increments the http.client.active_requests counter and
+// returns the counter it incremented. Call this immediately before sending a
+// request, and hand the result to DecActiveRequests so the decrement lands on
+// the same instrument even when another provider is installed mid-request.
 // peer is the peer.service value (omitted when empty); method is the HTTP method;
 // addr is the server hostname (server.address, omitted when empty).
-func IncActiveRequests(ctx context.Context, peer, method, addr string) {
-	InitHTTPMeter()
-	if activeRequests == nil {
-		return
+func IncActiveRequests(ctx context.Context, peer, method, addr string) metric.Int64UpDownCounter {
+	counter := httpMetrics.Get().activeRequests
+	if counter == nil {
+		return nil
 	}
 	attrs := activeRequestAttrs(peer, canonicalMethod(method), addr)
-	activeRequests.Add(ctx, 1, metric.WithAttributes(attrs...))
+	counter.Add(ctx, 1, metric.WithAttributes(attrs...))
+	return counter
 }
 
-// DecActiveRequests decrements the http.client.active_requests counter.
-// Call this after the request completes (in a defer alongside IncActiveRequests).
-// addr is the server hostname (server.address, omitted when empty).
-func DecActiveRequests(ctx context.Context, peer, method, addr string) {
-	InitHTTPMeter()
-	if activeRequests == nil {
+// DecActiveRequests decrements counter, the one IncActiveRequests returned for
+// this request. Call this after the request completes (in a defer alongside
+// IncActiveRequests). addr is the server hostname (server.address, omitted when
+// empty).
+func DecActiveRequests(ctx context.Context, counter metric.Int64UpDownCounter, peer, method, addr string) {
+	if counter == nil {
 		return
 	}
 	attrs := activeRequestAttrs(peer, canonicalMethod(method), addr)
-	activeRequests.Add(ctx, -1, metric.WithAttributes(attrs...))
+	counter.Add(ctx, -1, metric.WithAttributes(attrs...))
 }
 
 // IncRetry increments the http.client.retries.total counter.
@@ -231,7 +220,7 @@ func DecActiveRequests(ctx context.Context, peer, method, addr string) {
 // (normalized via canonicalMethod); reason should be one of: "timeout", "5xx", "network",
 // "build_response".
 func IncRetry(ctx context.Context, peer, method, reason string) {
-	InitHTTPMeter()
+	retriesTotal := httpMetrics.Get().retriesTotal
 	if retriesTotal == nil {
 		return
 	}

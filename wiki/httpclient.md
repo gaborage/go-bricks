@@ -1027,7 +1027,7 @@ func TestMyService(t *testing.T) {
 }
 ```
 
-**Internal httpclient tests only:** `tracking.ResetMeterForTesting()` (in `httpclient/internal/tracking/testing.go`) resets cached instrument state so the next `InitHTTPMeter()` re-registers against whichever provider is active. The `internal/` boundary limits this to code within the `httpclient/**` package tree.
+The instruments re-bind whenever a different global provider has been installed, so installing one is all a test needs: the next request records on it. A request in flight across that swap decrements `http.client.active_requests` on the provider it incremented, never on the new one.
 
 ## Tracing
 
@@ -1108,7 +1108,7 @@ You don't need to change anything to benefit from the OTel propagator — leave 
 
 ### Zero-overhead when disabled
 
-When `observability.enabled: false`, the framework installs `noop.NewTracerProvider()` as the global tracer. `StartHTTPClientSpan` returns a non-recording span; `EndHTTPClientSpan` is a no-op; every span method call is a no-op. The only per-request cost is one `otel.Tracer(...)` lookup (cached after the first call inside `sync.Once`).
+When `observability.enabled: false`, the framework installs `noop.NewTracerProvider()` as the global tracer. `StartHTTPClientSpan` returns a non-recording span; `EndHTTPClientSpan` is a no-op; every span method call is a no-op. The only per-request cost is the cached tracer lookup: two atomic loads, re-binding only when a different global provider has been installed.
 
 ### Testing Tracing
 
@@ -1117,7 +1117,6 @@ Use `observability/testing` helpers — they're exactly the same shape as the me
 ```go
 import (
     obtest "github.com/gaborage/go-bricks/observability/testing"
-    "github.com/gaborage/go-bricks/httpclient/internal/tracking"
     "go.opentelemetry.io/otel"
 )
 
@@ -1125,11 +1124,7 @@ func TestModuleEmitsHTTPSpans(t *testing.T) {
     tp := obtest.NewTestTraceProvider()
     original := otel.GetTracerProvider()
     otel.SetTracerProvider(tp.TracerProvider)
-    tracking.ResetTracerForTesting()
-    defer func() {
-        otel.SetTracerProvider(original)
-        tracking.ResetTracerForTesting()
-    }()
+    defer otel.SetTracerProvider(original)
 
     // ... exercise code that performs an outbound HTTP call ...
 
@@ -1139,8 +1134,6 @@ func TestModuleEmitsHTTPSpans(t *testing.T) {
     obtest.AssertSpanAttribute(t, &span, "peer.service", "stripe")
 }
 ```
-
-**Internal httpclient tests only:** `tracking.ResetTracerForTesting()` resets cached tracer state so the next `InitHTTPTracer()` re-registers against whichever provider is active. Same `internal/` boundary as `ResetMeterForTesting`.
 
 ## Payload Logging
 

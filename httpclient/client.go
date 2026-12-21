@@ -799,8 +799,8 @@ func (c *client) Do(ctx context.Context, method string, req *Request) (*Response
 		addr = parsedURL.Hostname()
 	}
 
-	tracking.IncActiveRequests(ctx, c.config.PeerName, method, addr)
-	defer tracking.DecActiveRequests(ctx, c.config.PeerName, method, addr)
+	active := tracking.IncActiveRequests(ctx, c.config.PeerName, method, addr)
+	defer tracking.DecActiveRequests(ctx, active, c.config.PeerName, method, addr)
 
 	// Open the parent "Do" span — the logical request rollup. Closed in defer
 	// with the final attempt's outcome. Child spans per attempt are opened in

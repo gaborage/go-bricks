@@ -26,7 +26,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/gaborage/go-bricks/httpclient/internal/tracking"
 	"github.com/gaborage/go-bricks/jose"
 	jositest "github.com/gaborage/go-bricks/jose/testing"
 	"github.com/gaborage/go-bricks/logger"
@@ -1107,20 +1106,17 @@ func TestTraceIDPropagation(t *testing.T) {
 	})
 }
 
-// setupClientTestMeterProvider creates a TestMeterProvider, sets it as the global OTel
-// provider, resets tracking meter state, and initializes the instruments. Returns the
-// provider for metric collection and a cleanup function that must be deferred.
+// setupClientTestMeterProvider creates a TestMeterProvider and sets it as the global
+// OTel provider. Returns the provider for metric collection and a cleanup function
+// that must be deferred.
 func setupClientTestMeterProvider(t *testing.T) (mp *obtest.TestMeterProvider, cleanup func()) {
 	t.Helper()
 	prev := otel.GetMeterProvider()
 	mp = obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	tracking.ResetMeterForTesting()
-	tracking.InitHTTPMeter()
 	return mp, func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetMeterProvider(prev)
-		tracking.ResetMeterForTesting()
 	}
 }
 
@@ -1665,11 +1661,9 @@ func setupTestTracerForClient(t *testing.T) (tp *obtest.TestTraceProvider, clean
 	originalProp := otel.GetTextMapPropagator()
 	otel.SetTracerProvider(tp.TracerProvider)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	tracking.ResetTracerForTesting()
 	cleanup = func() {
 		otel.SetTracerProvider(originalTP)
 		otel.SetTextMapPropagator(originalProp)
-		tracking.ResetTracerForTesting()
 	}
 	return tp, cleanup
 }
@@ -1781,11 +1775,9 @@ func installNoopTracer(t *testing.T) {
 	originalProp := otel.GetTextMapPropagator()
 	otel.SetTracerProvider(tracenoop.NewTracerProvider())
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	tracking.ResetTracerForTesting()
 	t.Cleanup(func() {
 		otel.SetTracerProvider(originalTP)
 		otel.SetTextMapPropagator(originalProp)
-		tracking.ResetTracerForTesting()
 	})
 }
 

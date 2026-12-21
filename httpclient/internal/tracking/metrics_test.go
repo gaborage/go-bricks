@@ -13,23 +13,20 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/gaborage/go-bricks/internal/otelbind/bindtest"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
-// setupTestMeterProvider creates a test meter provider, sets it as the global provider,
-// resets meter state, and initializes the instruments. Returns the provider for metric
-// collection and a cleanup function.
+// setupTestMeterProvider creates a test meter provider and sets it as the global
+// provider. Returns the provider for metric collection and a cleanup function.
 func setupTestMeterProvider(t *testing.T) (mp *obtest.TestMeterProvider, cleanup func()) {
 	t.Helper()
 	prev := otel.GetMeterProvider()
 	mp = obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	ResetMeterForTesting()
-	InitHTTPMeter()
 	cleanup = func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetMeterProvider(prev)
-		ResetMeterForTesting()
 	}
 	return mp, cleanup
 }
@@ -270,8 +267,8 @@ func TestIncDecActiveRequestsBalanced(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	IncActiveRequests(ctx, "svc", "GET", "api.example.com")
-	DecActiveRequests(ctx, "svc", "GET", "api.example.com")
+	active := IncActiveRequests(ctx, "svc", "GET", "api.example.com")
+	DecActiveRequests(ctx, active, "svc", "GET", "api.example.com")
 
 	rm := mp.Collect(t)
 	obtest.AssertMetricExists(t, rm, metricActiveRequests)
@@ -387,8 +384,8 @@ func TestEmptyPeerNameOmitsPeerServiceAttribute(t *testing.T) {
 		RequestBytes:  100,
 		ResponseBytes: 50,
 	})
-	IncActiveRequests(ctx, "", "GET", "")
-	DecActiveRequests(ctx, "", "GET", "")
+	active := IncActiveRequests(ctx, "", "GET", "")
+	DecActiveRequests(ctx, active, "", "GET", "")
 	IncRetry(ctx, "", "GET", "timeout")
 
 	rm := mp.Collect(t)
@@ -460,13 +457,9 @@ func TestNoopMeterProviderPath(t *testing.T) {
 	original := otel.GetMeterProvider()
 	t.Cleanup(func() {
 		otel.SetMeterProvider(original)
-		ResetMeterForTesting()
-		// Re-initialize with real provider so other tests are unaffected.
 	})
 
-	// Install noop provider and reset cached meter.
 	otel.SetMeterProvider(metricnoop.NewMeterProvider())
-	ResetMeterForTesting()
 
 	ctx := context.Background()
 
@@ -479,8 +472,10 @@ func TestNoopMeterProviderPath(t *testing.T) {
 			Elapsed:    1 * time.Millisecond,
 		})
 	})
-	assert.NotPanics(t, func() { IncActiveRequests(ctx, "svc", "GET", "api.example.com") })
-	assert.NotPanics(t, func() { DecActiveRequests(ctx, "svc", "GET", "api.example.com") })
+	assert.NotPanics(t, func() {
+		DecActiveRequests(ctx, IncActiveRequests(ctx, "svc", "GET", "api.example.com"), "svc", "GET", "api.example.com")
+	})
+	assert.NotPanics(t, func() { DecActiveRequests(ctx, nil, "svc", "GET", "api.example.com") })
 	assert.NotPanics(t, func() { IncRetry(ctx, "svc", "GET", "timeout") })
 }
 
@@ -578,4 +573,60 @@ func TestServerAddressPort(t *testing.T) {
 			assert.Equal(t, tc.wantPort, port, "port mismatch")
 		})
 	}
+}
+
+func TestRecordersFollowProviderSwap(t *testing.T) {
+	sw := bindtest.NewMeterSwap(t)
+	ctx := context.Background()
+	record := func() {
+		RecordHTTPClientMetrics(ctx, &HTTPClientMeasurement{
+			Method:        "GET",
+			URL:           mustParseURL("https://api.example.com/ping"),
+			StatusCode:    200,
+			Elapsed:       time.Millisecond,
+			RequestBytes:  10,
+			ResponseBytes: 20,
+		})
+		IncRetry(ctx, "svc", "GET", "timeout")
+	}
+
+	record()
+	assertHTTPRecorded(t, sw.First.Collect(t))
+
+	sw.Swap(t)
+	record()
+	assertHTTPRecorded(t, sw.Second.Collect(t))
+}
+
+func assertHTTPRecorded(t *testing.T, rm metricdata.ResourceMetrics) {
+	t.Helper()
+	for _, name := range []string{metricRequestDuration, metricRequestBodySize, metricResponseBodySize} {
+		count, err := obtest.GetMetricHistogramCount(rm, name)
+		require.NoError(t, err, name)
+		assert.Equal(t, uint64(1), count, name)
+	}
+	obtest.AssertMetricValue(t, rm, metricRetriesTotal, int64(1))
+}
+
+// A request that starts under one provider and ends under another decrements
+// the counter it incremented, so the second provider never sees it go negative.
+func TestActiveRequestSpanningProviderSwapStaysBalanced(t *testing.T) {
+	sw := bindtest.NewMeterSwap(t)
+	ctx := context.Background()
+
+	spanning := IncActiveRequests(ctx, "svc", "GET", "api.example.com")
+	sw.Swap(t)
+	later := IncActiveRequests(ctx, "svc", "GET", "api.example.com")
+	assert.Equal(t, int64(1), activeRequestsValue(t, sw.Second.Collect(t)), "the later request is in flight on the second provider")
+
+	DecActiveRequests(ctx, spanning, "svc", "GET", "api.example.com")
+	DecActiveRequests(ctx, later, "svc", "GET", "api.example.com")
+	assert.Zero(t, activeRequestsValue(t, sw.Second.Collect(t)))
+}
+
+func activeRequestsValue(t *testing.T, rm metricdata.ResourceMetrics) int64 {
+	t.Helper()
+	v, err := obtest.GetMetricSumValue(rm, metricActiveRequests)
+	require.NoError(t, err)
+	return v.(int64)
 }
