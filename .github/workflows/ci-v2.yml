@@ -490,8 +490,8 @@ jobs:
       # distribution server (Maven Central stopped publishing the self-contained
       # platform CLI tarballs mid-11.x; see the Install step).
       # renovate: datasource=github-releases depName=flyway/flyway
-      FLYWAY_VERSION: 13.13.0
-      FLYWAY_SHA256: 0695a34868114c25e44bc4159d461c2173f8bfe383ce987bb9301a8562f7c056
+      FLYWAY_VERSION: 13.15.0
+      FLYWAY_SHA256: 6ffdf06dbc60f882a3dada2fc52df9d2a6d51f6978a1df4b41dff29c0624f564
       TESTCONTAINERS_SESSION_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       # Every test binary shares the reaper above, and Ryuk exits 10s after its
       # last client disconnects. `go test` starts packages in command-line order,
