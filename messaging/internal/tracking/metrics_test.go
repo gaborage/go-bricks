@@ -667,9 +667,14 @@ func TestRecordersFollowProviderSwap(t *testing.T) {
 
 func assertRecorded(t *testing.T, rm metricdata.ResourceMetrics) {
 	t.Helper()
-	count, err := obtest.GetMetricHistogramCount(rm, metricOperationDuration)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(1), count, "each attribute set records once")
+	duration := obtest.FindMetric(rm, metricOperationDuration)
+	require.NotNil(t, duration)
+	hist, ok := duration.Data.(metricdata.Histogram[float64])
+	require.True(t, ok)
+	require.Len(t, hist.DataPoints, 3, "AMQP publish, consume and stream publish each record")
+	for _, dp := range hist.DataPoints {
+		assert.Equal(t, uint64(1), dp.Count, "each attribute set records once")
+	}
 	for name, want := range map[string]int64{
 		metricMessagesSent:           2,
 		metricMessagesConsumed:       1,
