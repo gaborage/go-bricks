@@ -19,6 +19,7 @@ import (
 
 	"github.com/gaborage/go-bricks/app"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
+	"github.com/gaborage/go-bricks/multitenant"
 )
 
 // PublishedEvent records a single Publish() call for later assertion.
@@ -34,6 +35,7 @@ type PublishedEvent struct {
 type MockOutbox struct {
 	mu     sync.Mutex
 	events []PublishedEvent
+	keyed  map[dedupIdentity]string
 
 	// Configurable behavior
 	publishErr error
@@ -54,9 +56,18 @@ func (m *MockOutbox) WithError(err error) *MockOutbox {
 	return m
 }
 
+// dedupIdentity is what makes two keyed events the same to the mock: the context
+// tenant and the event's stated destination fields. The mock knows no default
+// exchange, so an event relying on it and one stating it are different here.
+type dedupIdentity struct {
+	tenant, eventType, exchange, routingKey, stream, key string
+}
+
 // Publish implements app.OutboxPublisher.
 // Records the event and returns a deterministic event ID ("mock-event-1", "mock-event-2", etc.).
-func (m *MockOutbox) Publish(_ context.Context, _ dbtypes.Tx, event *app.OutboxEvent) (string, error) {
+// An event with a DedupKey already published under the same tenant, event type,
+// exchange, routing key and stream is not recorded again; its first ID is returned.
+func (m *MockOutbox) Publish(ctx context.Context, _ dbtypes.Tx, event *app.OutboxEvent) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -64,11 +75,26 @@ func (m *MockOutbox) Publish(_ context.Context, _ dbtypes.Tx, event *app.OutboxE
 		return "", m.publishErr
 	}
 
+	var identity dedupIdentity
+	if event != nil && event.DedupKey != "" {
+		tenant, _ := multitenant.GetTenant(ctx)
+		identity = dedupIdentity{tenant, event.EventType, event.Exchange, event.RoutingKey, event.Stream, event.DedupKey}
+		if id, ok := m.keyed[identity]; ok {
+			return id, nil
+		}
+	}
+
 	id := fmt.Sprintf("mock-event-%d", m.idCounter.Add(1))
 	m.events = append(m.events, PublishedEvent{
 		EventID: id,
 		Event:   event,
 	})
+	if identity.key != "" {
+		if m.keyed == nil {
+			m.keyed = make(map[dedupIdentity]string)
+		}
+		m.keyed[identity] = id
+	}
 
 	return id, nil
 }
@@ -102,5 +128,6 @@ func (m *MockOutbox) Reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = nil
+	m.keyed = nil
 	m.idCounter.Store(0)
 }

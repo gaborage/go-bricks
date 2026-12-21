@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gaborage/go-bricks/app"
+	"github.com/gaborage/go-bricks/multitenant"
 )
 
 func TestMockOutboxPublishRecordsEvent(t *testing.T) {
@@ -152,4 +153,86 @@ func TestAssertEventWithExchangeSuccess(t *testing.T) {
 	_, _ = mock.Publish(context.Background(), nil, event)
 
 	AssertEventWithExchange(t, mock, "order.created", "order.events")
+}
+
+func TestMockOutboxPublishKeyedDuplicateIsRecordedOnce(t *testing.T) {
+	mock := NewMockOutbox()
+	event := &app.OutboxEvent{EventType: "order.created", AggregateID: "1", Exchange: "orders", DedupKey: "k1"}
+
+	first, err := mock.Publish(context.Background(), nil, event)
+	require.NoError(t, err)
+	again, err := mock.Publish(context.Background(), nil, &app.OutboxEvent{
+		EventType: "order.created", AggregateID: "2", Exchange: "orders", DedupKey: "k1",
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, first, again)
+	require.Len(t, mock.Events(), 1)
+	assert.Equal(t, "1", mock.Events()[0].Event.AggregateID, "the first event wins")
+
+	next, err := mock.Publish(context.Background(), nil, &app.OutboxEvent{EventType: "order.created", AggregateID: "3"})
+	require.NoError(t, err)
+	assert.Equal(t, "mock-event-2", next, "a duplicate does not advance the id counter")
+}
+
+func TestMockOutboxPublishKeyedEventsDifferingInIdentity(t *testing.T) {
+	base := app.OutboxEvent{EventType: "order.created", AggregateID: "1", Exchange: "orders", RoutingKey: "rk", DedupKey: "k1"}
+	tests := []struct {
+		name   string
+		tenant string
+		mutate func(e *app.OutboxEvent)
+	}{
+		{name: "tenant", tenant: "acme"},
+		{name: "event_type", mutate: func(e *app.OutboxEvent) { e.EventType = "order.updated" }},
+		{name: "exchange", mutate: func(e *app.OutboxEvent) { e.Exchange = "billing" }},
+		{name: "routing_key", mutate: func(e *app.OutboxEvent) { e.RoutingKey = "other" }},
+		{name: "stream", mutate: func(e *app.OutboxEvent) { e.Exchange, e.RoutingKey, e.Stream = "", "", "orders" }},
+		{name: "key", mutate: func(e *app.OutboxEvent) { e.DedupKey = "k2" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := NewMockOutbox()
+			first := base
+			_, err := mock.Publish(context.Background(), nil, &first)
+			require.NoError(t, err)
+
+			second := base
+			if tt.mutate != nil {
+				tt.mutate(&second)
+			}
+			ctx := context.Background()
+			if tt.tenant != "" {
+				ctx = multitenant.SetTenant(ctx, tt.tenant)
+			}
+			_, err = mock.Publish(ctx, nil, &second)
+			require.NoError(t, err)
+
+			assert.Len(t, mock.Events(), 2)
+		})
+	}
+}
+
+func TestMockOutboxResetForgetsKeyedEvents(t *testing.T) {
+	mock := NewMockOutbox()
+	event := &app.OutboxEvent{EventType: "order.created", AggregateID: "1", DedupKey: "k1"}
+	_, err := mock.Publish(context.Background(), nil, event)
+	require.NoError(t, err)
+
+	mock.Reset()
+	_, err = mock.Publish(context.Background(), nil, event)
+	require.NoError(t, err)
+
+	assert.Len(t, mock.Events(), 1)
+}
+
+func TestMockOutboxPublishKeyedEventsOnTwoStreams(t *testing.T) {
+	mock := NewMockOutbox()
+	for _, stream := range []string{"orders", "invoices"} {
+		_, err := mock.Publish(context.Background(), nil, &app.OutboxEvent{
+			EventType: "order.created", AggregateID: "1", Stream: stream, DedupKey: "k1",
+		})
+		require.NoError(t, err)
+	}
+
+	assert.Len(t, mock.Events(), 2)
 }

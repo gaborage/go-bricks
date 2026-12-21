@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -1098,6 +1099,174 @@ func TestPublisherAcceptsHeadersOutsideTheReservedPrefix(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, store.insertedRecords, 1)
 			assert.Equal(t, "abc", decodeRecordHeaders(t, store.insertedRecords[0])[tt.key])
+		})
+	}
+}
+
+// keyedStore is a mockStore with the idempotent insert, keeping the database's
+// semantics: a second record under an id it already holds is not written.
+type keyedStore struct {
+	mockStore
+	keyedRecords []*Record
+	keyedErr     error
+}
+
+func (s *keyedStore) insertIfAbsent(_ context.Context, _ dbtypes.Tx, record *Record) error {
+	if s.keyedErr != nil {
+		return s.keyedErr
+	}
+	for _, r := range s.keyedRecords {
+		if r.ID == record.ID {
+			return nil
+		}
+	}
+	s.keyedRecords = append(s.keyedRecords, record)
+	return nil
+}
+
+const dedupKeyFixture = "webhook-42"
+
+func keyedOrderEvent(exchange, routingKey string) *app.OutboxEvent {
+	return &app.OutboxEvent{
+		EventType:   eventTypeOrderCreated,
+		AggregateID: aggregateOrderID,
+		Payload:     []byte(`{"id":"123"}`),
+		Exchange:    exchange,
+		RoutingKey:  routingKey,
+		DedupKey:    dedupKeyFixture,
+	}
+}
+
+// TestPublisherPublishKeyedEventDerivesItsID pins the publisher end of the derivation:
+// the ID is the fixed vector for the resolved destination, and an event relying on the
+// default exchange and routing key gets the same ID as one stating them.
+func TestPublisherPublishKeyedEventDerivesItsID(t *testing.T) {
+	const want = "5ac2b8ec-4c81-564e-8a8b-55ad3366645d"
+	tests := []struct {
+		name  string
+		event *app.OutboxEvent
+	}{
+		{name: "explicit_destination", event: keyedOrderEvent("orders", eventTypeOrderCreated)},
+		{name: "default_exchange", event: keyedOrderEvent("", eventTypeOrderCreated)},
+		{name: "default_routing_key", event: keyedOrderEvent("orders", "")},
+		{name: "both_defaults", event: keyedOrderEvent("", "")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &keyedStore{}
+			pub := newPublisher(store, "orders", nil)
+			ctx := multitenant.SetTenant(context.Background(), "acme")
+
+			id, err := pub.Publish(ctx, &mockTx{}, tt.event)
+
+			require.NoError(t, err)
+			assert.Equal(t, want, id)
+			require.Len(t, store.keyedRecords, 1)
+			assert.Equal(t, want, store.keyedRecords[0].ID)
+			assert.Empty(t, store.insertedRecords, "a keyed event never takes the plain insert")
+		})
+	}
+}
+
+func TestPublisherPublishKeyedStreamEventDerivesItsID(t *testing.T) {
+	store := &keyedStore{}
+	pub := newPublisher(store, "", []string{"orders-stream"})
+	ctx := multitenant.SetTenant(context.Background(), "acme")
+
+	id, err := pub.Publish(ctx, &mockTx{}, &app.OutboxEvent{
+		EventType:   eventTypeOrderCreated,
+		AggregateID: aggregateOrderID,
+		Stream:      "orders-stream",
+		DedupKey:    dedupKeyFixture,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "4fe42736-0a60-5c33-ae15-4b2ed92c2ecb", id)
+}
+
+func TestPublisherPublishKeyedDuplicateReturnsTheFirstID(t *testing.T) {
+	store := &keyedStore{}
+	pub := newPublisher(store, "orders", nil)
+
+	first, err := pub.Publish(context.Background(), &mockTx{}, keyedOrderEvent("", ""))
+	require.NoError(t, err)
+	second := keyedOrderEvent("orders", eventTypeOrderCreated)
+	second.Payload = []byte(`{"id":"other"}`)
+	again, err := pub.Publish(context.Background(), &mockTx{}, second)
+
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
+	require.Len(t, store.keyedRecords, 1)
+	assert.JSONEq(t, `{"id":"123"}`, string(store.keyedRecords[0].Payload), "the first payload wins")
+}
+
+func TestPublisherPublishUnkeyedEventKeepsTheRandomIDAndPlainInsert(t *testing.T) {
+	store := &keyedStore{}
+	pub := newPublisher(store, "orders", nil)
+	event := keyedOrderEvent("orders", "")
+	event.DedupKey = ""
+
+	first, err := pub.Publish(context.Background(), &mockTx{}, event)
+	require.NoError(t, err)
+	second, err := pub.Publish(context.Background(), &mockTx{}, event)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first, second)
+	assert.Len(t, store.insertedRecords, 2)
+	assert.Empty(t, store.keyedRecords, "an unkeyed event never takes the idempotent insert")
+}
+
+// TestPublisherPublishKeepsTheDedupKeyOutOfRowsAndErrors proves the key never reaches a
+// persisted row (so no relay or store log can print it) nor any error Publish returns.
+func TestPublisherPublishKeepsTheDedupKeyOutOfRowsAndErrors(t *testing.T) {
+	const secretish = "dedup-sentinel-7f3a"
+
+	t.Run("persisted_row", func(t *testing.T) {
+		store := &keyedStore{}
+		pub := newPublisher(store, "orders", nil)
+		event := keyedOrderEvent("", "")
+		event.DedupKey = secretish
+		event.Headers = map[string]any{"x-priority": "high"}
+
+		_, err := pub.Publish(multitenant.SetTenant(context.Background(), "acme"), &mockTx{}, event)
+
+		require.NoError(t, err)
+		require.Len(t, store.keyedRecords, 1)
+		r := store.keyedRecords[0]
+		for _, field := range []string{r.ID, r.EventType, r.AggregateID, string(r.Payload), string(r.Headers),
+			r.Exchange, r.RoutingKey, r.Lane, r.Stream, r.PartitionKey, r.Status, r.Error} {
+			assert.NotContains(t, field, secretish)
+		}
+	})
+
+	failures := []struct {
+		name   string
+		store  Store
+		mutate func(e *app.OutboxEvent)
+	}{
+		{name: "store_error", store: &keyedStore{keyedErr: errors.New("insert failed")}},
+		{name: "store_without_capability", store: &mockStore{}},
+		{name: "empty_aggregate", store: &keyedStore{}, mutate: func(e *app.OutboxEvent) { e.AggregateID = "" }},
+		{name: "reserved_header", store: &keyedStore{}, mutate: func(e *app.OutboxEvent) {
+			e.Headers = map[string]any{"x-gobricks-x": "1"}
+		}},
+		{name: "unlisted_stream", store: &keyedStore{}, mutate: func(e *app.OutboxEvent) {
+			e.Exchange, e.RoutingKey, e.Stream = "", "", "nope"
+		}},
+	}
+	for _, tt := range failures {
+		t.Run(tt.name, func(t *testing.T) {
+			pub := newPublisher(tt.store, "orders", nil)
+			event := keyedOrderEvent("", "")
+			event.DedupKey = secretish
+			if tt.mutate != nil {
+				tt.mutate(event)
+			}
+
+			_, err := pub.Publish(multitenant.SetTenant(context.Background(), "acme"), &mockTx{}, event)
+
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), secretish)
 		})
 	}
 }
