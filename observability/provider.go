@@ -122,7 +122,7 @@ type provider struct {
 	// signals have returned, after storing their joined result in shutdownErr, and
 	// flushes, the ForceFlush calls in flight. A flush is admitted, or refused once
 	// shutdownDone is set, under mu, and the first Shutdown cancels the admitted
-	// ones in the same hold that sets it, so no flush outlives the shutdown's start.
+	// ones in the same hold that sets it, so no flush is admitted after the cancel.
 	mu           sync.Mutex
 	shutdownDone chan struct{}
 	shutdownErr  error

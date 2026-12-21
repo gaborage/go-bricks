@@ -256,17 +256,7 @@ func (firstBlockingMetricExporter) Aggregation(sdkmetric.InstrumentKind) sdkmetr
 }
 
 func (e firstBlockingMetricExporter) Export(ctx context.Context, rm *metricdata.ResourceMetrics) error {
-	total := 0
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
-				for _, dp := range sum.DataPoints {
-					total += int(dp.Value)
-				}
-			}
-		}
-	}
-	return e.export(ctx, total)
+	return e.export(ctx, int64SumTotal(rm))
 }
 
 // newFlushOverlapProvider builds a provider whose one signal exports through b with
