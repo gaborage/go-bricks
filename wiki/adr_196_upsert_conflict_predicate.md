@@ -73,7 +73,9 @@ not: Oracle enforces uniqueness on a partly-null key, where a PostgreSQL partial
 4. **Misuse is an error.** A nil option, a nil predicate, the predicate given twice, a predicate
    whose own rendering fails and one that renders no SQL are refused with
    `types.ErrUpsertInvalidOption`; a rendering failure also wraps its own error. Errors are
-   returned from `BuildUpsert`, match with `errors.Is`, and never carry argument values.
+   returned from `BuildUpsert` and match with `errors.Is`. The refusal text the framework writes
+   never carries an argument value; a wrapped rendering error keeps its original text, so a
+   `driver.Valuer` error that quotes its input reaches the caller as written.
 
 ## Consequences
 

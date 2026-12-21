@@ -526,7 +526,8 @@ query, args, err := qb.BuildUpsert("accounts",
   included, is refused with `types.ErrUpsertConflictPredicateUnsupported`.
 - **Misuse** — a nil option, a nil predicate, the predicate given twice, or one that fails to
   render or renders nothing — is `types.ErrUpsertInvalidOption`. Match every refusal with
-  `errors.Is`; none carries an argument value.
+  `errors.Is`. The framework's own refusal text carries no argument value; a wrapped rendering
+  failure keeps its original text, such as a `driver.Valuer` error that quotes its input.
 - **A predicate that compares to a constant** (`WHERE status = 'active'`) has no Filter form,
   because the Filter API binds every value. It stays on the PostgreSQL-only
   `qb.Insert(...).Suffix("ON CONFLICT … WHERE …")` route, with its review annotation.
