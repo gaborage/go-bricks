@@ -105,24 +105,29 @@ func newOpener(rt *sealruntime.Runtime, t reflect.Type, eventType string) (sealr
 // opener's error in its chain; the worker loop nacks it without requeue like
 // any other payload failure.
 func (h *sealedHandler[T]) Handle(ctx context.Context, delivery *amqp.Delivery) error {
+	_, err := h.handle(ctx, delivery)
+	return err
+}
+
+func (h *sealedHandler[T]) handle(ctx context.Context, delivery *amqp.Delivery) (refused bool, err error) {
 	if delivery == nil {
-		return newPayloadError(h.eventType, payloaderr.NewDecode(errNilDelivery, nilDeliverySummary))
+		return true, newPayloadError(h.eventType, payloaderr.NewDecode(errNilDelivery, nilDeliverySummary))
 	}
 
 	var payload T
 	env, err := h.opener.Open(ctx, delivery.Body, h.tenantRule(ctx, delivery), &payload)
 	if err != nil {
-		return newPayloadError(h.eventType, payloaderr.NewOpen(err))
+		return true, newPayloadError(h.eventType, payloaderr.NewOpen(err))
 	}
 	if body := payloaderr.ValidateStruct(payload); body != nil {
-		return newPayloadError(h.eventType, body)
+		return true, newPayloadError(h.eventType, body)
 	}
 
 	sealed := SealedEnvelope(env)
 	meta := Metadata{delivery: delivery, sealed: &sealed}
 	key, _ := meta.DedupKey() // sealed branch: never errors
 	ctx = context.WithValue(ctx, sealedDeliveryKey{}, key)
-	return h.fn(ctx, payload, meta)
+	return false, h.fn(ctx, payload, meta)
 }
 
 func (h *sealedHandler[T]) EventType() string {

@@ -126,17 +126,22 @@ func NewTypedHandler[T any](eventType string, fn func(context.Context, T) error)
 }
 
 func (h *typedHandler[T]) Handle(ctx context.Context, delivery *amqp.Delivery) error {
+	_, err := h.handle(ctx, delivery)
+	return err
+}
+
+func (h *typedHandler[T]) handle(ctx context.Context, delivery *amqp.Delivery) (refused bool, err error) {
 	if delivery == nil {
-		return newPayloadError(h.eventType, payloaderr.NewDecode(errNilDelivery, nilDeliverySummary))
+		return true, newPayloadError(h.eventType, payloaderr.NewDecode(errNilDelivery, nilDeliverySummary))
 	}
 
 	// A fresh payload per delivery: workers share the handler, not the value.
 	var payload T
 	if body := h.decoder.Decode(delivery.Body, &payload); body != nil {
-		return newPayloadError(h.eventType, body)
+		return true, newPayloadError(h.eventType, body)
 	}
 
-	return h.fn(ctx, payload, Metadata{delivery: delivery})
+	return false, h.fn(ctx, payload, Metadata{delivery: delivery})
 }
 
 func (h *typedHandler[T]) EventType() string {

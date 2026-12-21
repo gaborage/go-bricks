@@ -1627,7 +1627,7 @@ func (r *Registry) processMessage(ctx context.Context, consumer *ConsumerDeclara
 		Log:            log,
 		Handle: func(msgCtx context.Context, msgLog logger.Logger, traceID string) error {
 			logProcessing(msgLog, traceID, delivery, id)
-			return consumer.Handler.Handle(msgCtx, delivery)
+			return handleDelivery(msgCtx, consumer.Handler, delivery)
 		},
 		Refused: refusalFor(consumer, delivery),
 		LogOutcome: func(res *pipeline.Result) {

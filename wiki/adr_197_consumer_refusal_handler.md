@@ -7,15 +7,19 @@
 
 ## Context
 
-Under shared tenancy the delivery pipeline refuses a delivery whose tenant stamp is unusable
-before any consumer code runs, and the classic lane nacks it without requeue (ADR-087,
-decision 7).
+The classic lane refuses some deliveries before any consumer code runs, and nacks each without
+requeue:
+
+- the delivery pipeline's tenant-stamp refusal under shared tenancy (ADR-087, decision 7);
+- a typed consumer's decode or validation failure;
+- a sealed consumer's open refusal.
 
 On a queue whose dead-letter route is a terminal parking queue, that parks the message. On a
 hand-built retry route (dead-letter exchange, delay queue, back onto the queue) the nack is one
 more lap. The documented bound for such a route is a cap the handler reads with
 `messaging.DeathCount`, and the handler never runs for a refused delivery, so nothing the
-consumer could write ended the loop (#2582).
+consumer could write ended the loop (#2582). A consumer could step around the typed and sealed
+refusals by decoding inside a raw handler. It could not see a stamp refusal at all.
 
 ## Decision
 
@@ -37,20 +41,29 @@ consumer could write ended the loop (#2582).
    context and runs after the span closed.
 5. **The cause is the refusal's own error.** A stamp refusal matches the new sentinel
    `messaging.ErrTenantStampUnusable`, whatever its reason, and still renders the reason and the
-   byte length only.
-6. **A stamp refusal runs with no tenant.** The context carries none, so per-tenant accessors
-   keep failing closed. ADR-087's rule that the handler never sees such a delivery is unchanged.
-   The pipeline sheds any tenant before it calls the refusal handler (new
-   `multitenant.WithoutTenant`), so this does not rest on what the context that started the
-   consumers carried. What a handler inherits from that context is unchanged.
-7. **Under `AutoAck`** the broker settled the delivery already. The refusal handler still runs
+   byte length only. A typed or sealed refusal is the `*PayloadError` the door built.
+6. **A refusal is marked where it is built**, never inferred from the error's type. The typed and
+   sealed handlers report their own refusals to the lane through an unexported method, so their
+   exported `Handle` returns what it always has, and a `*PayloadError` the consumer's function
+   returns is that function's error, not a refusal. A typed handler wrapped in a `MessageHandler`
+   of the consumer's own is the consumer's code for the same reason.
+7. **With tenant stamps on, a refusal runs with no tenant.** The pipeline sheds any tenant before
+   it calls the refusal handler (new `multitenant.WithoutTenant`), so per-tenant accessors keep
+   failing closed and nothing rests on what the context that started the consumers carried. That
+   includes a typed or sealed refusal, whose stamp the pipeline accepted: the door that ran under
+   it turned the delivery away, and a sealed one may have been refused because its signed tenant
+   contradicts that very stamp. With stamps off the delivery supplies no tenant, so the refusal
+   handler gets the consumer's own context: on a per-tenant consumer that is its key's tenant,
+   and it can park in that tenant's store. The log record differs on purpose: a stamp refusal's
+   record names no tenant, while a typed or sealed refusal's keeps the stamp the pipeline
+   accepted, as a handler failure on that delivery would, because it says whose producer sent
+   the payload. What a handler inherits from the context that started the consumers is
+   unchanged, as is ADR-087's rule that the handler never sees a stamp-refused delivery.
+8. **Under `AutoAck`** the broker settled the delivery already. The refusal handler still runs
    and its return decides only what is reported.
-8. **The replay hash covers its presence**, as it covers `TenantOptional`.
-9. **Classic lane only.** On the streams lane a refused delivery leaves its offset uncommitted,
-   is never parked by the hold, and a later success commits past it, so nothing cycles.
-10. **Tenant-stamp refusals only, for now.** A typed consumer's decode or validation failure and a
-    sealed consumer's open refusal are also raised before the consumer's function and are still
-    nacked. A consumer can step around those by decoding inside a raw handler.
+9. **The replay hash covers its presence**, as it covers `TenantOptional`.
+10. **Classic lane only.** On the streams lane a refused delivery leaves its offset uncommitted,
+    is never parked by the hold, and a later success commits past it, so nothing cycles.
 
 ## Alternatives rejected
 
@@ -73,3 +86,9 @@ consumer could write ended the loop (#2582).
   stamp. Such a copy carries no stamp, so redriving it onto the queue of a `TenantOptional`
   consumer would run it as a tenant-less event: the consumer marks what it parks and keeps it off
   those queues. The framework writes no marker of its own.
+- A refusal is not retried in place by a retry policy.
+- The framework does not grade refusals. A sealed delivery that could open on a later lap (an
+  unknown key generation during a rotation, a key-resolver fault) is handed over like any other,
+  because on a retry route the consumer is the only code that can bound its laps.
+  `SealOpenRefusedError.Recoverable` and `Code` tell it apart, and a refusal handler that
+  disposes of one drops a message that was about to become readable.

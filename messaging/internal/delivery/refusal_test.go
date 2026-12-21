@@ -131,3 +131,146 @@ func TestRunDoesNotAckADisposedRefusalItCouldNotReport(t *testing.T) {
 	assert.Equal(t, Panicked, settled.Outcome)
 	assert.False(t, settled.Disposed)
 }
+
+// TestRunTreatsAMarkedHandleErrorAsARefusal covers the refusals a lane's own
+// doors raise inside Handle. The mark is what makes one a refusal, never the
+// error's type, and it is gone from the result either way.
+func TestRunTreatsAMarkedHandleErrorAsARefusal(t *testing.T) {
+	doorErr := errors.New("payload could not be decoded")
+	refusing := func(context.Context, logger.Logger, string) error { return Refusal(doorErr) }
+
+	t.Run("marked_error_reaches_the_refusal_handler_unwrapped", func(t *testing.T) {
+		h := newHarness(t)
+		req := h.request(refusing)
+		var cause error
+		req.Refused = func(_ context.Context, err error) error {
+			cause = err
+			return nil
+		}
+
+		res := h.runRequest(req)
+
+		assert.Same(t, doorErr, cause)
+		assert.Equal(t, HandlerError, res.Outcome)
+		assert.Same(t, doorErr, res.Err)
+		assert.True(t, res.Disposed)
+		assert.Equal(t, 1, res.Attempts)
+	})
+
+	t.Run("marked_error_without_a_refusal_handler_is_the_error_itself", func(t *testing.T) {
+		h := newHarness(t)
+
+		res := h.run(refusing)
+
+		assert.Equal(t, HandlerError, res.Outcome)
+		assert.Same(t, doorErr, res.Err)
+		assert.False(t, res.Disposed)
+	})
+
+	t.Run("unmarked_error_never_reaches_the_refusal_handler", func(t *testing.T) {
+		h := newHarness(t)
+		req := h.request(func(context.Context, logger.Logger, string) error { return doorErr })
+		refused := 0
+		req.Refused = func(context.Context, error) error {
+			refused++
+			return nil
+		}
+
+		res := h.runRequest(req)
+
+		assert.Zero(t, refused)
+		assert.Same(t, doorErr, res.Err)
+		assert.False(t, res.Disposed)
+	})
+
+	t.Run("refusal_handler_error_joins_the_cause", func(t *testing.T) {
+		h := newHarness(t)
+		req := h.request(refusing)
+		parkErr := errors.New("parking exchange unreachable")
+		req.Refused = func(context.Context, error) error { return parkErr }
+
+		res := h.runRequest(req)
+
+		assert.Equal(t, HandlerError, res.Outcome)
+		assert.False(t, res.Disposed)
+		require.ErrorIs(t, res.Err, doorErr)
+		require.ErrorIs(t, res.Err, parkErr)
+		assert.Equal(t, 1, res.Attempts)
+	})
+
+	t.Run("refusal_handler_returning_the_cause_reports_the_cause_itself", func(t *testing.T) {
+		// "One more lap" returns the cause. Joining it to itself would print it
+		// twice and hide its type from the metric and the span.
+		h := newHarness(t)
+		req := h.request(refusing)
+		req.Refused = func(_ context.Context, cause error) error { return cause }
+
+		res := h.runRequest(req)
+
+		assert.Equal(t, HandlerError, res.Outcome)
+		assert.False(t, res.Disposed)
+		assert.Equal(t, doorErr, res.Err)
+		assert.Equal(t, doorErr.Error(), res.Err.Error())
+	})
+
+	t.Run("refusal_handler_panic_keeps_the_cause_and_the_attempt", func(t *testing.T) {
+		h := newHarness(t)
+		req := h.request(refusing)
+		req.Refused = func(context.Context, error) error { panic("refusal handler exploded") }
+
+		var res *Result
+		require.NotPanics(t, func() { res = h.runRequest(req) })
+
+		assert.Equal(t, Panicked, res.Outcome)
+		assert.False(t, res.Disposed)
+		assert.Equal(t, "string", res.PanicType)
+		require.ErrorIs(t, res.Err, doorErr)
+		assert.Equal(t,
+			"payload could not be decoded (refusal handler panicked, type: string)", res.Err.Error())
+		assert.Equal(t, 1, res.Attempts)
+	})
+
+	t.Run("refusal_handler_never_runs_under_the_stamped_tenant", func(t *testing.T) {
+		// The stamp is producer-written. The door ran under it and turned the
+		// delivery away, so nothing has vouched for that tenant.
+		h := newHarness(t)
+		var doorTenant, refusalTenant bool
+		req := h.request(func(ctx context.Context, _ logger.Logger, _ string) error {
+			_, doorTenant = multitenant.GetTenant(ctx)
+			return Refusal(doorErr)
+		})
+		req.TenantStamps = true
+		req.Carrier = mapCarrier{tenantstamp.Header: "acme"}
+		req.Refused = func(ctx context.Context, _ error) error {
+			_, refusalTenant = multitenant.GetTenant(ctx)
+			return nil
+		}
+
+		res := Run(multitenant.SetTenant(context.Background(), "starter"), req)
+
+		assert.True(t, res.Disposed)
+		assert.True(t, doorTenant)
+		assert.False(t, refusalTenant)
+	})
+
+	t.Run("refusal_handler_keeps_the_consumers_own_tenant_with_stamps_off", func(t *testing.T) {
+		// A per-tenant consumer reads no stamp: its tenant is its key's, and the
+		// refusal handler may park in that tenant's store.
+		h := newHarness(t)
+		req := h.request(func(context.Context, logger.Logger, string) error { return Refusal(doorErr) })
+		var refusalTenant string
+		req.Refused = func(ctx context.Context, _ error) error {
+			refusalTenant, _ = multitenant.GetTenant(ctx)
+			return nil
+		}
+
+		res := Run(multitenant.SetTenant(context.Background(), "globex"), req)
+
+		assert.True(t, res.Disposed)
+		assert.Equal(t, "globex", refusalTenant)
+	})
+
+	t.Run("nil_is_never_a_refusal", func(t *testing.T) {
+		assert.NoError(t, Refusal(nil))
+	})
+}
