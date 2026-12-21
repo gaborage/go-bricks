@@ -9,8 +9,8 @@ import (
 
 // idempotentInserter is the store capability a keyed event needs: an insert that
 // writes nothing when a row with the record's ID already exists, and leaves the
-// transaction usable. Both vendor stores and lazyStore implement it; the Store
-// interface does not carry it, so implementers outside the package are unaffected.
+// transaction usable. Both vendor stores implement it; the Store interface does not
+// carry it, so implementers outside the package are unaffected.
 type idempotentInserter interface {
 	insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error
 }
@@ -26,10 +26,9 @@ func insertKeyed(ctx context.Context, store Store, tx dbtypes.Tx, record *Record
 	return inserter.insertIfAbsent(ctx, tx, record)
 }
 
-// The publisher reaches a vendor store only through lazyStore, so all three must keep
-// the capability: a missing forward would refuse every keyed event at runtime.
+// The publisher is handed the vendor store itself, so both must keep the capability:
+// a missing one would refuse every keyed event at runtime.
 var (
 	_ idempotentInserter = (*postgresStore)(nil)
 	_ idempotentInserter = (*oracleStore)(nil)
-	_ idempotentInserter = (*lazyStore)(nil)
 )
