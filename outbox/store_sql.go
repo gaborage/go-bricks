@@ -51,13 +51,24 @@ func (s *sqlStore) op(name string) string {
 	return "outbox " + s.vendor + ": " + name + " failed"
 }
 
+// insertColumns is the column list Insert writes, in the order of insertValues.
+var insertColumns = []string{
+	"id", "event_type", "aggregate_id", "payload", "headers", "exchange", "routing_key",
+	"lane", "stream", "partition_key", "status", "created_at",
+}
+
+func insertValues(record *Record) []any {
+	return []any{
+		record.ID, record.EventType, record.AggregateID, record.Payload, record.Headers,
+		record.Exchange, record.RoutingKey, laneOrDefault(record.Lane), record.Stream,
+		record.PartitionKey, record.Status, record.CreatedAt,
+	}
+}
+
 func (s *sqlStore) Insert(ctx context.Context, tx dbtypes.Tx, record *Record) error {
 	return database.ExecuteInsert(ctx, tx, s.qb.Insert(s.tableName).
-		Columns("id", "event_type", "aggregate_id", "payload", "headers", "exchange", "routing_key",
-			"lane", "stream", "partition_key", "status", "created_at").
-		Values(record.ID, record.EventType, record.AggregateID, record.Payload, record.Headers,
-			record.Exchange, record.RoutingKey, laneOrDefault(record.Lane), record.Stream,
-			record.PartitionKey, record.Status, record.CreatedAt),
+		Columns(insertColumns...).
+		Values(insertValues(record)...),
 		s.op("insert"))
 }
 

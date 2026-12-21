@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 
+	"github.com/gaborage/go-bricks/database"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/internal/sqlid"
 )
@@ -71,6 +72,18 @@ func NewOracleStore(tableName string) (Store, error) {
 		return nil, err
 	}
 	return &oracleStore{sqlStore: newSQLStore(dbtypes.Oracle, "oracle", tableName, "error_msg", scanOracleRecord)}, nil
+}
+
+// insertIfAbsent is the keyed insert: the plain insert with a unique violation on the
+// id treated as "already written", the inbox ledger's pattern. Oracle has no ON
+// CONFLICT, but ORA-00001 rolls back only the statement, so the caller's transaction
+// stays usable. The violation is declared expected so it is not logged as a failure.
+func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error {
+	err := s.Insert(database.WithExpectedError(ctx, database.IsUniqueViolation), tx, record)
+	if database.IsUniqueViolation(err) {
+		return nil
+	}
+	return err
 }
 
 // scanOracleRecord reads one FetchPending row. Oracle stores an empty
