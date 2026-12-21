@@ -508,10 +508,10 @@ func FuzzRequestValueReachesNoSink(f *testing.F) {
 	for i := range scanShapes {
 		f.Add(uint8(i), testutil.ScanHead+testutil.ScanTail)
 	}
-	f.Add(uint8(0), testutil.ScanHead+"/"+testutil.ScanTail+"?#%")
-	f.Add(uint8(5), testutil.ScanHead+"\u00fc\u20ac"+testutil.ScanTail)
-	f.Add(uint8(6), testutil.ScanHead+":cancel"+testutil.ScanTail)
-	f.Add(uint8(7), " "+testutil.ScanHead+"%2F"+testutil.ScanTail+" ")
+	f.Add(scanShapeIndex("matched_route"), testutil.ScanHead+"/"+testutil.ScanTail+"?#%")
+	f.Add(scanShapeIndex("wildcard"), testutil.ScanHead+"\u00fc\u20ac"+testutil.ScanTail)
+	f.Add(scanShapeIndex("inline_verb"), testutil.ScanHead+":cancel"+testutil.ScanTail)
+	f.Add(scanShapeIndex("group_catch_all"), " "+testutil.ScanHead+"%2F"+testutil.ScanTail+" ")
 
 	DefaultRouteRegistry.Clear()
 	f.Cleanup(DefaultRouteRegistry.Clear)
@@ -520,9 +520,10 @@ func FuzzRequestValueReachesNoSink(f *testing.F) {
 
 	var vocab strings.Builder
 	for i := range scanShapes {
-		_, texts := rig.serve(scanShapes[i].method, scanTarget(&scanShapes[i], "", "x", "a", "a"), scanShapes[i].header)
-		for _, label := range slices.Sorted(maps.Keys(texts)) {
-			vocab.WriteString(strings.Join(texts[label], "\n") + "\n")
+		shape := &scanShapes[i]
+		_, texts := rig.serve(shape.method, scanTarget(shape, "", "x", "a", "a"), shape.header)
+		for _, lines := range texts {
+			vocab.WriteString(strings.Join(lines, "\n") + "\n")
 		}
 		fmt.Fprintf(&vocab, "%+v\n", exp.GetSpans()) // a superset of every span's text
 	}
@@ -544,16 +545,26 @@ func FuzzRequestValueReachesNoSink(f *testing.F) {
 	})
 }
 
-// fuzzWindows returns every fuzzWindow-byte run of value, raw and escaped, that framework does
-// not already print.
+// fuzzWindows returns every distinct fuzzWindow-byte run of value, raw and escaped, that
+// framework does not already print.
 func fuzzWindows(framework, value string) []string {
+	seen := map[string]bool{}
 	var windows []string
 	for _, s := range []string{value, url.PathEscape(value), url.QueryEscape(value)} {
 		for i := 0; i+fuzzWindow <= len(s); i++ {
-			if w := s[i : i+fuzzWindow]; !strings.Contains(framework, w) {
+			if w := s[i : i+fuzzWindow]; !seen[w] && !strings.Contains(framework, w) {
+				seen[w] = true
 				windows = append(windows, w)
 			}
 		}
 	}
 	return windows
+}
+
+func scanShapeIndex(name string) uint8 {
+	i := slices.IndexFunc(scanShapes, func(s scanShape) bool { return s.name == name })
+	if i < 0 {
+		panic("no scan shape " + name)
+	}
+	return uint8(i)
 }
