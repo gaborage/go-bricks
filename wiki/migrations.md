@@ -19092,25 +19092,26 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   for each hit, trace what id it yields. Then, in saved log queries, dashboards and alerts,
   every filter or join on `request_id` over the client's `REST client request`,
   `REST client response` and `REST client refused an unprotected successful response` lines, any
-  strict schema or test of those lines' keys, and every peer that reads the trace header this
-  client sends, one that expects a different id on each retry included.
+  strict schema or test of those lines' keys, any query that selects them by a missing
+  `correlation_id`, any alert or query on the level of access lines, and every peer that reads the
+  trace header this client sends, one that expects a different id on each retry included.
 - gate: match = under `X-Request-ID` (the default header, or `WithTraceIDHeader` naming it in any
   case), an extractor, generator or `trace.WithTraceID` context id that can yield a value outside
   `^[A-Za-z0-9_-]{1,128}$`, such as a dotted, spaced or longer id; under a custom header, a source
   that can yield a control byte (CR/LF included); a query, alert or join that reads `request_id` on
   a client log line whose value is outside that grammar, a vendor id under a custom header or a
   value set explicitly through `Request.Headers` or `WithDefaultHeader` included; a strict schema or
-  test of the three lines' keys; a join on the refusal WARN's `request_id` for a client whose
-  `X-Request-ID` is missing or outside the grammar; an alert, dashboard or query on the level of
-  access lines, in a service whose handlers call a peer through a client with an inbound JOSE
-  policy; or a
+  test of the three lines' keys, or a query for those without a `correlation_id`; a join on the
+  refusal WARN's `request_id` for a client whose `X-Request-ID` is missing or outside the grammar;
+  an alert, dashboard or query on the level of access lines, in a service whose handlers call a peer
+  through a client with an inbound JOSE policy; or a
   `NewTraceIDInterceptor`/`NewTraceIDInterceptorFor` whose context id can fail the same rule; or, on
   a client with retries, a generator or a peer that relies on one id per attempt. no-match = every
   source yields ids inside the grammar (the framework's own context ids and the default UUID
   generator always do), no query reads `request_id` for a client line whose header value is outside
-  it, no strict schema or test reads the three lines' keys, nothing reads the level of access
-  lines whose handler can meet a JOSE plaintext refusal, and nothing tells the retries of one call
-  apart by this id.
+  it, no strict schema, test or missing-`correlation_id` query reads the three lines' keys, nothing
+  reads the level of access lines whose handler can meet a JOSE plaintext refusal, and nothing tells
+  the retries of one call apart by this id.
 - scope: the trace header the client fills when the request does not carry it, both trace-ID
   interceptors, and the id fields of the client's request and response log lines, info and debug,
   and of the JOSE plaintext-refusal WARN. The client takes the extractor's id, else the generator's,

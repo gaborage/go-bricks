@@ -196,8 +196,8 @@ returns `nil` and an error matching `errors.Is(err, httpclient.ErrJOSEPlaintextR
 wrapped with the status and the peer name from `WithPeerName`. The response body is closed
 and discarded — it reaches neither the caller nor a response interceptor — and, when the
 transport has a usable `Logger`, one WARN records the direction and that same status and
-peer plus the `request_id`, the `X-Request-ID` the request carried, omitted when
-`trace.ValidateRequestID` refuses it or a custom `TraceIDHeader` carries the id instead. The
+peer plus the `request_id`, the `X-Request-ID` the request carried, omitted when that header is
+absent or `trace.ValidateRequestID` refuses its value. The
 line is bound to the request's context, so it carries that context's `correlation_id`, and
 inside an HTTP handler it raises the request's access line to WARN. Never the body bytes, those being
 exactly what must not be trusted. The refusal is **terminal**: it is exempt from the retry
@@ -1115,8 +1115,8 @@ also one per call, when their header refuses it.
 
 The client's request and response log lines carry `request_id` only when
 `trace.ValidateRequestID` accepts the header's value, whatever the header or source: the field
-names the id the peer received. A vendor id under a custom header, or an explicit value outside
-the grammar, is therefore sent but not logged as `request_id`.
+names the id the peer received. A value outside that grammar, such as most vendor ids under a
+custom header, is therefore sent but not logged as `request_id`.
 
 The lines are also bound to the attempt's context
 ([observability.md](observability.md#correlation-fields-and-exemplars)): they carry the
