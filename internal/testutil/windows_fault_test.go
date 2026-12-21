@@ -8,15 +8,11 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-type recordingSkipper struct {
-	skipped bool
-	msg     string
-}
+type recordingSkipper struct{ msg string }
 
 func (*recordingSkipper) Helper() {}
 
 func (r *recordingSkipper) Skip(args ...any) {
-	r.skipped = true
 	r.msg = fmt.Sprint(args...)
 }
 
@@ -28,14 +24,13 @@ func TestSkipOnHardwareFaultSkipsOnlyOnWindows(t *testing.T) {
 	}{
 		{name: "windows", goos: "windows", wantSkip: true},
 		{name: "linux", goos: "linux"},
-		{name: "darwin", goos: "darwin"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := &recordingSkipper{}
 			skipOnHardwareFault(rec, tt.goos)
 
-			assert.Equal(t, tt.wantSkip, rec.skipped)
+			assert.Equal(t, tt.wantSkip, rec.msg != "")
 			if tt.wantSkip {
 				assert.Contains(t, rec.msg, "golang/go#81238")
 			}

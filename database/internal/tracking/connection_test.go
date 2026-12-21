@@ -12,6 +12,7 @@ import (
 	"github.com/gaborage/go-bricks/database/internal/wrapper"
 	"github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/logger"
+	"github.com/gaborage/go-bricks/testing/fixtures"
 )
 
 const (
@@ -70,19 +71,6 @@ func closeSilently(rows *sql.Rows) {
 	}
 }
 
-// closableRows returns an empty result set that closes cleanly: a bare new(sql.Rows)
-// has no driver connection, so closing it takes a nil-pointer fault.
-func closableRows() (*sql.Rows, error) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		return nil, err
-	}
-	mock.ExpectQuery(selectOne).WillReturnRows(sqlmock.NewRows([]string{"n"}))
-	rows, err := db.QueryContext(context.Background(), selectOne)
-	_ = db.Close() // the open result set keeps its connection until rows.Close
-	return rows, err
-}
-
 func (s *stubConnection) Query(_ context.Context, query string, args ...any) (*sql.Rows, error) {
 	s.queryCalls = append(s.queryCalls, struct {
 		query string
@@ -91,7 +79,8 @@ func (s *stubConnection) Query(_ context.Context, query string, args ...any) (*s
 	if s.queryErr != nil {
 		return nil, s.queryErr
 	}
-	return closableRows()
+	// Real, closable rows: closing a bare new(sql.Rows) takes a nil-pointer fault.
+	return fixtures.NewMockRows([]string{"n"}, nil), nil
 }
 
 func (s *stubConnection) QueryRow(_ context.Context, query string, args ...any) types.Row {
