@@ -1,9 +1,20 @@
 # ADR-070: Inbound trace identifiers are validated at the trace seam
 
 - **Status**: Accepted
-- **Date**: 2026-08-19 (amended 2026-12-15, ADR-189)
+- **Date**: 2026-08-19 (amended 2026-12-20; 2026-12-15, ADR-189)
 - **Related**: [ADR-068](adr_068_delivery_pipeline.md) and [ADR-069](adr_069_pipeline_owns_settlement_timing.md) (the delivery pipeline both messaging lanes run on, which is where the AMQP door reaches this seam)
 
+> **Amended (2026-12-20, the HTTP client's trace header):** `httpclient` was the one outbound
+> path that sent its trace header unchecked. It filled the header from `TraceIDExtractor`, else
+> the `NewTraceID` generator, and `NewTraceIDInterceptor`/`NewTraceIDInterceptorFor` copied the
+> context's id, so an id this ADR's doors refuse left the process verbatim, and one carrying
+> CR/LF failed the request. The client now sends, under `X-Request-ID` (any case), only an id
+> `ValidateRequestID` accepts, and under a custom header any id without a control byte, so
+> vendor formats still pass. It takes the extractor's id, else the generator's, else a fresh
+> UUID, and never truncates. A value the caller sets explicitly is sent as it is. Its log
+> lines carry `request_id` only when `ValidateRequestID` accepts the value, the rule the JOSE
+> plaintext-refusal WARN already follows (#2536, `[C76.2]`).
+>
 > **Amended (2026-12-15, by [ADR-189](adr_189_published_messages_keep_the_request_id.md)):** the
 > outbound `X-Request-ID` is the context's own id when `ValidateRequestID` accepts it, so a
 > handler and the consumer of a message it publishes log one `correlation_id`; beside a valid
