@@ -11,7 +11,7 @@ VERSION := $(shell git describe --tags --match "tools/migration/v*" --always --d
 GOVULNCHECK_VERSION := v1.11.0
 # Keep in sync with the other module's Makefile.
 # renovate: datasource=go depName=github.com/securego/gosec/v2
-GOSEC_VERSION := v2.30.0
+GOSEC_VERSION := v2.31.0
 # Installed, not `go run`, for the reason on the root Makefile's GOSEC_DIR (#1757).
 GOSEC_DIR := $(CURDIR)/.tools/gosec-$(GOSEC_VERSION)
 GOSEC_BIN := $(GOSEC_DIR)/gosec
