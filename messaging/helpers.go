@@ -131,6 +131,9 @@ type ConsumerOptions struct {
 	// (a control-plane consumer). Default false: a consumer that needs a tenant fails
 	// the delivery closed rather than running the handler without one.
 	TenantOptional bool
+	// OnRefused settles a delivery the framework refused before Handler ran. See
+	// RefusalHandler.
+	OnRefused RefusalHandler
 }
 
 // NewConsumer creates a consumer declaration from options.
@@ -149,6 +152,7 @@ func NewConsumer(opts *ConsumerOptions) *ConsumerDeclaration {
 		PrefetchCount:  opts.PrefetchCount,
 		Args:           opts.Args,
 		TenantOptional: opts.TenantOptional,
+		OnRefused:      opts.OnRefused,
 	}
 }
 

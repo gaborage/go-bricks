@@ -18,6 +18,11 @@ const TenantStampHeader = tenantstamp.Header
 // The streams lane re-exports this same value, so errors.Is holds across lanes.
 var ErrTenantStampConflict = tenantstamp.ErrConflict
 
+// ErrTenantStampUnusable matches the cause a RefusalHandler receives when the
+// delivery pipeline refused a delivery for its tenant stamp: missing on a consumer
+// that needs one, not a string, or off the tenant-ID grammar.
+var ErrTenantStampUnusable = tenantstamp.ErrUnusable
+
 // ResolveTenantStamp is the publish-side stamp rule for a writer that persists a
 // message for later delivery instead of publishing it now — the outbox, whose
 // Publish must snapshot the tenant while the originating context is still live,

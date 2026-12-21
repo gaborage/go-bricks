@@ -252,6 +252,9 @@ type ConsumerDeclaration struct {
 	// for a control-plane consumer whose events belong to no tenant. The default is
 	// false — fail closed — and it never admits a stamp that is present but unusable.
 	TenantOptional bool
+	// OnRefused settles a delivery the framework refused before Handler ran. See
+	// RefusalHandler.
+	OnRefused RefusalHandler
 }
 
 // NewRegistry creates a new messaging registry
@@ -1626,6 +1629,7 @@ func (r *Registry) processMessage(ctx context.Context, consumer *ConsumerDeclara
 			logProcessing(msgLog, traceID, delivery, id)
 			return consumer.Handler.Handle(msgCtx, delivery)
 		},
+		Refused: refusalFor(consumer, delivery),
 		LogOutcome: func(res *pipeline.Result) {
 			logOutcome(res, consumer, delivery, id)
 		},
@@ -1640,7 +1644,7 @@ func settleDelivery(res *pipeline.Result, consumer *ConsumerDeclaration, deliver
 	if consumer.AutoAck {
 		return // the broker already considers it delivered
 	}
-	if res.Outcome == pipeline.Succeeded {
+	if res.Outcome == pipeline.Succeeded || res.Disposed {
 		ackMessage(delivery, res.Log, res.TraceID)
 		return
 	}
@@ -1693,9 +1697,11 @@ func logOutcome(res *pipeline.Result, consumer *ConsumerDeclaration, delivery *a
 		e := strIfSet(pipeline.AppendOutcome(res.Log.Info(), res), "message_id", id.messageID)
 		flagRejected(e, id).Msg("Message processed successfully")
 	case pipeline.HandlerError:
-		buildFailureLogEvent(res, consumer, delivery, id).
-			Err(res.Err).
-			Msg("Message processing failed - discarding without requeue")
+		msg := "Message processing failed - discarding without requeue"
+		if res.Disposed {
+			msg = "Message refused before its handler - settled by the refusal handler"
+		}
+		buildFailureLogEvent(res, consumer, delivery, id).Err(res.Err).Msg(msg)
 	case pipeline.Panicked:
 		buildFailureLogEvent(res, consumer, delivery, id).
 			Msg("Panic recovered in message handler - discarding without requeue")

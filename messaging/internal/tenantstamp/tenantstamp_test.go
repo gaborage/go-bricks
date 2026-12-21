@@ -177,6 +177,10 @@ func TestRead(t *testing.T) {
 			require.Error(t, err)
 			assert.Empty(t, id)
 			assert.Contains(t, err.Error(), tt.wantText)
+			// Every reason is the one sentinel a refusal handler matches, and no
+			// other: a stamp the reader refused is not a publish-side conflict.
+			require.ErrorIs(t, err, ErrUnusable)
+			require.NotErrorIs(t, err, ErrConflict)
 			if tt.notText != "" {
 				assert.NotContains(t, err.Error(), tt.notText)
 			}
