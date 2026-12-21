@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -207,6 +208,48 @@ func TestBindingConcurrentRecordAndSwap(t *testing.T) {
 	otel.SetMeterProvider(last)
 	b.record()
 	assert.Equal(t, int64(1), recorded(t, last))
+}
+
+// Callers that miss the fast path while a bind is in flight wait on it and reuse
+// its result: one provider change costs one build, however many callers saw it.
+func TestBindingCoalescesConcurrentBinds(t *testing.T) {
+	const waiters = 8
+	provider := metric.MeterProvider(obtest.NewTestMeterProvider())
+	var lookups, builds atomic.Int32
+	building := make(chan struct{})
+	release := make(chan struct{})
+	b := &Binding[metric.MeterProvider, int32]{
+		installed: func() metric.MeterProvider {
+			lookups.Add(1)
+			return provider
+		},
+		build: func(metric.MeterProvider) int32 {
+			n := builds.Add(1)
+			if n == 1 {
+				close(building)
+				<-release
+			}
+			return n
+		},
+	}
+
+	got := make(chan int32, waiters+1)
+	go func() { got <- b.Get() }()
+	<-building
+	for range waiters {
+		go func() { got <- b.Get() }()
+	}
+	// The first caller looked the provider up twice (Get, then rebind); each
+	// waiter's Get lookup happened while nothing was bound, so it is committed
+	// to rebind and queued behind the build in flight.
+	require.Eventually(t, func() bool { return lookups.Load() == 2+waiters },
+		5*time.Second, time.Millisecond)
+	close(release)
+
+	for range waiters + 1 {
+		assert.Equal(t, int32(1), <-got)
+	}
+	assert.Equal(t, int32(1), builds.Load(), "one build per provider change")
 }
 
 func TestBindingGetAllocsStable(t *testing.T) {
