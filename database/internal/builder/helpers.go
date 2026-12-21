@@ -255,6 +255,103 @@ func (qb *QueryBuilder) rejectConflictColumnUpdates(conflictColumns, updateColum
 	return nil
 }
 
+// conflictPredicateSQL resolves a BuildUpsert call's options and judges the
+// conflict predicate they carry.
+func (qb *QueryBuilder) conflictPredicateSQL(opts []dbtypes.UpsertOption, conflicts []upsertColumn) (string, error) {
+	options, err := dbtypes.ResolveUpsertOptions(opts...)
+	if err != nil {
+		return "", err
+	}
+	return qb.judgeConflictPredicate(options.ConflictPredicate(), conflicts)
+}
+
+// judgeConflictPredicate settles a BuildUpsert conflict predicate and returns
+// the SQL PostgreSQL renders after its conflict columns: empty without a
+// predicate, and always empty on Oracle, which renders nothing for the one
+// predicate it accepts (ADR-196). Rendering comes first, so a predicate that
+// cannot render is option misuse on both vendors.
+func (qb *QueryBuilder) judgeConflictPredicate(predicate dbtypes.Filter, conflicts []upsertColumn) (string, error) {
+	if predicate == nil {
+		return "", nil
+	}
+	if isNilValue(predicate) {
+		return "", fmt.Errorf("%w: conflict predicate is a nil %T", dbtypes.ErrUpsertInvalidOption, predicate)
+	}
+	sql, args, err := predicate.ToSQL()
+	if err != nil {
+		return "", fmt.Errorf("%w: conflict predicate: %w", dbtypes.ErrUpsertInvalidOption, err)
+	}
+	if strings.TrimSpace(sql) == "" {
+		return "", fmt.Errorf("%w: conflict predicate rendered no SQL", dbtypes.ErrUpsertInvalidOption)
+	}
+	if qb.vendor == dbtypes.Oracle {
+		if !qb.isConflictNullExclusion(predicate, conflicts) {
+			return "", fmt.Errorf("%w: %s accepts only NotNull on the single conflict column", dbtypes.ErrUpsertConflictPredicateUnsupported, qb.vendor)
+		}
+		return "", nil
+	}
+	// A `?` the predicate carries without an argument would still be numbered by
+	// squirrel's placeholder pass and bind the statement's next value, and a `$N`
+	// written into a Raw names one of the statement's own parameters, so each
+	// binds a value as surely as an argument does.
+	if len(args) > 0 || hasUnescapedPlaceholder(sql) || dollarPlaceholder.MatchString(sql) {
+		return "", dbtypes.ErrUpsertConflictPredicateBindsValue
+	}
+	return sql, nil
+}
+
+// isConflictNullExclusion reports whether predicate is NotNull on the one
+// conflict column, judged by the column each spelling names. Oracle needs no
+// SQL for it: its unique index stores no all-null key and the MERGE comparison
+// never matches a null. A composite key is excluded because Oracle enforces
+// uniqueness on a partly-null one, where a PostgreSQL partial index would not.
+func (qb *QueryBuilder) isConflictNullExclusion(predicate dbtypes.Filter, conflicts []upsertColumn) bool {
+	if len(conflicts) != 1 {
+		return false
+	}
+	// judgeConflictPredicate has already refused a nil *Filter.
+	if pointer, ok := predicate.(*Filter); ok {
+		predicate = *pointer
+	}
+	concrete, ok := predicate.(Filter)
+	if !ok {
+		return false
+	}
+	notNull, ok := concrete.sqlizer.(squirrel.NotEq)
+	if !ok || len(notNull) != 1 {
+		return false
+	}
+	for column, value := range notNull {
+		if value == nil && qb.upsertColumnName(column) == qb.upsertColumnName(conflicts[0].normalized) {
+			return true
+		}
+	}
+	return false
+}
+
+// isNilValue reports a typed nil of any nil-capable kind, whose own methods
+// may dereference or call it.
+func isNilValue(v any) bool {
+	r := reflect.ValueOf(v)
+	switch r.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan:
+		return r.IsNil()
+	default:
+		return false
+	}
+}
+
+// dollarPlaceholder spots a PostgreSQL positional parameter written into a
+// predicate, a literal included; a `$` inside an identifier (col$1) is not one.
+// The scan is lexical, so a quoted identifier such as "price $1" is refused too.
+var dollarPlaceholder = regexp.MustCompile(`(^|[^A-Za-z0-9_$])\$\d`)
+
+// hasUnescapedPlaceholder reports whether sql carries a `?` that squirrel's
+// placeholder pass would number: any `?` not doubled as `??`.
+func hasUnescapedPlaceholder(sql string) bool {
+	return strings.Contains(strings.ReplaceAll(sql, "??", ""), "?")
+}
+
 // upsertColumnName returns the column a key actually names for the active
 // vendor, which is what decides whether two keys are one column. Every upsert
 // precondition keys on it, so all four judge one column the same way.

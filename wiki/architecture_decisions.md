@@ -3408,6 +3408,26 @@ on the event id they already use.
 
 ---
 
+### [ADR-196: An Upsert Conflict Target Can Carry a Predicate That Binds No Value](adr_196_upsert_conflict_predicate.md)
+
+**Date:** 2026-12-20 | **Status:** Accepted | **Breaking:** for implementers only; `QueryBuilderInterface.BuildUpsert` gains a trailing `opts ...UpsertOption`, and every call compiles and renders unchanged
+
+`BuildUpsert` could not target a partial unique index: its conflict target named columns only.
+`types.WithConflictPredicate(f)` now gives it a predicate, rendered on PostgreSQL as
+`ON CONFLICT (cols) WHERE <predicate>`. Only a predicate that binds no value is accepted, because
+PostgreSQL proves the index match at plan time and a bound value stops proving it once pgx's
+cached statement runs on a generic plan; one that binds a value is refused at build with
+`ErrUpsertConflictPredicateBindsValue`. Oracle, which has no partial indexes, accepts only
+`NotNull` on its single conflict column and renders nothing for it, since its unique index and
+`MERGE` already skip null keys; everything else is `ErrUpsertConflictPredicateUnsupported`.
+A partial index that compares to a constant stays on the `Suffix` route. See
+[migrations.md](migrations.md) `[C76.5]`.
+
+**Key Benefits:** a partial unique index reachable through the builder, with its quoting and
+tracing, and a refusal at build time instead of a failure after the plan cache switches.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4249,7 +4269,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-195) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-196) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

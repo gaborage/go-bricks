@@ -127,9 +127,18 @@ func (m *MockQueryBuilder) BuildCaseInsensitiveLike(column, value string) squirr
 	return arg[squirrel.Sqlizer](args, "BuildCaseInsensitiveLike", 0)
 }
 
-// BuildUpsert implements types.QueryBuilderInterface
-func (m *MockQueryBuilder) BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any) (query string, args []any, err error) {
-	arguments := m.MethodCalled("BuildUpsert", table, conflictColumns, insertColumns, updateColumns)
+// BuildUpsert implements types.QueryBuilderInterface. Each option is recorded
+// as one more trailing argument, so a call without options matches a
+// four-argument expectation. An option is a func, which testify's On refuses
+// with a panic: match one with mock.MatchedBy (types.ResolveUpsertOptions reads
+// it) or mock.Anything.
+func (m *MockQueryBuilder) BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any, opts ...types.UpsertOption) (query string, args []any, err error) {
+	callArgs := make([]any, len(opts)+4)
+	callArgs[0], callArgs[1], callArgs[2], callArgs[3] = table, conflictColumns, insertColumns, updateColumns
+	for i, opt := range opts {
+		callArgs[i+4] = opt
+	}
+	arguments := m.MethodCalled("BuildUpsert", callArgs...)
 	argsVal, ok := arguments.Get(1).([]any)
 	if !ok {
 		argsVal = nil

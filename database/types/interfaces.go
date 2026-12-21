@@ -675,8 +675,20 @@ type QueryBuilderInterface interface {
 	// ErrAliasInValue. It is the only spliceable value; any other squirrel.Sqlizer
 	// is refused with ErrSqlizerOperand on every vendor (ADR-178).
 	//
+	// WithConflictPredicate names a partial unique index (ADR-196). PostgreSQL
+	// renders ON CONFLICT (cols) WHERE <predicate>; a predicate that binds a value
+	// (an argument, an unescaped `?` or a `$N`) is refused with
+	// ErrUpsertConflictPredicateBindsValue, because PostgreSQL
+	// stops matching it to its index once the prepared statement runs on a
+	// generic plan. The `$N` scan is lexical, so a quoted identifier holding one,
+	// such as "price $1", is refused too. Oracle accepts only NotNull on the
+	// single conflict column and renders nothing for it; every other predicate
+	// there is refused with ErrUpsertConflictPredicateUnsupported. Option misuse
+	// is ErrUpsertInvalidOption.
+	// Without an option the statement is unchanged.
+	//
 	// Precondition failures match the ErrUpsert* sentinels in this package via errors.Is.
-	BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any) (query string, args []any, err error)
+	BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any, opts ...UpsertOption) (query string, args []any, err error)
 
 	// Database function builders
 	BuildCurrentTimestamp() string

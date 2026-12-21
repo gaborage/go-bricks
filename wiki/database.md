@@ -488,6 +488,50 @@ column is referenced. Where a renderer does quote, an interior quote is doubled,
 so a name carrying one renders as that name instead of ending the identifier
 early.
 
+## Upsert on a Partial Unique Index
+
+`BuildUpsert` names its conflict target by columns. To reach a partial unique index, give the
+target a predicate with `types.WithConflictPredicate` ([ADR-196](adr_196_upsert_conflict_predicate.md)):
+
+```go
+f := qb.Filter()
+query, args, err := qb.BuildUpsert("accounts",
+    []string{"external_ref"},
+    map[string]any{"id": id, "external_ref": ref, "balance": 0},
+    map[string]any{"balance": balance},
+    types.WithConflictPredicate(f.NotNull("external_ref")),
+)
+// PostgreSQL: INSERT INTO accounts (...) VALUES ($1,$2,$3)
+//             ON CONFLICT ("external_ref") WHERE external_ref IS NOT NULL DO UPDATE SET "balance" = $4
+```
+
+- **Accepted:** a predicate that binds no value: `Null`, `NotNull`, `And`/`Or`/`Not` of those,
+  and an argument-free `f.Raw` (with its `// SECURITY:` annotation; `??` writes a literal `?`).
+  PostgreSQL renders it after the conflict columns on both arms, `DO UPDATE` and `DO NOTHING`.
+  The Filter API leaves a valid column unquoted there while the conflict target quotes it, so
+  name a mixed-case column in its quoted spelling: `` f.NotNull(`"ID"`) `` beside conflict column
+  `ID`, since `f.NotNull("ID")` names the folded column `id`.
+- **Refused at build, before anything runs:** a predicate that binds a value (`Eq`, `In`,
+  `Between`, a `Raw` with arguments, an unescaped `?` or a `$N`), with
+  `types.ErrUpsertConflictPredicateBindsValue`. The `$N` scan is lexical, so it also refuses a
+  quoted identifier holding one, such as `"price $1"`; write such a predicate through `Suffix`. PostgreSQL proves at plan time that the
+  predicate implies the index's own, and once pgx's cached statement runs on a generic plan a
+  bound value no longer proves it, so such a statement works for its first executions on a
+  connection and then fails with `there is no unique or exclusion constraint matching the ON
+  CONFLICT specification`.
+- **Oracle** has no partial indexes. With exactly one conflict column it accepts `NotNull` on
+  that column (judged by the column the spelling names, so `NotNull("k")` matches conflict column
+  `K`) and renders nothing for it: its unique index stores no all-null key and the `MERGE`
+  comparison never matches a null. Every other predicate, any predicate beside a composite key
+  included, is refused with `types.ErrUpsertConflictPredicateUnsupported`.
+- **Misuse** — a nil option, a nil predicate, the predicate given twice, or one that fails to
+  render or renders nothing — is `types.ErrUpsertInvalidOption`. Match every refusal with
+  `errors.Is`. The framework's own refusal text carries no argument value; a wrapped rendering
+  failure keeps its original text, such as a `driver.Valuer` error that quotes its input.
+- **A predicate that compares to a constant** (`WHERE status = 'active'`) has no Filter form,
+  because the Filter API binds every value. It stays on the PostgreSQL-only
+  `qb.Insert(...).Suffix("ON CONFLICT … WHERE …")` route, with its review annotation.
+
 ## Database-Free Services and Readiness (ADR-047)
 
 The `database:` block is all-or-nothing. Omit it entirely and the service is
