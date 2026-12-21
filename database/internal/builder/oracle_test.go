@@ -1194,6 +1194,7 @@ func TestBuildUpsertOracleRendersNothingForTheConflictColumnNullExclusion(t *tes
 		{name: "case_variant_names_the_same_column", conflict: "K", predicate: f.NotNull("k")},
 		{name: "quoted_upper_names_the_folded_column", conflict: "k", predicate: f.NotNull(`"K"`)},
 		{name: "reserved_word", conflict: "level", predicate: f.NotNull("level")},
+		{name: "pointer_to_not_null", conflict: "k", predicate: &Filter{sqlizer: squirrel.NotEq{"k": nil}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1243,6 +1244,7 @@ func TestBuildUpsertOracleRefusesEveryOtherConflictPredicate(t *testing.T) {
 		{name: "raw_not_null", predicate: f.Raw(`k IS NOT NULL`)},
 		{name: "two_column_not_eq_nil", predicate: Filter{sqlizer: squirrel.NotEq{"k": nil, "v": nil}}},
 		{name: "foreign_filter", predicate: otherFilter{sql: "k IS NOT NULL"}},
+		{name: "pointer_to_not_null_on_another_column", predicate: &Filter{sqlizer: squirrel.NotEq{"v": nil}}},
 		{name: "composite_conflict_key", conflicts: []string{"k", "v"}, predicate: f.NotNull("k")},
 	}
 	for _, tt := range tests {

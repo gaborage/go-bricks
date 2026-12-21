@@ -309,6 +309,10 @@ func (qb *QueryBuilder) isConflictNullExclusion(predicate dbtypes.Filter, confli
 	if len(conflicts) != 1 {
 		return false
 	}
+	// judgeConflictPredicate has already refused a nil *Filter.
+	if pointer, ok := predicate.(*Filter); ok {
+		predicate = *pointer
+	}
 	concrete, ok := predicate.(Filter)
 	if !ok {
 		return false
