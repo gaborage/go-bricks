@@ -6,7 +6,6 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // A sink scan plants ScanHead+ScanTail in a request path and ScanQuery in its query. Every
@@ -33,69 +32,47 @@ var ScanSpellings = []struct{ Name, Value string }{
 	{Name: "encoded_slash", Value: ScanHead + "%2F" + ScanTail},
 }
 
-// SpanTexts renders, for a needle scan, each span's name, every attribute, its status
-// description, and each event's name and attributes.
-func SpanTexts(spans tracetest.SpanStubs) []string {
-	var out []string
-	for i := range spans {
-		s := &spans[i]
-		out = append(out, s.Name, s.Status.Description)
-		out = appendAttrs(out, s.Attributes)
-		for _, ev := range s.Events {
-			out = appendAttrs(append(out, ev.Name), ev.Attributes)
-		}
-	}
-	return out
-}
-
 // MetricPointTexts renders, for a needle scan, the attributes of every data point in rm. It
 // returns an error naming an aggregation it does not walk, so a new one cannot pass unread.
 func MetricPointTexts(rm *metricdata.ResourceMetrics) ([]string, error) {
 	var out []string
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			sets, err := pointSets(m.Data)
-			if err != nil {
+			var err error
+			if out, err = appendPointTexts(out, m.Data); err != nil {
 				return nil, fmt.Errorf("metric %s: %w", m.Name, err)
-			}
-			for _, set := range sets {
-				out = appendAttrs(out, set.ToSlice())
 			}
 		}
 	}
 	return out, nil
 }
 
-func pointSets(agg metricdata.Aggregation) ([]attribute.Set, error) {
+func appendPointTexts(out []string, agg metricdata.Aggregation) ([]string, error) {
 	switch d := agg.(type) {
 	case metricdata.Sum[int64]:
-		return setsOf(d.DataPoints, func(p metricdata.DataPoint[int64]) attribute.Set { return p.Attributes }), nil
+		return appendPoints(out, d.DataPoints, func(p metricdata.DataPoint[int64]) attribute.Set { return p.Attributes }), nil
 	case metricdata.Sum[float64]:
-		return setsOf(d.DataPoints, func(p metricdata.DataPoint[float64]) attribute.Set { return p.Attributes }), nil
+		return appendPoints(out, d.DataPoints, func(p metricdata.DataPoint[float64]) attribute.Set { return p.Attributes }), nil
 	case metricdata.Gauge[int64]:
-		return setsOf(d.DataPoints, func(p metricdata.DataPoint[int64]) attribute.Set { return p.Attributes }), nil
+		return appendPoints(out, d.DataPoints, func(p metricdata.DataPoint[int64]) attribute.Set { return p.Attributes }), nil
 	case metricdata.Gauge[float64]:
-		return setsOf(d.DataPoints, func(p metricdata.DataPoint[float64]) attribute.Set { return p.Attributes }), nil
+		return appendPoints(out, d.DataPoints, func(p metricdata.DataPoint[float64]) attribute.Set { return p.Attributes }), nil
 	case metricdata.Histogram[int64]:
-		return setsOf(d.DataPoints, func(p metricdata.HistogramDataPoint[int64]) attribute.Set { return p.Attributes }), nil
+		return appendPoints(out, d.DataPoints, func(p metricdata.HistogramDataPoint[int64]) attribute.Set { return p.Attributes }), nil
 	case metricdata.Histogram[float64]:
-		return setsOf(d.DataPoints, func(p metricdata.HistogramDataPoint[float64]) attribute.Set { return p.Attributes }), nil
+		return appendPoints(out, d.DataPoints, func(p metricdata.HistogramDataPoint[float64]) attribute.Set { return p.Attributes }), nil
 	default:
 		return nil, fmt.Errorf("unwalked aggregation %T", agg)
 	}
 }
 
-func setsOf[P any](points []P, attrs func(P) attribute.Set) []attribute.Set {
-	sets := make([]attribute.Set, len(points))
-	for i, p := range points {
-		sets[i] = attrs(p)
-	}
-	return sets
-}
-
-func appendAttrs(out []string, kvs []attribute.KeyValue) []string {
-	for _, kv := range kvs {
-		out = append(out, string(kv.Key)+"="+kv.Value.String())
+func appendPoints[P any](out []string, points []P, attrs func(P) attribute.Set) []string {
+	for _, p := range points {
+		set := attrs(p)
+		for it := set.Iter(); it.Next(); {
+			kv := it.Attribute()
+			out = append(out, string(kv.Key)+"="+kv.Value.String())
+		}
 	}
 	return out
 }

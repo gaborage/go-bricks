@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -78,6 +79,12 @@ func (l *scanRecordingLogger) WithFields(fields map[string]any) logger.Logger {
 }
 
 func (l *scanRecordingLogger) WithContext(any) logger.Logger { return l }
+
+func (l *scanRecordingLogger) boundFields() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.bound)
+}
 
 // frameworkRouteScanRequest is one request to a framework route; {v} stands for the value.
 type frameworkRouteScanRequest struct {
@@ -155,16 +162,18 @@ func TestFrameworkRoutesKeepValuesOutOfEverySink(t *testing.T) {
 			len(tp.Exporter.GetSpans()) >= sent
 	}, 5*time.Second, 10*time.Millisecond, "not every request reached the access line and a span")
 
-	hits := testutil.FindNeedles("span", testutil.SpanTexts(tp.Exporter.GetSpans()), testutil.ScanNeedles)
+	spans := tp.Exporter.GetSpans()
+	for i := range spans {
+		obtest.AssertNoSpanMarkers(t, &spans[i], testutil.ScanNeedles...)
+	}
+	var hits []string
 	for _, line := range log.lines() {
 		hits = append(hits, testutil.FindNeedles("log message", []string{line.msg}, testutil.ScanNeedles)...)
 		for k, v := range line.fields {
 			hits = append(hits, testutil.FindNeedles("log field "+k, []string{fmt.Sprint(v)}, testutil.ScanNeedles)...)
 		}
 	}
-	log.mu.Lock()
-	hits = append(hits, testutil.FindNeedles("logger fields", log.bound, testutil.ScanNeedles)...)
-	log.mu.Unlock()
+	hits = append(hits, testutil.FindNeedles("logger fields", log.boundFields(), testutil.ScanNeedles)...)
 	rm := mp.Collect(t)
 	points, err := testutil.MetricPointTexts(&rm)
 	require.NoError(t, err)

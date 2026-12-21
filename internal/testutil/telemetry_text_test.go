@@ -6,24 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
-
-func TestSpanTextsRendersEveryScannedPart(t *testing.T) {
-	spans := tracetest.SpanStubs{{
-		Name:       "GET /a",
-		Attributes: []attribute.KeyValue{attribute.String("url.path", "/a/x")},
-		Status:     sdktrace.Status{Code: codes.Error, Description: "boom"},
-		Events: []sdktrace.Event{{
-			Name:       "exception",
-			Attributes: []attribute.KeyValue{attribute.Int("n", 7)},
-		}},
-	}}
-	assert.Equal(t, []string{"GET /a", "boom", "url.path=/a/x", "exception", "n=7"}, SpanTexts(spans))
-}
 
 func TestMetricPointTextsWalksEveryAggregation(t *testing.T) {
 	set := attribute.NewSet(attribute.String("k", "v"))
