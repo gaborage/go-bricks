@@ -19050,7 +19050,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   the first the header accepts, and never truncates. **Unchanged**: a trace header set explicitly
   through `Request.Headers` or `WithDefaultHeader`, which is sent exactly as given; a valid id
   from any source; a vendor id without a control byte under a custom header, which is still
-  sent; the JOSE plaintext-refusal WARN, which already followed this rule; `traceparent` and
+  sent; the JOSE plaintext-refusal WARN, which already validated its id and still falls back to
+  the context's id when the header's is refused; `traceparent` and
   `tracestate`; every signature and config key.
 - before: on v0.75.0 a context id `bad id.x`, a 300-byte one, or a generator returning
   `gen bad.id` went out unchanged under `X-Request-ID` and was logged as `request_id`. An id

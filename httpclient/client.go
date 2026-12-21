@@ -1569,8 +1569,13 @@ func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID strin
 }
 
 // withRequestID adds request_id only when trace.ValidateRequestID accepts traceID, whatever
-// header or source it came from — the rule the JOSE plaintext-refusal WARN already follows.
+// header or source it came from. Unlike the JOSE plaintext-refusal WARN (refusalRequestID), it
+// does not fall back to the context's id: the field names only the value the request carried.
+// A disabled event skips the check, keeping the request path free of it when logging is off.
 func withRequestID(event logger.LogEvent, traceID string) logger.LogEvent {
+	if !event.Enabled() {
+		return event
+	}
 	if id := gobrickstrace.ValidateRequestID(traceID); id != "" {
 		return event.Str("request_id", id)
 	}

@@ -1120,8 +1120,9 @@ context's id, then fall back to a fresh UUID.
 
 The client's request and response log lines carry `request_id` only when
 `trace.ValidateRequestID` accepts the header's value, whatever the header or source; otherwise
-the field is omitted. A vendor id under a custom header, or an explicit value outside the
-grammar, is therefore sent but not logged as `request_id`.
+the field is omitted, with no fallback to the context's id (the JOSE plaintext-refusal WARN
+does fall back). A vendor id under a custom header, or an explicit value outside the grammar,
+is therefore sent but not logged as `request_id`.
 
 ### W3C `traceparent` Propagation
 
