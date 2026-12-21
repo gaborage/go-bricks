@@ -572,6 +572,7 @@ func TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID(t *testing.T) {
 			if tt.probeErr != nil {
 				require.ErrorIs(t, err, tt.probeErr)
 				assert.False(t, database.IsUniqueViolation(err), "an unconfirmed violation must not read as a duplicate")
+				assert.Contains(t, err.Error(), "ORA-00001", "the violation stays readable in the message")
 				return
 			}
 			assert.True(t, database.IsUniqueViolation(err))

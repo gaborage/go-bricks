@@ -104,7 +104,7 @@ func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record 
 		return err
 	default:
 		// The violation stays out of the chain: unconfirmed, it must not match IsUniqueViolation.
-		return fmt.Errorf("outbox: unique violation not confirmed as a duplicate id: %w", probeErr)
+		return fmt.Errorf("outbox: unique violation (%v) not confirmed as a duplicate id: %w", err, probeErr)
 	}
 }
 
