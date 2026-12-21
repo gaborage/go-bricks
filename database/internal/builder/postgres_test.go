@@ -350,3 +350,119 @@ func TestBuildPostgreSQLUpsertResolvesTheEscapedPlaceholderLikeSet(t *testing.T)
 		})
 	}
 }
+
+func TestBuildPostgreSQLUpsertRendersAnArgumentFreeConflictPredicate(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.PostgreSQL)
+	f := qb.Filter()
+	const insert = `INSERT INTO t ("k","note","v") VALUES ($1,$2,$3) ON CONFLICT ("k") WHERE `
+
+	tests := []struct {
+		name      string
+		predicate dbtypes.Filter
+		where     string
+	}{
+		{name: "not_null", predicate: f.NotNull("k"), where: `k IS NOT NULL`},
+		{name: "null", predicate: f.Null("note"), where: `note IS NULL`},
+		{name: "and", predicate: f.And(f.NotNull("k"), f.Null("note")), where: `(k IS NOT NULL AND note IS NULL)`},
+		{name: "or", predicate: f.Or(f.NotNull("k"), f.Null("note")), where: `(k IS NOT NULL OR note IS NULL)`},
+		{name: "not", predicate: f.Not(f.Null("k")), where: `NOT (k IS NULL)`},
+		{name: "dollar_inside_identifier", predicate: f.NotNull("note$1"), where: `note$1 IS NOT NULL`},
+		// SECURITY: Manual SQL review completed - constant identifier, no value, no caller input
+		{name: "raw_without_arguments", predicate: f.Raw(`"k" IS NOT NULL`), where: `"k" IS NOT NULL`},
+		// SECURITY: Manual SQL review completed - constant jsonb key test, `??` is squirrel's escaped literal `?`, no caller input
+		{name: "raw_with_escaped_question_mark", predicate: f.Raw(`doc ?? 'k'`), where: `doc ? 'k'`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sql, args, err := qb.BuildUpsert("t", []string{"k"},
+				map[string]any{"k": "a", "note": "n", "v": 1},
+				map[string]any{"v": 2},
+				dbtypes.WithConflictPredicate(tt.predicate))
+			require.NoError(t, err)
+			assert.Equal(t, insert+tt.where+` DO UPDATE SET "v" = $4`, sql)
+			assert.Equal(t, []any{"a", "n", 1, 2}, args)
+
+			sql, args, err = qb.BuildUpsert("t", []string{"k"},
+				map[string]any{"k": "a", "note": "n", "v": 1}, nil,
+				dbtypes.WithConflictPredicate(tt.predicate))
+			require.NoError(t, err)
+			assert.Equal(t, insert+tt.where+` DO NOTHING`, sql)
+			assert.Equal(t, []any{"a", "n", 1}, args)
+		})
+	}
+}
+
+func TestBuildPostgreSQLUpsertWithoutOptionsIsUnchanged(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.PostgreSQL)
+	insert := map[string]any{"k": "a", "v": 1}
+
+	sql, args, err := qb.BuildUpsert("t", []string{"k"}, insert, map[string]any{"v": 2}, []dbtypes.UpsertOption{}...)
+	require.NoError(t, err)
+	assert.Equal(t, `INSERT INTO t ("k","v") VALUES ($1,$2) ON CONFLICT ("k") DO UPDATE SET "v" = $3`, sql)
+	assert.Equal(t, []any{"a", 1, 2}, args)
+
+	sql, args, err = qb.BuildUpsert("t", []string{"k"}, insert, nil)
+	require.NoError(t, err)
+	assert.Equal(t, `INSERT INTO t ("k","v") VALUES ($1,$2) ON CONFLICT ("k") DO NOTHING`, sql)
+	assert.Equal(t, []any{"a", 1}, args)
+}
+
+func TestBuildPostgreSQLUpsertRefusesAConflictPredicateThatBindsAValue(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.PostgreSQL)
+	f := qb.Filter()
+
+	tests := []struct {
+		name      string
+		predicate dbtypes.Filter
+	}{
+		{name: "eq", predicate: f.Eq("status", "secret-active")},
+		{name: "in", predicate: f.In("status", []string{"secret-active", "secret-pending"})},
+		{name: "between", predicate: f.Between("v", 17, 42)},
+		{name: "and_with_one_bound_value", predicate: f.And(f.NotNull("k"), f.Gt("v", 17))},
+		// SECURITY: Manual SQL review completed - constant identifier, value parameterized
+		{name: "raw_with_argument", predicate: f.Raw(`status = ?`, "secret-active")},
+		// SECURITY: Manual SQL review completed - constant identifier; the argument without a placeholder is the shape under test
+		{name: "raw_with_argument_and_no_placeholder", predicate: f.Raw(`k IS NOT NULL`, "secret-active")},
+		// SECURITY: Manual SQL review completed - constant identifier; the unbound `?` is the shape under test
+		{name: "raw_with_unbound_placeholder", predicate: f.Raw(`status = ?`)},
+		// SECURITY: Manual SQL review completed - constant identifier; the `$N` naming a statement parameter is the shape under test
+		{name: "raw_with_dollar_placeholder", predicate: f.Raw(`status = $3`)},
+		// SECURITY: Manual SQL review completed - constant identifier; the leading `$N` is the shape under test
+		{name: "raw_starting_with_dollar_placeholder", predicate: f.Raw(`$3 IS NOT NULL`)},
+		// SECURITY: Manual SQL review completed - constant identifiers; the trailing unbound `?` is the shape under test
+		{name: "raw_with_placeholder_after_escaped_one", predicate: f.Raw(`doc ?? 'k' AND status = ?`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sql, args, err := qb.BuildUpsert("t", []string{"k"},
+				map[string]any{"k": "a", "v": 1}, map[string]any{"v": 2},
+				dbtypes.WithConflictPredicate(tt.predicate))
+			require.ErrorIs(t, err, dbtypes.ErrUpsertConflictPredicateBindsValue)
+			assert.NotContains(t, err.Error(), "secret")
+			assert.NotContains(t, err.Error(), "17")
+			assert.Empty(t, sql)
+			assert.Nil(t, args)
+		})
+	}
+}
+
+func TestBuildPostgreSQLUpsertRendersTheConflictPredicateColumnAsWritten(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.PostgreSQL)
+	f := qb.Filter()
+	tests := []struct {
+		name      string
+		predicate dbtypes.Filter
+		where     string
+	}{
+		{name: "bare_mixed_case_folds", predicate: f.NotNull("ID"), where: `ID IS NOT NULL`},
+		{name: "quoted_mixed_case_keeps_case", predicate: f.NotNull(`"ID"`), where: `"ID" IS NOT NULL`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sql, _, err := qb.BuildUpsert("t", []string{"ID"}, map[string]any{"ID": 1}, nil,
+				dbtypes.WithConflictPredicate(tt.predicate))
+			require.NoError(t, err)
+			assert.Equal(t, `INSERT INTO t ("ID") VALUES ($1) ON CONFLICT ("ID") WHERE `+tt.where+` DO NOTHING`, sql)
+		})
+	}
+}

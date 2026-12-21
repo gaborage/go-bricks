@@ -46,7 +46,7 @@ var _ types.QueryBuilderInterface = (*QueryBuilder)(nil)
 // - BuildCaseInsensitiveLike(column, value string) squirrel.Sqlizer
 // - BuildRegex(column, pattern string, caseInsensitive, negated bool) squirrel.Sqlizer
 // - BuildJSONContains(column string, value any) squirrel.Sqlizer
-// - BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any) (query string, args []any, err error)
+// - BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any, opts ...types.UpsertOption) (query string, args []any, err error)
 // - BuildCurrentTimestamp() string
 // - BuildUUIDGeneration() string
 // - BuildBooleanValue(value bool) any

@@ -1835,3 +1835,33 @@ func TestOperandJudgeAtTheUpsertCells(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildUpsertRefusesConflictPredicateMisuseOnEveryVendor(t *testing.T) {
+	for _, vendor := range []string{dbtypes.PostgreSQL, dbtypes.Oracle} {
+		qb := NewQueryBuilder(vendor)
+		f := qb.Filter()
+		tests := []struct {
+			name  string
+			opts  []dbtypes.UpsertOption
+			cause error
+		}{
+			{name: "nil_option", opts: []dbtypes.UpsertOption{nil}},
+			{name: "typed_nil_predicate", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate((*otherFilter)(nil))}},
+			// SECURITY: Manual SQL review completed - constant function call, no caller input
+			{name: "predicate_fails_to_render", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(f.Eq("k", qb.MustExpr("UPPER('x')")))}, cause: dbtypes.ErrExpressionInFilter},
+			{name: "predicate_renders_no_sql", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(otherFilter{sql: " "})}},
+		}
+		for _, tt := range tests {
+			t.Run(vendor+"_"+tt.name, func(t *testing.T) {
+				sql, args, err := qb.BuildUpsert("t", []string{"k"},
+					map[string]any{"k": "a", "v": 1}, map[string]any{"v": 2}, tt.opts...)
+				require.ErrorIs(t, err, dbtypes.ErrUpsertInvalidOption)
+				if tt.cause != nil {
+					require.ErrorIs(t, err, tt.cause)
+				}
+				assert.Empty(t, sql)
+				assert.Nil(t, args)
+			})
+		}
+	}
+}

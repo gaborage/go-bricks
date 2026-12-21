@@ -631,6 +631,29 @@ func TestMockQueryBuilderErrorHandling(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestMockQueryBuilderBuildUpsertRecordsEachOption(t *testing.T) {
+	mockQB := &MockQueryBuilder{}
+	defer mockQB.AssertExpectations(t)
+
+	predicate := &MockFilter{}
+	isConflictPredicate := mock.MatchedBy(func(opt types.UpsertOption) bool {
+		resolved, err := types.ResolveUpsertOptions(opt)
+		return err == nil && resolved.ConflictPredicate() == predicate
+	})
+	mockQB.On("BuildUpsert", "t", []string{"k"}, map[string]any{"k": 1}, map[string]any(nil), isConflictPredicate).
+		Return("UPSERT", []any{1}, nil).Once()
+	mockQB.On("BuildUpsert", "t", []string{"k"}, map[string]any{"k": 1}, map[string]any(nil)).
+		Return("PLAIN", []any{1}, nil).Once()
+
+	sql, _, err := mockQB.BuildUpsert("t", []string{"k"}, map[string]any{"k": 1}, nil, types.WithConflictPredicate(predicate))
+	require.NoError(t, err)
+	assert.Equal(t, "UPSERT", sql)
+
+	sql, _, err = mockQB.BuildUpsert("t", []string{"k"}, map[string]any{"k": 1}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "PLAIN", sql)
+}
+
 // Benchmark to demonstrate that mocking eliminates SQL generation overhead
 func BenchmarkMockQueryBuilder(b *testing.B) {
 	mockQB := &MockQueryBuilder{}

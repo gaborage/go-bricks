@@ -153,7 +153,7 @@ func buildOraclePaginationClause(limit, offset uint64) string {
 // The preconditions are checked here rather than in either vendor builder: they
 // are what makes one call mean one thing on both vendors, so enforcing them at
 // the single dispatch point is what stops the two builders drifting apart again.
-func (qb *QueryBuilder) BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any) (query string, args []any, err error) {
+func (qb *QueryBuilder) BuildUpsert(table string, conflictColumns []string, insertColumns, updateColumns map[string]any, opts ...dbtypes.UpsertOption) (query string, args []any, err error) {
 	// Vendor support is settled first so an unsupported vendor is reported as
 	// such, rather than as a precondition failure for an upsert it cannot build.
 	if qb.vendor != dbtypes.Oracle && qb.vendor != dbtypes.PostgreSQL {
@@ -220,10 +220,15 @@ func (qb *QueryBuilder) BuildUpsert(table string, conflictColumns []string, inse
 	normalizedInserts := normalizedColumnMap(insertColumns, insertKeys)
 	normalizedUpdates := normalizedColumnMap(updateColumns, updateKeys)
 
+	predicate, predicateErr := qb.conflictPredicateSQL(opts, conflicts)
+	if predicateErr != nil {
+		return "", nil, fmt.Errorf("BuildUpsert: %w", predicateErr)
+	}
+
 	if qb.vendor == dbtypes.Oracle {
 		return qb.buildOracleMerge(table, normalizedConflicts, normalizedInserts, normalizedUpdates)
 	}
-	return qb.buildPostgreSQLUpsert(table, normalizedConflicts, normalizedInserts, normalizedUpdates)
+	return qb.buildPostgreSQLUpsert(table, normalizedConflicts, predicate, normalizedInserts, normalizedUpdates)
 }
 
 // buildOracleMerge constructs an Oracle MERGE statement for upsert operations.

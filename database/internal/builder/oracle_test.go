@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/squirrel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -1176,6 +1177,88 @@ func TestBuildUpsertOracleRefusesABlankRawExpression(t *testing.T) {
 			_, _, err := NewQueryBuilder(dbtypes.Oracle).BuildUpsert("t", []string{"id"}, tc.insert, tc.update)
 
 			require.ErrorIs(t, err, dbtypes.ErrEmptyExpressionSQL)
+		})
+	}
+}
+
+func TestBuildUpsertOracleRendersNothingForTheConflictColumnNullExclusion(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.Oracle)
+	f := qb.Filter()
+
+	tests := []struct {
+		name      string
+		conflict  string
+		predicate dbtypes.Filter
+	}{
+		{name: "same_spelling", conflict: "k", predicate: f.NotNull("k")},
+		{name: "case_variant_names_the_same_column", conflict: "K", predicate: f.NotNull("k")},
+		{name: "quoted_upper_names_the_folded_column", conflict: "k", predicate: f.NotNull(`"K"`)},
+		{name: "reserved_word", conflict: "level", predicate: f.NotNull("level")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, update := range []map[string]any{{"v": 2}, nil} {
+				insert := map[string]any{tt.conflict: "a", "v": 1}
+				wantSQL, wantArgs, err := qb.BuildUpsert("t", []string{tt.conflict}, insert, update)
+				require.NoError(t, err)
+
+				sql, args, err := qb.BuildUpsert("t", []string{tt.conflict}, insert, update,
+					dbtypes.WithConflictPredicate(tt.predicate))
+				require.NoError(t, err)
+				assert.Equal(t, wantSQL, sql)
+				assert.Equal(t, wantArgs, args)
+			}
+		})
+	}
+}
+
+func TestBuildUpsertOracleWithoutOptionsIsUnchanged(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.Oracle)
+
+	sql, args, err := qb.BuildUpsert("t", []string{"k"}, map[string]any{"k": "a", "v": 1}, map[string]any{"v": 2}, []dbtypes.UpsertOption{}...)
+	require.NoError(t, err)
+	assert.Equal(t, "MERGE INTO t target USING (SELECT :1 AS k, :2 AS v FROM dual) source ON (target.k = source.k) "+
+		"WHEN MATCHED THEN UPDATE SET v = :3 WHEN NOT MATCHED THEN INSERT (k, v) VALUES (source.k, source.v)", sql)
+	assert.Equal(t, []any{"a", 1, 2}, args)
+}
+
+func TestBuildUpsertOracleRefusesEveryOtherConflictPredicate(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.Oracle)
+	f := qb.Filter()
+
+	tests := []struct {
+		name      string
+		conflicts []string
+		predicate dbtypes.Filter
+	}{
+		{name: "not_null_on_another_column", predicate: f.NotNull("v")},
+		{name: "quoted_lower_names_another_column", predicate: f.NotNull(`"k"`)},
+		{name: "qualified_column", predicate: f.NotNull("t.k")},
+		{name: "null", predicate: f.Null("k")},
+		{name: "not_of_null", predicate: f.Not(f.Null("k"))},
+		{name: "and_of_not_null", predicate: f.And(f.NotNull("k"))},
+		{name: "not_eq_value", predicate: f.NotEq("k", "secret")},
+		{name: "eq_value", predicate: f.Eq("k", "secret")},
+		// SECURITY: Manual SQL review completed - constant identifier, no value, no caller input
+		{name: "raw_not_null", predicate: f.Raw(`k IS NOT NULL`)},
+		{name: "two_column_not_eq_nil", predicate: Filter{sqlizer: squirrel.NotEq{"k": nil, "v": nil}}},
+		{name: "foreign_filter", predicate: otherFilter{sql: "k IS NOT NULL"}},
+		{name: "composite_conflict_key", conflicts: []string{"k", "v"}, predicate: f.NotNull("k")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conflicts := tt.conflicts
+			if conflicts == nil {
+				conflicts = []string{"k"}
+			}
+			sql, args, err := qb.BuildUpsert("t", conflicts,
+				map[string]any{"k": "a", "v": 1, "w": 2}, map[string]any{"w": 3},
+				dbtypes.WithConflictPredicate(tt.predicate))
+			require.ErrorIs(t, err, dbtypes.ErrUpsertConflictPredicateUnsupported)
+			assert.Contains(t, err.Error(), "oracle")
+			assert.NotContains(t, err.Error(), "secret")
+			assert.Empty(t, sql)
+			assert.Nil(t, args)
 		})
 	}
 }

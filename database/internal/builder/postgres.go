@@ -85,9 +85,10 @@ func (postgresRenderer) UUIDGeneration() string { return "gen_random_uuid()" }
 func (postgresRenderer) BooleanValue(value bool) any { return value }
 
 // buildPostgreSQLUpsert creates a PostgreSQL upsert: ON CONFLICT (columns) DO UPDATE SET ...
-// when update columns are provided, or DO NOTHING otherwise.
+// when update columns are provided, or DO NOTHING otherwise. A non-empty
+// predicate follows the conflict columns as WHERE <predicate>.
 // Its preconditions are enforced by BuildUpsert, the only caller.
-func (qb *QueryBuilder) buildPostgreSQLUpsert(table string, conflictColumns []string, insertColumns, updateKeys map[string]any) (query string, args []any, err error) {
+func (qb *QueryBuilder) buildPostgreSQLUpsert(table string, conflictColumns []string, predicate string, insertColumns, updateKeys map[string]any) (query string, args []any, err error) {
 	// Built directly rather than through qb.Insert(): BuildUpsert has already
 	// validated this table, and the columns below are ESCAPED renderings rather
 	// than raw names — `a""b` renders as `"a""b"`, which the identifier grammar
@@ -117,6 +118,9 @@ func (qb *QueryBuilder) buildPostgreSQLUpsert(table string, conflictColumns []st
 	updateCols := sortedKeys(updateKeys)
 
 	onConflict := "ON CONFLICT (" + escapeQuestionMarks(strings.Join(escapedCC, ", ")) + ")"
+	if predicate != "" {
+		onConflict += " WHERE " + predicate
+	}
 	if len(updateCols) == 0 {
 		return insertBuilder.Suffix(onConflict + " DO NOTHING").ToSql()
 	}
