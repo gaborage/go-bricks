@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/gaborage/go-bricks/jose"
@@ -3363,4 +3364,48 @@ func TestClientMintsOneTraceIDPerCall(t *testing.T) {
 		assert.Equal(t, testVendorTraceID, sent[testAmznTraceHeader])
 		assertFreshTraceID(t, sent[rid], testVendorTraceID)
 	})
+}
+
+func TestClientLinesAreBoundToTheAttemptContext(t *testing.T) {
+	tests := []struct {
+		name            string
+		header          string
+		ctxID           string
+		generator       func() string
+		wantCorrelation string
+		wantRequestID   string
+	}{
+		{name: "context_id_is_both", ctxID: "ctx-ok", wantCorrelation: "ctx-ok", wantRequestID: "ctx-ok"},
+		{name: "vendor_id_under_a_custom_header", header: testAmznTraceHeader, ctxID: testVendorTraceID, wantCorrelation: testVendorTraceID},
+		{name: "minted_id_is_only_the_request_id", generator: func() string { return "gen-1" }, wantRequestID: "gen-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tp, cleanup := setupTestTracerForClient(t)
+			defer cleanup()
+			fakeLog := &fakeLogger{}
+			b := NewBuilder(fakeLog).WithLogPayloads(true).WithTraceIDHeader(tt.header).WithTraceIDGenerator(tt.generator)
+			ctx := gobrickstrace.WithTraceID(context.Background(), tt.ctxID)
+
+			retriedTraceHeaders(ctx, t, b, traceHeaderOrDefault(tt.header))
+
+			_, attempts := partitionSpans(t, tp.Exporter.GetSpans())
+			require.Len(t, attempts, 3)
+			var lineSpans []string
+			for _, ev := range fakeLog.events {
+				if ev.message != testRestClientRequest && ev.message != testRestClientResponse {
+					continue
+				}
+				require.NotNil(t, ev.ctx, "%s %s is unbound", ev.level, ev.message)
+				correlation, _ := gobrickstrace.IDFromContext(ev.ctx)
+				assert.Equal(t, tt.wantCorrelation, correlation)
+				requestID, _ := ev.fields["request_id"].(string)
+				assert.Equal(t, tt.wantRequestID, requestID)
+				lineSpans = append(lineSpans, oteltrace.SpanContextFromContext(ev.ctx).SpanID().String())
+			}
+			// Info and debug: a request line per attempt, a response line for the last one.
+			span := func(i int) string { return attempts[i].SpanContext.SpanID().String() }
+			assert.Equal(t, []string{span(0), span(0), span(1), span(1), span(2), span(2), span(2), span(2)}, lineSpans)
+		})
+	}
 }

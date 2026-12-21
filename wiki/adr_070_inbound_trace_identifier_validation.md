@@ -13,9 +13,10 @@
 > vendor formats still pass. It takes the extractor's id, else the generator's, else a fresh
 > UUID, and never truncates. An id it mints is minted once per call, and every attempt and both
 > interceptors send that one, so a peer can tell a retry from a new call (#2579). A value the
-> caller sets explicitly is sent as it is. Its log
-> lines carry `request_id` only when `ValidateRequestID` accepts the value, with no fallback to
-> the context's id, which the JOSE plaintext-refusal WARN still takes (#2536, `[C76.2]`).
+> caller sets explicitly is sent as it is. On
+> its log lines, the JOSE plaintext-refusal WARN included, `request_id` is the id the peer
+> received, present only when `ValidateRequestID` accepts it; the context's id is the lines'
+> `correlation_id`, which an id the client minted never becomes (#2536, #2580, `[C76.2]`).
 >
 > **Amended (2026-12-15, by [ADR-189](adr_189_published_messages_keep_the_request_id.md)):** the
 > outbound `X-Request-ID` is the context's own id when `ValidateRequestID` accepts it, so a

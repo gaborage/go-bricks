@@ -27,6 +27,7 @@ type fakeLogEvent struct {
 	level   string
 	fields  map[string]any
 	message string
+	ctx     context.Context
 }
 
 func (e *fakeLogEvent) Msg(msg string) {
@@ -35,6 +36,7 @@ func (e *fakeLogEvent) Msg(msg string) {
 		level:   e.level,
 		fields:  copyMap(e.fields),
 		message: msg,
+		ctx:     e.ctx,
 	})
 }
 
@@ -105,10 +107,26 @@ type fakeLogger struct {
 	lastDebug     *fakeLogEvent // last event handed out by Debug(), for disabled-path assertions
 }
 
+// boundFakeLogger is what fakeLogger.WithContext returns: its lines land in the same
+// fakeLogger, each naming the context it was bound to.
+type boundFakeLogger struct {
+	*fakeLogger
+	ctx context.Context
+}
+
+func (l boundFakeLogger) bind(event logger.LogEvent) logger.LogEvent {
+	event.(*fakeLogEvent).ctx = l.ctx
+	return event
+}
+
+func (l boundFakeLogger) Info() logger.LogEvent  { return l.bind(l.fakeLogger.Info()) }
+func (l boundFakeLogger) Debug() logger.LogEvent { return l.bind(l.fakeLogger.Debug()) }
+
 type loggedEvent struct {
 	level   string
 	fields  map[string]any
 	message string
+	ctx     context.Context // what the line's logger was bound to; nil when unbound
 }
 
 func (l *fakeLogger) Info() logger.LogEvent {
@@ -153,9 +171,8 @@ func (l *fakeLogger) Fatal() logger.LogEvent {
 	}
 }
 
-func (l *fakeLogger) WithContext(_ any) logger.Logger {
-	// For testing, return the same logger
-	return l
+func (l *fakeLogger) WithContext(ctx any) logger.Logger {
+	return boundFakeLogger{fakeLogger: l, ctx: ctx.(context.Context)}
 }
 
 func (l *fakeLogger) WithFields(_ map[string]any) logger.Logger {
@@ -198,7 +215,7 @@ func TestClientLogRequest(t *testing.T) {
 		body := []byte(`{"name": "test user"}`)
 		traceID := "test-trace-123"
 
-		c.logRequest(req, body, traceID)
+		c.logRequest(c.logger, req, body, traceID)
 
 		infoEvents := fakeLog.eventsByLevel("info")
 		assert.Len(t, infoEvents, 1)
@@ -227,7 +244,7 @@ func TestClientLogRequest(t *testing.T) {
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example.com/status", http.NoBody)
 		require.NoError(t, err)
 
-		c.logRequest(req, nil, "trace-456")
+		c.logRequest(c.logger, req, nil, "trace-456")
 
 		infoEvents := fakeLog.eventsByLevel("info")
 		assert.Len(t, infoEvents, 1)
@@ -260,7 +277,7 @@ func TestClientLogRequest(t *testing.T) {
 		req.Header.Set(testContentTypeHeader, testContentType)
 
 		body := []byte(`{"data": "some content for testing"}`)
-		c.logRequest(req, body, "trace-789")
+		c.logRequest(c.logger, req, body, "trace-789")
 
 		// Should have both info and debug events
 		infoEvents := fakeLog.eventsByLevel("info")
@@ -297,7 +314,7 @@ func TestClientLogRequest(t *testing.T) {
 		require.NoError(t, err)
 
 		largeBody := []byte("This is a very long body that should be truncated for logging purposes")
-		c.logRequest(req, largeBody, "trace-truncate")
+		c.logRequest(c.logger, req, largeBody, "trace-truncate")
 
 		debugEvents := fakeLog.eventsByLevel("debug")
 		assert.Len(t, debugEvents, 1)
@@ -327,7 +344,7 @@ func TestClientLogRequest(t *testing.T) {
 		// Exactly MaxPayloadLogBytes: pins the boundary as `>` and not `>=`,
 		// which would report a truncation that did not happen.
 		exactBody := []byte("0123456789")
-		c.logRequest(req, exactBody, "trace-exact")
+		c.logRequest(c.logger, req, exactBody, "trace-exact")
 
 		debugEvents := fakeLog.eventsByLevel("debug")
 		assert.Len(t, debugEvents, 1)
@@ -356,7 +373,7 @@ func TestClientLogRequest(t *testing.T) {
 			largeBody[i] = byte('A' + (i % 26))
 		}
 
-		c.logRequest(req, largeBody, "trace-default")
+		c.logRequest(c.logger, req, largeBody, "trace-default")
 
 		debugEvents := fakeLog.eventsByLevel("debug")
 		assert.Len(t, debugEvents, 1)
@@ -393,7 +410,7 @@ func TestClientLogResponse(t *testing.T) {
 			},
 		}
 
-		c.logResponse(response, "trace-response-123")
+		c.logResponse(c.logger, response, "trace-response-123")
 
 		infoEvents := fakeLog.eventsByLevel("info")
 		assert.Len(t, infoEvents, 1)
@@ -429,7 +446,7 @@ func TestClientLogResponse(t *testing.T) {
 			},
 		}
 
-		c.logResponse(response, "trace-empty")
+		c.logResponse(c.logger, response, "trace-empty")
 
 		infoEvents := fakeLog.eventsByLevel("info")
 		assert.Len(t, infoEvents, 1)
@@ -462,7 +479,7 @@ func TestClientLogResponse(t *testing.T) {
 			},
 		}
 
-		c.logResponse(response, "trace-debug")
+		c.logResponse(c.logger, response, "trace-debug")
 
 		// Should have both info and debug events
 		infoEvents := fakeLog.eventsByLevel("info")
@@ -506,7 +523,7 @@ func TestClientLogResponse(t *testing.T) {
 			},
 		}
 
-		c.logResponse(response, "trace-large")
+		c.logResponse(c.logger, response, "trace-large")
 
 		debugEvents := fakeLog.eventsByLevel("debug")
 		assert.Len(t, debugEvents, 1)
@@ -537,7 +554,7 @@ func TestClientLogResponse(t *testing.T) {
 			},
 		}
 
-		c.logResponse(response, "trace-error")
+		c.logResponse(c.logger, response, "trace-error")
 
 		infoEvents := fakeLog.eventsByLevel("info")
 		assert.Len(t, infoEvents, 1)
@@ -572,7 +589,7 @@ func TestLoggingIntegration(t *testing.T) {
 			t.Fatalf("failed to create request: %v", err)
 		}
 
-		clientImpl.logRequest(req, []byte("test"), "test-integration")
+		clientImpl.logRequest(clientImpl.logger, req, []byte("test"), "test-integration")
 
 		events := fakeLog.eventsByLevel("info")
 		assert.Len(t, events, 1)
@@ -597,7 +614,7 @@ func TestLoggingIntegration(t *testing.T) {
 		}
 
 		body := []byte("short body")
-		clientImpl.logRequest(req, body, "test-payload")
+		clientImpl.logRequest(clientImpl.logger, req, body, "test-payload")
 
 		// Should have both info and debug logs
 		assert.Len(t, fakeLog.eventsByLevel("info"), 1)
@@ -678,7 +695,7 @@ func TestClientLogRequestJSONBodyParsedAsMap(t *testing.T) {
 	req.Header.Set(testContentTypeHeader, testContentType)
 
 	body := []byte(`{"username": "alice", "password": "s3cr3t!", "amount": 100}`)
-	c.logRequest(req, body, "trace-sensitive")
+	c.logRequest(c.logger, req, body, "trace-sensitive")
 
 	debugEvents := fakeLog.eventsByLevel("debug")
 	assert.Len(t, debugEvents, 1)
@@ -741,7 +758,7 @@ func TestClientLogRequestRedactsURL(t *testing.T) {
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, tc.rawURL, http.NoBody)
 			require.NoError(t, err)
 
-			c.logRequest(req, nil, "trace-redact")
+			c.logRequest(c.logger, req, nil, "trace-redact")
 
 			for _, level := range []string{"info", "debug"} {
 				events := fakeLog.eventsByLevel(level)
@@ -783,7 +800,7 @@ func TestLogBodyPreviewPrimitiveRootDropped(t *testing.T) {
 			require.NoError(t, err)
 			req.Header.Set(testContentTypeHeader, testContentType)
 
-			c.logRequest(req, tc.body, "trace-123")
+			c.logRequest(c.logger, req, tc.body, "trace-123")
 
 			debugEvents := fakeLog.eventsByLevel("debug")
 			assert.Len(t, debugEvents, 1)
@@ -812,7 +829,7 @@ func TestLogBodyPreviewMalformedJSONLogsDroppedCount(t *testing.T) {
 	require.NoError(t, err)
 	req.Header.Set(testContentTypeHeader, testContentType)
 
-	c.logRequest(req, body, "trace-123")
+	c.logRequest(c.logger, req, body, "trace-123")
 
 	debugEvents := fakeLog.eventsByLevel("debug")
 	assert.Len(t, debugEvents, 1)
@@ -865,7 +882,7 @@ func TestClientLogRequestSkipsPayloadFieldBuildWhenDebugDisabled(t *testing.T) {
 	req.Header.Set(testContentTypeHeader, testContentType)
 
 	body := []byte(`{"name": "test user"}`)
-	c.logRequest(req, body, "trace-123")
+	c.logRequest(c.logger, req, body, "trace-123")
 
 	assert.Empty(t, fakeLog.eventsByLevel("debug"), "guard deleted: a debug line was emitted for a dropped event")
 	require.NotNil(t, fakeLog.lastDebug, "Debug() was never called")
@@ -893,7 +910,7 @@ func TestClientLogResponseSkipsPayloadFieldBuildWhenDebugDisabled(t *testing.T) 
 			CallCount:   5,
 		},
 	}
-	c.logResponse(response, "trace-123")
+	c.logResponse(c.logger, response, "trace-123")
 
 	assert.Empty(t, fakeLog.eventsByLevel("debug"), "guard deleted: a debug line was emitted for a dropped event")
 	require.NotNil(t, fakeLog.lastDebug, "Debug() was never called")
@@ -918,7 +935,7 @@ func TestClientLogRequestSkipsHeadersFieldWhenEmpty(t *testing.T) {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example.com/status", http.NoBody)
 	require.NoError(t, err)
 
-	c.logRequest(req, nil, "trace-empty-headers")
+	c.logRequest(c.logger, req, nil, "trace-empty-headers")
 
 	debugEvents := fakeLog.eventsByLevel("debug")
 	require.Len(t, debugEvents, 1)
@@ -948,7 +965,7 @@ func TestClientLogResponseSkipsHeadersFieldWhenEmpty(t *testing.T) {
 		},
 	}
 
-	c.logResponse(response, "trace-empty-headers")
+	c.logResponse(c.logger, response, "trace-empty-headers")
 
 	debugEvents := fakeLog.eventsByLevel("debug")
 	require.Len(t, debugEvents, 1)
