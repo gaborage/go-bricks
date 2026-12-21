@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -207,6 +208,54 @@ func TestBindingConcurrentRecordAndSwap(t *testing.T) {
 	otel.SetMeterProvider(last)
 	b.record()
 	assert.Equal(t, int64(1), recorded(t, last))
+}
+
+// Callers that miss the fast path while a bind is in flight wait on it and reuse
+// its result: one provider change costs one build, however many callers saw it.
+func TestBindingCoalescesConcurrentBinds(t *testing.T) {
+	const waiters = 8
+	stored := metric.MeterProvider(obtest.NewTestMeterProvider())
+	// transient is what each waiter's fast-path lookup sees. It is never
+	// stored, so the waiter misses the fast path whenever its load runs, and
+	// its rebind lookup sees stored again, as after a swap that was undone.
+	transient := metric.MeterProvider(obtest.NewTestMeterProvider())
+	var lookups, builds atomic.Int32
+	building := make(chan struct{})
+	release := make(chan struct{})
+	b := &Binding[metric.MeterProvider, int32]{
+		// Lookups 1 and 2 are the first caller's Get and rebind; 3..2+waiters
+		// are the waiters' Gets, all taken before release; the rest are the
+		// waiters' rebinds, which cannot start until the build returns.
+		installed: func() metric.MeterProvider {
+			if n := lookups.Add(1); n > 2 && n <= 2+waiters {
+				return transient
+			}
+			return stored
+		},
+		build: func(metric.MeterProvider) int32 {
+			n := builds.Add(1)
+			if n == 1 {
+				close(building)
+				<-release
+			}
+			return n
+		},
+	}
+
+	got := make(chan int32, waiters+1)
+	go func() { got <- b.Get() }()
+	<-building
+	for range waiters {
+		go func() { got <- b.Get() }()
+	}
+	require.Eventually(t, func() bool { return lookups.Load() == 2+waiters },
+		5*time.Second, time.Millisecond)
+	close(release)
+
+	for range waiters + 1 {
+		assert.Equal(t, int32(1), <-got)
+	}
+	assert.Equal(t, int32(1), builds.Load(), "one build per provider change")
 }
 
 func TestBindingGetAllocsStable(t *testing.T) {
