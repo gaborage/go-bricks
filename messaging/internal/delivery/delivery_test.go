@@ -271,7 +271,8 @@ func TestRunFillsTheActionRecordFromTheMessageContext(t *testing.T) {
 		req.TenantStamps = true
 		req.Carrier = mapCarrier{tenantstamp.Header: "not a tenant!"}
 
-		res := h.runRequest(req)
+		// Nor is a tenant the consumer's base context inherited from its starter.
+		res := Run(multitenant.SetTenant(context.Background(), "starter"), req)
 
 		require.Equal(t, HandlerError, res.Outcome)
 		assert.Empty(t, res.Summary.Tenant, "a stamp the pipeline refused must not name the record's tenant")
