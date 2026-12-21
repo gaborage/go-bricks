@@ -655,11 +655,9 @@ func setupSettlementMetrics(t *testing.T) *obtest.TestMeterProvider {
 	prev := otel.GetMeterProvider()
 	mp := obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	tracking.ResetMeterForTesting()
 	t.Cleanup(func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetMeterProvider(prev)
-		tracking.ResetMeterForTesting()
 	})
 	return mp
 }

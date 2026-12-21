@@ -3796,18 +3796,14 @@ func (h *sleepingCountingHandler) Handle(ctx context.Context, delivery *amqp.Del
 
 // setupConsumeMetrics installs a test MeterProvider for the AMQP tracking
 // package and returns it plus a cleanup that restores the previous provider.
-// The tracking instruments are singletons bound at first use, so the reset must
-// bracket the test on both sides or state leaks into sibling tests.
 func setupConsumeMetrics(t *testing.T) (mp *obtest.TestMeterProvider, cleanup func()) {
 	t.Helper()
 	prev := otel.GetMeterProvider()
 	mp = obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	tracking.ResetMeterForTesting()
 	return mp, func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetMeterProvider(prev)
-		tracking.ResetMeterForTesting()
 	}
 }
 

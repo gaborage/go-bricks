@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +24,7 @@ import (
 	"github.com/gaborage/go-bricks/internal/action"
 	"github.com/gaborage/go-bricks/internal/actionline"
 	"github.com/gaborage/go-bricks/internal/leasescope"
+	"github.com/gaborage/go-bricks/internal/otelbind/bindtest"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging/internal/tenantstamp"
 	"github.com/gaborage/go-bricks/messaging/internal/tracking"
@@ -71,8 +70,8 @@ var _ logger.Logger = (*bindingLogger)(nil)
 
 // setupTelemetry installs a test tracer provider and a test meter provider, both
 // restored on cleanup, plus any span processor the test needs on that same
-// provider. The tracking meter and the pipeline's tracer are package singletons,
-// so both resets bracket the test on both sides.
+// provider. The tracking meter and the pipeline's tracer re-bind to whichever
+// provider is installed.
 //
 // Neither provider is shut down (#1093), and by extension neither are the
 // processors passed here — so pass only inert ones. A BatchSpanProcessor would
@@ -94,16 +93,12 @@ func setupTelemetry(t *testing.T, processors ...sdktrace.SpanProcessor) (*tracet
 
 	mp := obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	tracking.ResetMeterForTesting()
-	ResetTracerForTesting()
 
 	t.Cleanup(func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetTracerProvider(prevTP)
 		otel.SetTextMapPropagator(prevProp)
 		otel.SetMeterProvider(prevMP)
-		tracking.ResetMeterForTesting()
-		ResetTracerForTesting()
 	})
 
 	return ttp.Exporter, mp
@@ -813,37 +808,18 @@ func TestRunHandsTheLaneOneOutcomePerMessage(t *testing.T) {
 	}
 }
 
-// TestTracerCacheSurvivesAConcurrentReset pins the reset hook's contract: a
-// delivery that already resolved the tracer keeps it, one resolving alongside a
-// reset never sees nil, and -race stays quiet across the atomic pointer.
-func TestTracerCacheSurvivesAConcurrentReset(t *testing.T) {
-	setupTelemetry(t)
+// The receive span follows the installed TracerProvider: after the first one is
+// shut down and a second installed, the next delivery's span reaches the second.
+func TestRunReceiveSpanFollowsTracerProviderSwap(t *testing.T) {
+	h := newHarness(t)
+	sw := bindtest.NewTracerSwap(t)
 
-	// One gate releases workers and resetter together, and the resets run in a
-	// joined goroutine: without both, the scheduler can drain every reset before
-	// the first tracer() call and the test proves nothing about the race.
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	var nilTracers atomic.Int64
-	for range 8 {
-		wg.Go(func() {
-			<-start
-			for range 200 {
-				if tracer() == nil { // no require in the worker: a Goexit there would hide the failure
-					nilTracers.Add(1)
-				}
-			}
-		})
-	}
-	wg.Go(func() {
-		<-start
-		for range 200 {
-			ResetTracerForTesting()
-		}
-	})
-	close(start)
-	wg.Wait()
-	assert.Zero(t, nilTracers.Load(), "a delivery racing a reset must never see a nil tracer")
+	h.run(succeedingHandler)
+	assert.Len(t, sw.First.Exporter.GetSpans(), 1)
+
+	sw.Swap(t)
+	h.run(succeedingHandler)
+	assert.Len(t, sw.Second.Exporter.GetSpans(), 1)
 }
 
 // ===== AppendOutcome Tests =====
