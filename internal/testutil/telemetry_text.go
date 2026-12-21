@@ -11,18 +11,17 @@ import (
 
 // A sink scan plants ScanHead+ScanTail in a request path and ScanQuery in its query. Every
 // spelling in ScanSpellings carries ScanHead[1:] and ScanTail, decoded or not, so those and
-// ScanQuery's halves are ScanNeedles. ScanTenant is a path tenant the tenant-id grammar
-// accepts and no checker holds. Letters mixed with digits: no PAN mask can hide a hit and no
-// hex id can fake one.
+// ScanQuery's halves are ScanNeedles. Letters mixed with digits: no PAN mask can hide a hit and
+// no hex id can fake one. A scan that plants more values appends their needles to these.
 const (
-	ScanHead   = "Kq7Zv3Wn"
-	ScanTail   = "Jx5Lp9Ry"
-	ScanQuery  = "Hb4Td8McGs2Fw6Nk"
-	ScanTenant = "tq8mr4xbvd6hy2kc"
+	ScanHead  = "Kq7Zv3Wn"
+	ScanTail  = "Jx5Lp9Ry"
+	ScanQuery = "Hb4Td8McGs2Fw6Nk"
 )
 
-// ScanNeedles are the byte runs a sink scan must never find.
-var ScanNeedles = []string{ScanHead[1:], ScanTail, ScanQuery[:8], ScanQuery[8:], ScanTenant[:8], ScanTenant[8:]}
+// ScanNeedles are the byte runs of the planted path and query values a sink scan must never
+// find.
+var ScanNeedles = []string{ScanHead[1:], ScanTail, ScanQuery[:8], ScanQuery[8:]}
 
 // ScanSpellings spell the planted path value plain, percent-encoded, double-encoded and with an
 // encoded slash.
