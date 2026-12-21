@@ -627,6 +627,21 @@ row's word), correlation id (the trace field)
 
 ### Observability
 
+**Correlation id**:
+The id naming one unit of work: an inbound request, a consumed message or a job run. The
+context carries it, every line bound to that context logs it as `correlation_id`, and the
+calls and messages the unit makes hand it on, so both ends of a hop log one value. A
+tenant-sweeping job is one run, so its tenants share one.
+_Avoid_: trace id (the tracing backend's, `trace_id`, although Go names such as
+`trace.IDFromContext` spell it that way), request id (one exchange's)
+
+**Request id**:
+The id one HTTP exchange carried in its request-id header, logged as `request_id`: on a
+server line the id the request was served under, on a client line the id the peer received.
+It is the correlation id unless the caller sent another value or had none to hand on.
+_Avoid_: correlation id (the unit of work's), trace id (the tracing backend's), message id
+(the AMQP property)
+
 **Sink**:
 A place a framework-reported value ends up: a log field, a span exception
 event, a span status description, an audit event. A value the framework reports
