@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -3084,6 +3085,193 @@ func TestBuildReachesJWSofJWEMinimalInboundOnly(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.wantCode, buildCode(t, tc.cfg))
+		})
+	}
+}
+
+const (
+	testAmznTraceHeader = "X-Amzn-Trace-Id"
+	testVendorTraceID   = "Root=1-67891233-abcdef012345678912345678"
+)
+
+// traceIDProbe sends one request through a client built from b and returns
+// the value the server received under header.
+func traceIDProbe(ctx context.Context, t *testing.T, b *Builder, header string, req *Request) string {
+	t.Helper()
+	var got string
+	server := newIPv4TestServer(t, nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		got = r.Header.Get(header)
+		w.WriteHeader(nethttp.StatusOK)
+	}))
+	defer server.Close()
+	built, err := b.Build()
+	require.NoError(t, err)
+	req.URL = server.URL
+	_, err = built.Get(ctx, req)
+	require.NoError(t, err)
+	return got
+}
+
+func traceHeaderOrDefault(header string) string {
+	if header == "" {
+		return gobrickstrace.HeaderXRequestID
+	}
+	return header
+}
+
+// assertClientLinesRequestID asserts the four client lines (request and response, info
+// and debug) carry want as request_id, or no request_id at all when want is "".
+func assertClientLinesRequestID(t *testing.T, events []loggedEvent, want string) {
+	t.Helper()
+	var logged int
+	for _, ev := range events {
+		if ev.message != testRestClientRequest && ev.message != testRestClientResponse {
+			continue
+		}
+		logged++
+		id, ok := ev.fields["request_id"]
+		if want == "" {
+			assert.False(t, ok, "%s %s carries request_id %v", ev.level, ev.message, id)
+			continue
+		}
+		assert.Equal(t, want, id, "%s %s", ev.level, ev.message)
+	}
+	assert.Equal(t, 4, logged, "info and debug, request and response")
+}
+
+// assertFreshTraceID asserts got is a UUID and none of the refused candidates.
+func assertFreshTraceID(t *testing.T, got string, refused ...string) {
+	t.Helper()
+	_, err := uuid.Parse(got)
+	require.NoError(t, err, "a refused id is replaced by a fresh UUID, got %q", got)
+	assert.Len(t, got, 36)
+	assert.NotContains(t, refused, got)
+}
+
+func TestClientTraceIDFillRefusesWhatTheHeaderCannotCarry(t *testing.T) {
+	invalid := map[string]string{
+		"too_long":        strings.Repeat("a", 300),
+		"outside_charset": "bad id.x",
+		"crlf":            "rid\r\nX-Evil: 1",
+	}
+	fixed := func(id string) func(context.Context) (string, bool) {
+		return func(context.Context) (string, bool) { return id, true }
+	}
+	gen := func(id string) func() string { return func() string { return id } }
+
+	type tc struct {
+		name      string
+		header    string
+		ctxID     string
+		extractor func(context.Context) (string, bool)
+		generator func() string
+		want      string // "" means a fresh UUID
+	}
+	tests := make([]tc, 0, 10+3*len(invalid))
+	tests = append(tests, []tc{
+		{name: "valid_context_id", ctxID: "ctx-ok", want: "ctx-ok"},
+		{name: "valid_extractor_id", extractor: fixed("ext-ok"), want: "ext-ok"},
+		{name: "valid_generator_id", generator: gen("gen-ok"), want: "gen-ok"},
+		{name: "lowercase_header_valid_context_id", header: "x-request-id", ctxID: "ctx-ok", want: "ctx-ok"},
+		{name: "lowercase_header_context_id_outside_charset", header: "x-request-id", ctxID: "bad id.x"},
+		{name: "custom_header_vendor_id", header: testAmznTraceHeader, extractor: fixed(testVendorTraceID), want: testVendorTraceID},
+		{name: "custom_header_keeps_an_id_the_grammar_refuses", header: testAmznTraceHeader, ctxID: "bad id.x", want: "bad id.x"},
+		{name: "custom_header_context_id_crlf", header: testAmznTraceHeader, ctxID: invalid["crlf"]},
+		{name: "custom_header_extractor_crlf_falls_to_generator", header: testAmznTraceHeader, extractor: fixed(invalid["crlf"]), generator: gen("gen-ok"), want: "gen-ok"},
+		{name: "custom_header_generator_crlf", header: testAmznTraceHeader, generator: gen(invalid["crlf"])},
+	}...)
+	for kind, id := range invalid {
+		tests = append(tests,
+			tc{name: "context_id_" + kind, ctxID: id},
+			tc{name: "extractor_" + kind + "_falls_to_generator", extractor: fixed(id), generator: gen("gen-ok"), want: "gen-ok"},
+			tc{name: "generator_" + kind, generator: gen(id)},
+		)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBuilder(createTestLogger()).WithTraceIDHeader(tt.header).
+				WithTraceIDExtractor(tt.extractor).WithTraceIDGenerator(tt.generator)
+			ctx := context.Background()
+			if tt.ctxID != "" {
+				ctx = gobrickstrace.WithTraceID(ctx, tt.ctxID)
+			}
+
+			got := traceIDProbe(ctx, t, b, traceHeaderOrDefault(tt.header), &Request{})
+
+			if tt.want != "" {
+				assert.Equal(t, tt.want, got)
+				return
+			}
+			refused := []string{tt.ctxID}
+			if tt.generator != nil {
+				refused = append(refused, tt.generator())
+			}
+			assertFreshTraceID(t, got, refused...)
+		})
+	}
+}
+
+// Every byte value, under a custom header, reaches the server: a control byte
+// sends a fresh id instead of failing the request.
+func TestClientTraceIDFillUnderACustomHeaderNeverFailsTheRequest(t *testing.T) {
+	var got string
+	server := newIPv4TestServer(t, nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		got = r.Header.Get(testAmznTraceHeader)
+		w.WriteHeader(nethttp.StatusOK)
+	}))
+	defer server.Close()
+	built, err := NewBuilder(createTestLogger()).WithTraceIDHeader(testAmznTraceHeader).Build()
+	require.NoError(t, err)
+
+	for c := range 256 {
+		id := "a" + string([]byte{byte(c)}) + "z"
+		_, err := built.Get(gobrickstrace.WithTraceID(context.Background(), id), &Request{URL: server.URL})
+		require.NoError(t, err, "byte 0x%02x", c)
+
+		if c < 0x20 || c == 0x7f {
+			assertFreshTraceID(t, got, id)
+		} else {
+			assert.Equal(t, id, got, "byte 0x%02x", c)
+		}
+	}
+}
+
+func TestClientLogsRequestIDOnlyWhenTheGrammarAcceptsIt(t *testing.T) {
+	tests := []struct {
+		name       string
+		header     string
+		ctxID      string
+		explicit   map[string]string // Request.Headers
+		defaults   map[string]string // DefaultHeaders
+		wantSent   string
+		wantLogged string // "" means no request_id on any line
+	}{
+		{name: "valid_context_id", ctxID: "ctx-ok", wantSent: "ctx-ok", wantLogged: "ctx-ok"},
+		{
+			name: "explicit_request_header_outside_charset", ctxID: "ctx-ok",
+			explicit: map[string]string{gobrickstrace.HeaderXRequestID: "bad id.x"}, wantSent: "bad id.x",
+		},
+		{
+			name: "explicit_default_header_too_long", ctxID: "ctx-ok",
+			defaults: map[string]string{gobrickstrace.HeaderXRequestID: strings.Repeat("a", 129)}, wantSent: strings.Repeat("a", 129),
+		},
+		{name: "custom_header_vendor_id", header: testAmznTraceHeader, ctxID: testVendorTraceID, wantSent: testVendorTraceID},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeLog := &fakeLogger{}
+			b := NewBuilder(fakeLog).WithLogPayloads(true).WithTraceIDHeader(tt.header)
+			for k, v := range tt.defaults {
+				b = b.WithDefaultHeader(k, v)
+			}
+			ctx := gobrickstrace.WithTraceID(context.Background(), tt.ctxID)
+
+			got := traceIDProbe(ctx, t, b, traceHeaderOrDefault(tt.header), &Request{Headers: tt.explicit})
+
+			assert.Equal(t, tt.wantSent, got, "an explicit or vendor value is sent unchanged")
+			assertClientLinesRequestID(t, fakeLog.events, tt.wantLogged)
 		})
 	}
 }

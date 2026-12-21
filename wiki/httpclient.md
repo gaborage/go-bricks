@@ -1096,6 +1096,34 @@ Rationale for the 4xx-as-OK convention: client spans treat 4xx as a normal flow-
 
 **Type-only exception events.** Where the table says "yes — type-only event," the framework records the exception through `observability.RecordErrorByType`: one `exception` event carrying `exception.type` = the error's outer `%T`, and NO `exception.message` ([ADR-083](adr_083_span_sinks_record_errors_by_type.md)). An exception event and a span status description leave the platform with the tracing exporter, and the error reaching them is not framework-written — Go's stdlib `*url.Error.Error()` includes the full request URL with query string (Go redacts userinfo passwords but not query strings), a response interceptor formats whatever it read, and a caller-supplied `RoundTripper` can put anything there. The framework used to export a query-stripped message, which closed the leak that had been found rather than the class; it now exports no message at all. The classified error-type label (`transport_error`, `interceptor_failed`, …) is framework vocabulary and stays the status description where one exists. The full message is still on the log line. Consumers adding their own span attributes carrying header or body bytes must run their own redaction — the rule covers the framework's own sinks only.
 
+### Trace ID header (`X-Request-ID`)
+
+Every request carries one trace-id header: `X-Request-ID`, unless `WithTraceIDHeader` names
+another. When the request does not already carry it, the client fills it from
+`WithTraceIDExtractor` (default: the context's id), else `WithTraceIDGenerator` (default: a
+UUID), else a fresh UUID, taking the first value the header accepts. Nothing is truncated.
+The header is filled per attempt, so when the id is minted rather than taken from the
+context, each retry of one call carries a different id, as it always has for a context with
+no id.
+
+- **`X-Request-ID`**, compared case-insensitively: only an id `trace.ValidateRequestID` accepts,
+  1 to 128 bytes of `A-Z a-z 0-9 _ -`, the bound every other door applies
+  ([ADR-070](adr_070_inbound_trace_identifier_validation.md)).
+- **Any other header**: any id without a control byte (below `0x20`, or `0x7f`), so a vendor
+  format such as `Root=1-67891233-abcdef012345678912345678` under `X-Amzn-Trace-Id` is sent as
+  it is, and an id carrying CR/LF is replaced instead of failing the request.
+- **An explicit value** set through `Request.Headers` or `WithDefaultHeader` is sent exactly as
+  given.
+
+`NewTraceIDInterceptor()` and `NewTraceIDInterceptorFor(header)` apply the same rule to the
+context's id, then fall back to a fresh UUID.
+
+The client's request and response log lines carry `request_id` only when
+`trace.ValidateRequestID` accepts the header's value, whatever the header or source; otherwise
+the field is omitted, with no fallback to the context's id (the JOSE plaintext-refusal WARN
+does fall back). A vendor id under a custom header, or an explicit value outside the grammar,
+is therefore sent but not logged as `request_id`.
+
 ### W3C `traceparent` Propagation
 
 `httpclient` injects `traceparent` / `tracestate` headers per attempt with this precedence:
