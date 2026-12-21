@@ -19151,7 +19151,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   tracing on or off, and on the panic path. Before `Execute` runs, the scheduler plants the id its
   summary line reports as `correlation_id`; an id the run's context already carries is kept. So
   `trace.IDFromContext(ctx)` returns it, a line bound with `ctx.Logger().WithContext(ctx)` carries
-  it ([C75.24]), every `httpclient` call in the run sends it as `X-Request-ID`, every publish in the
+  it ([C75.24]), an `httpclient` call in the run sends it as `X-Request-ID` (or under the header
+  `WithTraceIDHeader` names) unless the call or `WithDefaultHeader` sets that header itself or a
+  custom `WithTraceIDExtractor` yields another id, every publish in the
   run carries it as `X-Request-ID` and, on the classic lane, `CorrelationId` ([C75.23]), and an
   outbox event the job publishes now stores trace headers (that id and a generated
   `traceparent`) and is relayed with that id; a publish whose own headers pre-set a valid
@@ -19172,22 +19174,25 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   the trace-id of the `traceparent` it generated (32 hex), and an `outbox.Publish` from a job
   stored no trace headers, so the relay shipped the row with a fresh trace-id, or with the
   `X-Request-ID` the event's own `Headers` set.
-- after: within one run, the job's lines, its calls and its publishes all carry the summary line's
-  `correlation_id` (a UUID), and the consumer of a message the job published logs that id as its
+- after: within one run, the job's lines, its calls and its publishes carry the summary line's
+  `correlation_id` (a UUID), with the exceptions scope lists, and the consumer of a message the job published logs that id as its
   `correlation_id`; a second run carries a different one.
 - apply: add `correlation_id` to a strict schema for job lines; where a peer or consumer keyed
   anything per call or per message on `X-Request-ID` or `CorrelationId`, key a message on its
   `Metadata.DedupKey()` and a call on a per-request id of your own instead (a producer outside the
   outbox that reuses one `MessageId` across distinct events needs a unique `MessageId`, or the
-  consumer a key of its own, since `DedupKey()` falls back to it); repoint a query
+  consumer a key of its own, since `DedupKey()` falls back to it; on the streams lane, whose
+  handler gets no `Metadata`, the publisher puts a unique message id in a header or the payload);
+  repoint a query
   that expects a job-published message's id to be a trace-id; where a tenant sweep's tenants must
   not share one id, plant a fresh one per tenant inside the `ForEachTenant` callback with
   `trace.WithTraceID`; to keep a per-event `X-Request-ID`
   on a job's outbox event, set a valid `traceparent` beside it in the event's `Headers`, or carry
   that id in another header or the payload.
 - verify: run a job once through `POST /_sys/job/:jobId` and expect its summary line's
-  `correlation_id` on its own context-bound lines, as the `X-Request-ID` its `httpclient` calls
-  send, and on the consumer's line for a message it published.
+  `correlation_id` on its own context-bound lines, as the `X-Request-ID` of an `httpclient` call
+  that sets no such header itself, on a client with the default extractor and trace header, and on
+  the consumer's line for a message it published without a `traceparent` of its own.
 - ref: gaborage/go-bricks#2538 · `scheduler/module.go` (`executeJob`) · `outbox/relay.go` (`ship`) ·
   `messaging/streams/hold.go` (`replay`) · builds on [C75.23], [C75.24]
 
