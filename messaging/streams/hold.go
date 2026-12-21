@@ -16,6 +16,7 @@ import (
 	"github.com/gaborage/go-bricks/messaging/internal/delivery"
 	"github.com/gaborage/go-bricks/messaging/internal/tracking"
 	"github.com/gaborage/go-bricks/multitenant"
+	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
 // The hold port lives on the streamruntime seam so inbox can implement it
@@ -478,8 +479,12 @@ func (m *Manager) runnerFor(consumer string) *consumerRunner {
 // No Retry — the drain's own per-tenant backoff is the retry — and no Settle,
 // because there is no offset to commit: this delivery's record is the ledger row
 // the drain deletes or keeps.
+// The caller's request id is shadowed for the same reason its span is only linked:
+// the replay is its own unit of work, so a message without an id of its own gets a
+// fresh one from the pipeline rather than the drain run's.
 func (r *consumerRunner) replay(ctx context.Context, msg *HeldMessage) error {
-	res := delivery.Run(multitenant.SetTenant(ctx, msg.TenantID), &delivery.Request{
+	replayCtx := gobrickstrace.WithTraceID(multitenant.SetTenant(ctx, msg.TenantID), "")
+	res := delivery.Run(replayCtx, &delivery.Request{
 		Carrier:     propertyAccessor(msg.Properties),
 		Destination: msg.Stream,
 		BodySize:    len(msg.Data),

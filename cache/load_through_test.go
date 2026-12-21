@@ -604,7 +604,7 @@ func ltFillCounts(t *testing.T, rm metricdata.ResourceMetrics) map[string]uint64
 
 func TestLoadThroughRecordsFillDurationByRole(t *testing.T) {
 	const followers = 3
-	mp := setupManagerMetricsProvider(t)
+	mp := obtest.InstallTestMeterProvider(t)
 	mock := cachetest.NewMockCache()
 	gate := newLtGate()
 	load := gate.loader()
@@ -642,7 +642,7 @@ func TestLoadThroughAcceptsZeroTTLAsNoExpiration(t *testing.T) {
 }
 
 func TestLoadThroughStampsTheTenantOnTheFillMetric(t *testing.T) {
-	mp := setupManagerMetricsProvider(t)
+	mp := obtest.InstallTestMeterProvider(t)
 	mock := cachetest.NewMockCache()
 	load, _ := ltCountingLoader(ltAlice)
 

@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/gaborage/go-bricks/internal/otelbind/bindtest"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
@@ -23,44 +24,19 @@ const (
 	testStreamName = "test-stream"
 )
 
-// resetMeterForTesting resets the meter state for testing purposes
-func resetMeterForTesting() {
-	ResetMeterForTesting()
-}
+func TestNewAMQPInstrumentsCreatesEveryInstrument(t *testing.T) {
+	inst := newAMQPInstruments(obtest.NewTestMeterProvider().Meter(amqpMeterName))
 
-func TestInitAMQPMeter(t *testing.T) {
-	// Reset meter for testing
-	resetMeterForTesting()
-
-	// Setup test meter provider
-	prev := otel.GetMeterProvider()
-	mp := obtest.NewTestMeterProvider()
-	defer func() {
-		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
-		otel.SetMeterProvider(prev)
-	}()
-	otel.SetMeterProvider(mp)
-
-	// Initialize meter
-	initAMQPMeter()
-
-	// Verify meter is initialized
-	assert.NotNil(t, amqpMeter, "AMQP meter should be initialized")
-
-	// Verify all metric instruments are initialized
-	assert.NotNil(t, amqpOperationDuration, "Operation duration histogram should be initialized")
-	assert.NotNil(t, amqpMessagesSent, "Messages sent counter should be initialized")
-	assert.NotNil(t, amqpMessagesConsumed, "Messages consumed counter should be initialized")
-	assert.NotNil(t, amqpPublishRetries, "Publish retries counter should be initialized")
-	assert.NotNil(t, amqpConnectionCreate, "Connection create counter should be initialized")
-	assert.NotNil(t, amqpConnectionClose, "Connection close counter should be initialized")
-	assert.NotNil(t, amqpChannelCreate, "Channel create counter should be initialized")
-	assert.NotNil(t, amqpChannelClose, "Channel close counter should be initialized")
-	assert.NotNil(t, amqpSettlementTotal, "Settlement total counter should be initialized")
-
-	// Verify meter returns same instance on subsequent calls
-	meter2 := getAMQPMeter()
-	assert.Equal(t, amqpMeter, meter2, "getAMQPMeter should return same instance")
+	assert.NotNil(t, inst.operationDuration, "Operation duration histogram should be initialized")
+	assert.NotNil(t, inst.messagesSent, "Messages sent counter should be initialized")
+	assert.NotNil(t, inst.messagesConsumed, "Messages consumed counter should be initialized")
+	assert.NotNil(t, inst.publishRetries, "Publish retries counter should be initialized")
+	assert.NotNil(t, inst.connectionCreate, "Connection create counter should be initialized")
+	assert.NotNil(t, inst.connectionClose, "Connection close counter should be initialized")
+	assert.NotNil(t, inst.dialFailures, "Dial failures counter should be initialized")
+	assert.NotNil(t, inst.channelCreate, "Channel create counter should be initialized")
+	assert.NotNil(t, inst.channelClose, "Channel close counter should be initialized")
+	assert.NotNil(t, inst.settlementTotal, "Settlement total counter should be initialized")
 }
 
 func TestRecordAMQPPublishMetricsSuccess(t *testing.T) {
@@ -260,12 +236,13 @@ func TestRecordDialFailure(t *testing.T) {
 }
 
 // The recorder runs on a goroutine that can outlive its starter, so it never
-// initializes the meter itself: WarmMeter, called by the client constructor, does.
+// binds the meter itself: WarmMeter, called by the client constructor, does, and
+// re-binds it to a provider installed since.
 func TestRecordDialFailureCountsOnceTheMeterIsWarm(t *testing.T) {
 	mp := coldMeter(t)
 
 	RecordDialFailure("unknown")
-	assert.Zero(t, counterValue(t, mp.Collect(t), metricConnectionDialFailures), "a cold meter records nothing")
+	assert.Zero(t, counterValue(t, mp.Collect(t), metricConnectionDialFailures), "a meter bound elsewhere records nothing here")
 
 	WarmMeter()
 	RecordDialFailure("unknown")
@@ -294,15 +271,13 @@ func TestRecordChannelEvent(t *testing.T) {
 	obtest.AssertMetricValue(t, rm, metricChannelClose, int64(1))
 }
 
-// coldMeter installs a test provider and leaves the meter unbound, so the
-// first recorder call runs initialization; the reset cleanup runs before the
-// provider restore.
+// coldMeter binds the meter to a throwaway provider and then installs a test
+// provider, so the first recorder call that binds must re-bind before it records.
 func coldMeter(t *testing.T) *obtest.TestMeterProvider {
 	t.Helper()
-	mp := obtest.InstallTestMeterProvider(t)
-	ResetMeterForTesting()
-	t.Cleanup(ResetMeterForTesting)
-	return mp
+	obtest.InstallTestMeterProvider(t)
+	WarmMeter()
+	return obtest.InstallTestMeterProvider(t)
 }
 
 // counterValue sums an int64 counter's data points, 0 when it never recorded.
@@ -341,7 +316,7 @@ func TestRecordConnectionEventDoesNotRaceForeignMeterInit(t *testing.T) {
 	mp := coldMeter(t)
 
 	// The delay is the only ordering between the workers: any sync edge from
-	// the init goroutine to the reader would hide the race from -race.
+	// the re-binding goroutine to the reader would hide the race from -race.
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -428,20 +403,16 @@ func assertHasAttribute(t *testing.T, attrs []attribute.KeyValue, key, expectedV
 	t.Errorf("Attribute %s not found", key)
 }
 
-// setupMeter installs a fresh meter provider bound to fresh instruments
-// and returns it. The instruments are package singletons, so the reset must
-// bracket the test on both sides or state leaks into siblings.
+// setupMeter installs a fresh meter provider and binds the instruments to it.
 func setupMeter(t *testing.T) *obtest.TestMeterProvider {
 	t.Helper()
 	prev := otel.GetMeterProvider()
 	mp := obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	resetMeterForTesting()
-	initAMQPMeter()
+	WarmMeter()
 	t.Cleanup(func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetMeterProvider(prev)
-		resetMeterForTesting()
 	})
 	return mp
 }
@@ -671,4 +642,56 @@ func assertExactlyLaneAndOutcome(t *testing.T, attrs []attribute.KeyValue, lane,
 		got[string(attr.Key)] = attr.Value.AsString()
 	}
 	assert.Equal(t, map[string]string{attrLane: lane, attrOutcome: outcome}, got)
+}
+
+func TestRecordersFollowProviderSwap(t *testing.T) {
+	sw := bindtest.NewMeterSwap(t)
+	record := func() {
+		RecordAMQPPublishMetrics(context.Background(), testExchange, testRoutingKey, time.Millisecond, nil)
+		RecordConsume(context.Background(), AMQPConsumeAttributes(testExchange, testRoutingKey, testQueueName), time.Millisecond, nil)
+		RecordStreamPublish(context.Background(), testStreamName, time.Millisecond, nil)
+		RecordPublishRetry(context.Background(), testExchange, testRoutingKey, "nack")
+		RecordConnectionEvent("create", nil)
+		RecordChannelEvent("create", nil)
+		RecordSettlement(LaneClassic, OutcomeAcked, nil)
+		RecordDialFailure(DialFailureUnknown)
+	}
+
+	record()
+	assertRecorded(t, sw.First.Collect(t))
+
+	sw.Swap(t)
+	record()
+	assertRecorded(t, sw.Second.Collect(t))
+}
+
+func assertRecorded(t *testing.T, rm metricdata.ResourceMetrics) {
+	t.Helper()
+	duration := obtest.FindMetric(rm, metricOperationDuration)
+	require.NotNil(t, duration)
+	hist, ok := duration.Data.(metricdata.Histogram[float64])
+	require.True(t, ok)
+	require.Len(t, hist.DataPoints, 3, "no attribute set beyond the three expected")
+	counts := make(map[string]uint64, len(hist.DataPoints))
+	for _, dp := range hist.DataPoints {
+		op, _ := dp.Attributes.Value(attrMessagingOperation)
+		dest, _ := dp.Attributes.Value(attrMessagingDestination)
+		counts[op.AsString()+" "+dest.AsString()] += dp.Count
+	}
+	assert.Equal(t, map[string]uint64{
+		operationPublish + " " + formatDestinationName(testExchange, testRoutingKey, ""):            1,
+		operationReceive + " " + formatDestinationName(testExchange, testRoutingKey, testQueueName): 1,
+		operationPublish + " " + testStreamName:                                                     1,
+	}, counts, "AMQP publish, consume and stream publish each record once")
+	for name, want := range map[string]int64{
+		metricMessagesSent:           2,
+		metricMessagesConsumed:       1,
+		metricPublishRetries:         1,
+		metricConnectionCreate:       1,
+		metricChannelCreate:          1,
+		metricSettlementTotal:        1,
+		metricConnectionDialFailures: 1,
+	} {
+		assert.Equal(t, want, counterValue(t, rm, name), name)
+	}
 }

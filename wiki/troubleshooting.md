@@ -384,6 +384,43 @@ observability:
 #   Check: gh api repos/gaborage/go-bricks/languages   # JavaScript key drops out
 ```
 
+### Windows: `exception dispatched below goroutine stack bottom`
+
+`framework-test (windows-latest)` dies in the Go runtime, with no test name in the log:
+
+```text
+fatal error: exception dispatched below goroutine stack bottom
+runtime.sigtrampgo(...)  runtime/signal_windows.go:141
+fatal error: unsafe.Slice: len out of range
+panic during panic
+```
+
+This is a Go runtime defect, [golang/go#81238](https://github.com/golang/go/issues/81238),
+not a property of the code or of one build. When a goroutine takes a hardware fault
+(a nil-pointer dereference) on Windows, the OS writes an exception frame onto that
+goroutine's stack. On Intel hosts with AMX enabled the frame is about 11.7 KiB and the
+runtime reserves 4 KiB, so the write lands below the stack. GitHub's Windows pool mixes
+CPUs: the same commit passes or fails depending on the host the job gets, and a re-run
+clears it only when it lands on another kind of host. The second fatal comes from
+printing the first traceback ([golang/go#83101](https://github.com/golang/go/issues/83101)),
+which is why no test name appears.
+
+Go 1.27.5 added the check that raises this error. Go 1.27.4 lacks it and corrupts memory
+silently in the same situation, so downgrading to 1.27.4 hides the crash without fixing it.
+
+Services are exposed too: a service on an affected Windows host that recovers a
+nil-pointer fault, including through the framework's own panic recovery, can crash the
+whole process. `recover()` cannot catch this runtime error.
+
+The framework's own tests that recover such a fault skip on Windows through
+`testutil.SkipOnWindowsHardwareFault`. Remove it with the Go bump whose toolchain contains
+the fix (the 1.27 backport is [golang/go#82978](https://github.com/golang/go/issues/82978)).
+
+To list the tests that take a hardware fault, run `go test -overlay ov.json -vet=off -v ./...`
+on a Unix host, with an overlay that maps the resolved GOROOT's `src/runtime/signal_unix.go`
+to a copy that prints a marker and the `callers` stack at the top of `sigpanic`. Keep `-v`:
+without it, `go test` drops a passing package's output.
+
 ## Multi-Tenant Issues
 
 ```bash

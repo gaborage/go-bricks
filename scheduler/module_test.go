@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/gaborage/go-bricks/app"
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/database/types"
+	"github.com/gaborage/go-bricks/httpclient"
 	"github.com/gaborage/go-bricks/internal/sysroute"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging"
@@ -413,6 +416,156 @@ func TestJobSummaryCorrelationIDOnBothCallSites(t *testing.T) {
 			assertMintedCorrelationID(t, got)
 		})
 	}
+}
+
+// idProbeJob records the request id each run's context carries, then returns or
+// panics. Runs are sequential, so the slice needs no guard.
+type idProbeJob struct {
+	panics bool
+	seen   []string
+}
+
+func (j *idProbeJob) Execute(ctx JobContext) error {
+	id, _ := gobrickstrace.IDFromContext(ctx)
+	j.seen = append(j.seen, id)
+	if j.panics {
+		panic("id probe")
+	}
+	return nil
+}
+
+// jobSummaryLines returns every summary line of jobID, oldest first.
+func jobSummaryLines(t *testing.T, out, jobID string) []string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, `"job.id":"`+jobID+`"`) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestJobContextCarriesTheRunCorrelationID pins the run's id inside Execute: it is
+// the summary line's correlation_id, written once, and a second run gets its own.
+func TestJobContextCarriesTheRunCorrelationID(t *testing.T) {
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	t.Cleanup(func() { require.NoError(t, tp.Shutdown(context.Background())) })
+
+	tests := []struct {
+		name    string
+		trigger string
+		traced  bool
+		panics  bool
+	}{
+		{name: "scheduled_return_untraced", trigger: triggerScheduled},
+		{name: "manual_return_traced", trigger: "manual", traced: true},
+		{name: "manual_panic_untraced", trigger: "manual", panics: true},
+		{name: "scheduled_panic_traced", trigger: triggerScheduled, traced: true, panics: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts []testSchedulerOption
+			if tt.traced {
+				opts = append(opts, withTracer(tp.Tracer("test-scheduler")))
+			}
+			job := &idProbeJob{panics: tt.panics}
+
+			out := captureStdout(t, func() {
+				module, _ := newTestScheduler(t, 5*time.Second, opts...)
+				entry := &jobEntry{job: job, metadata: &JobMetadata{JobID: "id-probe-job", ScheduleType: "fixed-rate"}}
+				module.runJobBody(entry, tt.trigger)
+				module.runJobBody(entry, tt.trigger)
+				require.NoError(t, module.Shutdown())
+			})
+
+			lines := jobSummaryLines(t, out, "id-probe-job")
+			require.Len(t, lines, 2)
+			require.Len(t, job.seen, 2)
+			for i, line := range lines {
+				assert.Equal(t, 1, strings.Count(line, `"`+logger.FieldCorrelationID+`"`),
+					"the summary line carries one correlation_id")
+				var fields map[string]any
+				require.NoError(t, json.Unmarshal([]byte(line), &fields))
+				assertMintedCorrelationID(t, fields[logger.FieldCorrelationID])
+				assert.Equal(t, fields[logger.FieldCorrelationID], job.seen[i],
+					"Execute sees the id its summary line reports")
+			}
+			assert.NotEqual(t, job.seen[0], job.seen[1], "each run has its own id")
+		})
+	}
+}
+
+// TestJobContextKeepsACarriedCorrelationID pins that a run whose context already
+// carries an id keeps it inside Execute instead of minting another.
+func TestJobContextKeepsACarriedCorrelationID(t *testing.T) {
+	const contextID = "carried-run-id"
+	job := &idProbeJob{}
+
+	captureStdout(t, func() {
+		module, _ := newTestScheduler(t, 5*time.Second)
+		entry := &jobEntry{job: job, metadata: &JobMetadata{JobID: "carried-job", ScheduleType: "fixed-rate"}}
+		ctx := gobrickstrace.WithTraceID(context.Background(), contextID)
+		module.executeJob(entry, newJobContext(ctx, entry.metadata.JobID, "manual", module.logger, nil, nil, module.config))
+		require.NoError(t, module.Shutdown())
+	})
+
+	assert.Equal(t, []string{contextID}, job.seen)
+}
+
+// mapHeaders is the header carrier both messaging publishers hand trace.InjectIntoHeaders.
+type mapHeaders map[string]any
+
+func (h mapHeaders) Get(key string) any        { return h[key] }
+func (h mapHeaders) Set(key string, value any) { h[key] = value }
+
+// outboundJob logs through its context, calls url through httpclient and runs the
+// publish-side trace injection, recording the id the injection writes.
+type outboundJob struct {
+	url       string
+	published string
+}
+
+func (j *outboundJob) Execute(ctx JobContext) error {
+	ctx.Logger().WithContext(ctx).Info().Msg("outbound probe line")
+	if _, err := httpclient.NewClient(ctx.Logger()).Get(ctx, &httpclient.Request{URL: j.url}); err != nil {
+		return err
+	}
+	headers := mapHeaders{}
+	gobrickstrace.InjectIntoHeaders(ctx, headers)
+	j.published, _ = headers[gobrickstrace.HeaderXRequestID].(string)
+	return nil
+}
+
+// TestJobRunCorrelationIDReachesLogsCallsAndPublishes pins one id across a run: the
+// job's context-bound line, its outbound HTTP X-Request-ID and the X-Request-ID the
+// publish injection writes all equal the summary line's correlation_id.
+func TestJobRunCorrelationIDReachesLogsCallsAndPublishes(t *testing.T) {
+	var received atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Store(r.Header.Get(gobrickstrace.HeaderXRequestID))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	job := &outboundJob{url: srv.URL}
+
+	out := captureStdout(t, func() {
+		module, _ := newTestScheduler(t, 5*time.Second)
+		runJobOnce(module, "outbound-job", job)
+		require.NoError(t, module.Shutdown())
+	})
+
+	summary := jobSummaryFields(t, out, "outbound-job")
+	id, _ := summary[logger.FieldCorrelationID].(string)
+	assertMintedCorrelationID(t, id)
+	assert.Equal(t, "success", summary["job.status"])
+
+	var probe map[string]any
+	require.NoError(t, json.Unmarshal([]byte(logLineWith(t, out, "outbound probe line")), &probe))
+	assert.Equal(t, id, probe[logger.FieldCorrelationID], "the job's own line")
+	assert.Equal(t, id, received.Load(), "the outbound HTTP call")
+	assert.Equal(t, id, job.published, "the publish injection")
 }
 
 // TestJobSkippedDuringShutdown verifies jobs skip execution when shutdown is triggered

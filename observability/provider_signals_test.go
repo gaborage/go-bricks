@@ -187,16 +187,23 @@ func (*summingMetricExporter) Aggregation(sdkmetric.InstrumentKind) sdkmetric.Ag
 }
 
 func (e *summingMetricExporter) Export(_ context.Context, rm *metricdata.ResourceMetrics) error {
+	e.add(int64SumTotal(rm))
+	return nil
+}
+
+// int64SumTotal adds up the value of every int64 sum point in rm.
+func int64SumTotal(rm *metricdata.ResourceMetrics) int {
+	total := 0
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
 				for _, dp := range sum.DataPoints {
-					e.add(int(dp.Value))
+					total += int(dp.Value)
 				}
 			}
 		}
 	}
-	return nil
+	return total
 }
 func (*summingMetricExporter) ForceFlush(context.Context) error { return nil }
 func (*summingMetricExporter) Shutdown(context.Context) error   { return nil }

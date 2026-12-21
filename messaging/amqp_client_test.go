@@ -2655,12 +2655,10 @@ func publishThroughColdStart(ctx context.Context, t *testing.T) {
 //
 // This seam is used instead of asserting against the OTel metrics SDK directly:
 // tracking.RecordAMQPPublishMetrics is fed the exact same local `elapsed` variable as
-// logger.AddAMQPElapsed on the ACK branch (see amqp_client.go), and the metrics
-// package's own singleton meter is process-wide and reset only via an unexported
-// tracking-package test helper unreachable from this package — so this lower-level,
+// logger.AddAMQPElapsed on the ACK branch (see amqp_client.go), so this lower-level,
 // exported context seam gives a deterministic, package-local assertion of the exact
-// value both call sites share, without depending on OTel global-provider delegation
-// ordering across this whole test binary.
+// value both call sites share, without depending on which global MeterProvider is
+// installed across this whole test binary.
 //
 // ON PRE-FIX CODE (elapsed measured from before the pre-flight wait) this reports
 // >=150ms and the assertion below fails.

@@ -96,6 +96,9 @@ func (e *recordingEvent) Msg(msg string) {
 	e.logger.events = append(e.logger.events, recordedEvent{level: e.level, fields: e.fields, message: msg})
 }
 
+// Enabled is true: every event the double hands out records when Msg publishes it.
+func (e *recordingEvent) Enabled() bool { return true }
+
 func (e *recordingEvent) Str(key, value string) logger.LogEvent           { return e.set(key, value) }
 func (e *recordingEvent) Int(key string, v int) logger.LogEvent           { return e.set(key, v) }
 func (e *recordingEvent) Int64(key string, v int64) logger.LogEvent       { return e.set(key, v) }

@@ -16,10 +16,8 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
-	"sync/atomic"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
@@ -27,6 +25,7 @@ import (
 	"github.com/gaborage/go-bricks/internal/action"
 	"github.com/gaborage/go-bricks/internal/actionline"
 	"github.com/gaborage/go-bricks/internal/leasescope"
+	"github.com/gaborage/go-bricks/internal/otelbind"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/messaging/internal/tenantstamp"
 	"github.com/gaborage/go-bricks/messaging/internal/tracking"
@@ -59,29 +58,11 @@ const (
 // inline variadic would heap-allocate both the slice and the option per message.
 var consumerSpanOpts = []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer)}
 
-// sharedTracer holds the resolved tracer; nil until the first delivery. An
-// atomic pointer keeps the hot path lock-free and lets the test hook reset it
-// safely against a concurrent Run.
-var sharedTracer atomic.Pointer[trace.Tracer]
-
-// tracer returns the one tracer both lanes' deliveries report under. otel.Tracer
-// takes the global provider's lock and re-resolves the scope on every call, so
-// the hot path resolves it once.
-func tracer() trace.Tracer {
-	if t := sharedTracer.Load(); t != nil {
-		return *t
-	}
-	t := otel.Tracer(tracerName)
-	if sharedTracer.CompareAndSwap(nil, &t) {
-		return t
-	}
-	// A concurrent resolver won; use its tracer — unless a concurrent reset already
-	// cleared it again, in which case this delivery keeps the one it resolved.
-	if winner := sharedTracer.Load(); winner != nil {
-		return *winner
-	}
-	return t
-}
+// receiveTracer is the one tracer both lanes' deliveries report under, bound to
+// the installed TracerProvider and re-bound when another one is installed.
+// otel.Tracer takes the global provider's lock and re-resolves the scope on every
+// call; the binding costs two atomic loads when the provider is unchanged.
+var receiveTracer = otelbind.NewTracer(tracerName)
 
 // Outcome names how one delivery ended.
 type Outcome int
@@ -257,13 +238,13 @@ func Run(ctx context.Context, req *Request) (res *Result) {
 	if req.NewRoot {
 		spanOpts = append(slices.Clip(consumerSpanOpts), trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)))
 	}
-	msgCtx, span := tracer().Start(msgCtx, req.Destination+" "+spanOperationReceive, spanOpts...)
+	msgCtx, span := receiveTracer.Get().Start(msgCtx, req.Destination+" "+spanOperationReceive, spanOpts...)
 	span.SetAttributes(spanAttributes(req)...)
 
 	// The message is its own unit of work: its counters, so a database or publish
 	// call inside the handler is counted (the server alone seeded them, so these
 	// calls went uncounted), and its id, which is the consume span's id — hence
-	// after tracer().Start, and before the logger is bound below.
+	// after the tracer Start, and before the logger is bound below.
 	msgCtx = action.Start(msgCtx)
 
 	// Install the per-message lease scope (ADR-032): per-tenant handles borrowed

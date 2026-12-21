@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	"github.com/gaborage/go-bricks/internal/otelbind"
 )
 
 const (
@@ -62,26 +62,25 @@ const (
 	messagingSystemRabbitMQ = "rabbitmq"
 )
 
-var (
-	// Singleton meter initialization
-	amqpMeter   metric.Meter
-	meterOnce   sync.Once
-	meterInitMu sync.Mutex
-
-	// Metric instruments (standard OTel metrics)
-	amqpOperationDuration metric.Float64Histogram
-	amqpMessagesSent      metric.Int64Counter
-	amqpMessagesConsumed  metric.Int64Counter
+// amqpInstruments are the messaging instruments, bound to the installed
+// MeterProvider and re-bound when another one is installed.
+type amqpInstruments struct {
+	// Standard OTel metrics
+	operationDuration metric.Float64Histogram
+	messagesSent      metric.Int64Counter
+	messagesConsumed  metric.Int64Counter
 
 	// Additional operational metrics
-	amqpPublishRetries   metric.Int64Counter
-	amqpConnectionCreate metric.Int64Counter
-	amqpConnectionClose  metric.Int64Counter
-	amqpDialFailures     metric.Int64Counter
-	amqpChannelCreate    metric.Int64Counter
-	amqpChannelClose     metric.Int64Counter
-	amqpSettlementTotal  metric.Int64Counter
-)
+	publishRetries   metric.Int64Counter
+	connectionCreate metric.Int64Counter
+	connectionClose  metric.Int64Counter
+	dialFailures     metric.Int64Counter
+	channelCreate    metric.Int64Counter
+	channelClose     metric.Int64Counter
+	settlementTotal  metric.Int64Counter
+}
+
+var amqpMetrics = otelbind.NewMeter(amqpMeterName, newAMQPInstruments)
 
 // logMetricError logs a metric initialization or registration error to stderr.
 // This is a best-effort operation - metrics failures should not break the application.
@@ -91,24 +90,14 @@ func logMetricError(metricName string, err error) {
 	}
 }
 
-// initAMQPMeter initializes the OpenTelemetry meter and metric instruments.
-// It is invoked via sync.Once in getAMQPMeter; the internal mutex guards
-// against any future direct calls that bypass that guarantee.
-func initAMQPMeter() {
-	meterInitMu.Lock()
-	defer meterInitMu.Unlock()
-
-	// Prevent re-initialization if already set
-	if amqpMeter != nil {
-		return
-	}
-
-	amqpMeter = otel.Meter(amqpMeterName)
-
+// newAMQPInstruments creates the messaging instruments on meter. A creation
+// error is logged and leaves that instrument nil.
+func newAMQPInstruments(meter metric.Meter) *amqpInstruments {
+	inst := &amqpInstruments{}
 	var err error
 
 	// Initialize operation duration histogram with explicit bucket boundaries per OTel semconv
-	amqpOperationDuration, err = amqpMeter.Float64Histogram(
+	inst.operationDuration, err = meter.Float64Histogram(
 		metricOperationDuration,
 		metric.WithDescription("Duration of messaging operation initiated by a producer or consumer client"),
 		metric.WithUnit("s"),
@@ -116,74 +105,70 @@ func initAMQPMeter() {
 	)
 	logMetricError(metricOperationDuration, err)
 
-	amqpMessagesSent, err = amqpMeter.Int64Counter(
+	inst.messagesSent, err = meter.Int64Counter(
 		metricMessagesSent,
 		metric.WithDescription("Number of messages producer attempted to send to the broker"),
 		metric.WithUnit("{message}"),
 	)
 	logMetricError(metricMessagesSent, err)
 
-	amqpMessagesConsumed, err = amqpMeter.Int64Counter(
+	inst.messagesConsumed, err = meter.Int64Counter(
 		metricMessagesConsumed,
 		metric.WithDescription("Number of messages that were delivered to the application"),
 		metric.WithUnit("{message}"),
 	)
 	logMetricError(metricMessagesConsumed, err)
 
-	amqpPublishRetries, err = amqpMeter.Int64Counter(
+	inst.publishRetries, err = meter.Int64Counter(
 		metricPublishRetries,
 		metric.WithDescription("Number of message publish retry attempts, by reason: publish_error, nack, returned or timeout"),
 		metric.WithUnit("{retry}"),
 	)
 	logMetricError(metricPublishRetries, err)
 
-	amqpConnectionCreate, err = amqpMeter.Int64Counter(
+	inst.connectionCreate, err = meter.Int64Counter(
 		metricConnectionCreate,
 		metric.WithDescription("Number of AMQP connection creation events"),
 		metric.WithUnit("{connection}"),
 	)
 	logMetricError(metricConnectionCreate, err)
 
-	amqpConnectionClose, err = amqpMeter.Int64Counter(
+	inst.connectionClose, err = meter.Int64Counter(
 		metricConnectionClose,
 		metric.WithDescription("Number of AMQP connection close events"),
 		metric.WithUnit("{connection}"),
 	)
 	logMetricError(metricConnectionClose, err)
 
-	amqpDialFailures, err = amqpMeter.Int64Counter(
+	inst.dialFailures, err = meter.Int64Counter(
 		metricConnectionDialFailures,
 		metric.WithDescription("Number of failed AMQP connection dials"),
 		metric.WithUnit("{failure}"),
 	)
 	logMetricError(metricConnectionDialFailures, err)
 
-	amqpChannelCreate, err = amqpMeter.Int64Counter(
+	inst.channelCreate, err = meter.Int64Counter(
 		metricChannelCreate,
 		metric.WithDescription("Number of AMQP channel creation events"),
 		metric.WithUnit("{channel}"),
 	)
 	logMetricError(metricChannelCreate, err)
 
-	amqpChannelClose, err = amqpMeter.Int64Counter(
+	inst.channelClose, err = meter.Int64Counter(
 		metricChannelClose,
 		metric.WithDescription("Number of AMQP channel close events"),
 		metric.WithUnit("{channel}"),
 	)
 	logMetricError(metricChannelClose, err)
 
-	amqpSettlementTotal, err = amqpMeter.Int64Counter(
+	inst.settlementTotal, err = meter.Int64Counter(
 		metricSettlementTotal,
 		metric.WithDescription("Number of consume-lane settlement outcomes"),
 		metric.WithUnit("{settlement}"),
 	)
 	logMetricError(metricSettlementTotal, err)
-}
 
-// getAMQPMeter returns the initialized AMQP meter, initializing it if necessary.
-func getAMQPMeter() metric.Meter {
-	meterOnce.Do(initAMQPMeter)
-	return amqpMeter
+	return inst
 }
 
 // RecordAMQPPublishMetrics records OpenTelemetry metrics for an AMQP publish operation.
@@ -203,10 +188,7 @@ func getAMQPMeter() metric.Meter {
 // The function is non-blocking and handles errors gracefully - metric recording failures
 // will not impact messaging operation execution.
 func RecordAMQPPublishMetrics(ctx context.Context, exchange, routingKey string, duration time.Duration, err error) {
-	meter := getAMQPMeter()
-	if meter == nil {
-		return
-	}
+	inst := amqpMetrics.Get()
 
 	// Format destination name per OTel RabbitMQ convention (producer format)
 	destination := formatDestinationName(exchange, routingKey, "")
@@ -234,13 +216,13 @@ func RecordAMQPPublishMetrics(ctx context.Context, exchange, routingKey string, 
 	attrSet := metric.WithAttributes(commonAttrs...)
 
 	// Record duration histogram (in seconds)
-	if amqpOperationDuration != nil {
-		amqpOperationDuration.Record(ctx, duration.Seconds(), attrSet)
+	if inst.operationDuration != nil {
+		inst.operationDuration.Record(ctx, duration.Seconds(), attrSet)
 	}
 
 	// Record sent messages counter (only on success)
-	if amqpMessagesSent != nil && err == nil {
-		amqpMessagesSent.Add(ctx, 1, attrSet)
+	if inst.messagesSent != nil && err == nil {
+		inst.messagesSent.Add(ctx, 1, attrSet)
 	}
 }
 
@@ -319,18 +301,14 @@ func streamPublishAttributes(streamName string, err error) []attribute.KeyValue 
 //
 // Each lane's consume path calls this exactly once per message, at completion.
 func RecordConsume(ctx context.Context, attrs ConsumeAttributes, duration time.Duration, err error) {
-	meter := getAMQPMeter()
-	if meter == nil {
-		return
-	}
-
+	inst := amqpMetrics.Get()
 	attrSet := metric.WithAttributes(attrs.slice(err)...)
 
-	if amqpOperationDuration != nil && duration > 0 {
-		amqpOperationDuration.Record(ctx, duration.Seconds(), attrSet)
+	if inst.operationDuration != nil && duration > 0 {
+		inst.operationDuration.Record(ctx, duration.Seconds(), attrSet)
 	}
-	if amqpMessagesConsumed != nil {
-		amqpMessagesConsumed.Add(ctx, 1, attrSet)
+	if inst.messagesConsumed != nil {
+		inst.messagesConsumed.Add(ctx, 1, attrSet)
 	}
 }
 
@@ -341,18 +319,14 @@ func RecordConsume(ctx context.Context, attrs ConsumeAttributes, duration time.D
 // Like the AMQP lane, the sent counter increments only once the publish
 // succeeded — here that means the broker confirmed it.
 func RecordStreamPublish(ctx context.Context, streamName string, duration time.Duration, err error) {
-	meter := getAMQPMeter()
-	if meter == nil {
-		return
-	}
-
+	inst := amqpMetrics.Get()
 	attrSet := metric.WithAttributes(streamPublishAttributes(streamName, err)...)
 
-	if amqpOperationDuration != nil && duration > 0 {
-		amqpOperationDuration.Record(ctx, duration.Seconds(), attrSet)
+	if inst.operationDuration != nil && duration > 0 {
+		inst.operationDuration.Record(ctx, duration.Seconds(), attrSet)
 	}
-	if amqpMessagesSent != nil && err == nil {
-		amqpMessagesSent.Add(ctx, 1, attrSet)
+	if inst.messagesSent != nil && err == nil {
+		inst.messagesSent.Add(ctx, 1, attrSet)
 	}
 }
 
@@ -367,8 +341,8 @@ func RecordStreamPublish(ctx context.Context, streamName string, duration time.D
 //   - routingKey: The routing key used for message delivery
 //   - reason: The reason for the retry: "publish_error", "nack", "returned" or "timeout"
 func RecordPublishRetry(ctx context.Context, exchange, routingKey, reason string) {
-	meter := getAMQPMeter()
-	if meter == nil {
+	retries := amqpMetrics.Get().publishRetries
+	if retries == nil {
 		return
 	}
 
@@ -390,9 +364,7 @@ func RecordPublishRetry(ctx context.Context, exchange, routingKey, reason string
 		attrs = append(attrs, attribute.String(attrMessagingRabbitMQRoutingKey, routingKey))
 	}
 
-	if amqpPublishRetries != nil {
-		amqpPublishRetries.Add(ctx, 1, metric.WithAttributes(attrs...))
-	}
+	retries.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
 // lifecycleKind selects the counter pair recordLifecycleEvent records on.
@@ -403,17 +375,13 @@ const (
 	lifecycleChannel
 )
 
-// recordLifecycleEvent records a connection or channel lifecycle event. It
-// reads the counters only after getAMQPMeter, so a cold meter is bound first.
+// recordLifecycleEvent records a connection or channel lifecycle event on the
+// counters bound to the installed provider.
 func recordLifecycleEvent(eventType string, err error, kind lifecycleKind) {
-	meter := getAMQPMeter()
-	if meter == nil {
-		return
-	}
-
-	createCounter, closeCounter := amqpChannelCreate, amqpChannelClose
+	inst := amqpMetrics.Get()
+	createCounter, closeCounter := inst.channelCreate, inst.channelClose
 	if kind == lifecycleConnection {
-		createCounter, closeCounter = amqpConnectionCreate, amqpConnectionClose
+		createCounter, closeCounter = inst.connectionCreate, inst.connectionClose
 	}
 
 	errorType := extractErrorType(err)
@@ -443,10 +411,11 @@ func RecordConnectionEvent(eventType string, err error) {
 	recordLifecycleEvent(eventType, err, lifecycleConnection)
 }
 
-// WarmMeter binds the instruments to the installed MeterProvider. A recorder that
-// must not initialize them itself (RecordDialFailure) relies on its owner calling
-// this first.
-func WarmMeter() { getAMQPMeter() }
+// WarmMeter binds the instruments to the installed MeterProvider, re-binding
+// them when another provider was installed since the last bind. A recorder that
+// must not bind them itself (RecordDialFailure) relies on its owner calling this
+// first.
+func WarmMeter() { amqpMetrics.Get() }
 
 // DialFailureUnknown is the reason of a dial failure the broker gave no reply code for.
 const DialFailureUnknown = "unknown"
@@ -457,16 +426,15 @@ const DialFailureUnknown = "unknown"
 // the URL carries credentials.
 //
 // It runs on the client's reconnect goroutine, which can outlive whatever started
-// it, so like RecordSettlement it never initializes the meter: the client
-// constructor does that (WarmMeter) before the goroutine exists, and the counter
-// pointer is snapshotted under meterInitMu.
+// it, so like RecordSettlement it never binds the meter: the client constructor
+// does that (WarmMeter) before the goroutine exists, and this records on the
+// instruments bound last.
 func RecordDialFailure(reason string) {
-	meterInitMu.Lock()
-	counter := amqpDialFailures
-	meterInitMu.Unlock()
-	if counter == nil {
+	inst, ok := amqpMetrics.Bound()
+	if !ok || inst.dialFailures == nil {
 		return
 	}
+	counter := inst.dialFailures
 	counter.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String(attrMessagingSystem, messagingSystemRabbitMQ),
 		attribute.String(attrFailureReason, reason),
@@ -483,17 +451,14 @@ func RecordChannelEvent(eventType string, err error) {
 // offset-commit call returns. A non-nil err records outcome=failed; otherwise
 // successOutcome is recorded. Attributes are exactly {lane, outcome}.
 //
-// The consume path initializes the instruments first, so this does not call
-// getAMQPMeter: a leftover worker settling after a test reset must not race
-// meterOnce. The counter pointer is snapshotted under meterInitMu so a
-// concurrent ResetMeterForTesting cannot tear the read.
+// It never binds the meter: the consume path binds it first (RecordConsume runs
+// before the lane settles), and this records on the instruments bound last.
 func RecordSettlement(lane, successOutcome string, err error) {
-	meterInitMu.Lock()
-	counter := amqpSettlementTotal
-	meterInitMu.Unlock()
-	if counter == nil {
+	inst, ok := amqpMetrics.Bound()
+	if !ok || inst.settlementTotal == nil {
 		return
 	}
+	counter := inst.settlementTotal
 	outcome := successOutcome
 	if err != nil {
 		outcome = OutcomeFailed
