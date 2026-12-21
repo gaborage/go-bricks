@@ -148,9 +148,12 @@ id, err := s.outbox.Publish(ctx, tx, &app.OutboxEvent{
   same id with a nil error and leaves the transaction usable, so later writes in it commit. The
   first payload and headers win, and a dead-lettered row stays dead-lettered. PostgreSQL skips
   the row with `ON CONFLICT DO NOTHING`; Oracle catches ORA-00001, which rolls back only the
-  statement, and reads the id back so a violation of any other unique index still fails. A
-  concurrent duplicate waits for the first transaction: skipped if it commits, written if it
-  rolls back.
+  statement, and reads the id back so a violation of any other unique index still fails. Under
+  READ COMMITTED (the default), a concurrent duplicate waits for the first transaction: skipped
+  if it commits, written if it rolls back. Under SERIALIZABLE that race returns an error on both
+  vendors, and a retry in a new transaction skips the row. Deduplication needs the `id` primary
+  key the framework's DDL creates: on a hand-made table without it, a keyed publish fails on
+  PostgreSQL (42P10) and writes duplicates on Oracle.
 - **Limits.**
   - Once the cleanup job removes the published row (`outbox.retentionperiod`, 72h by default),
     the same key writes a new row with the same id. An inbox still recognizes that id within

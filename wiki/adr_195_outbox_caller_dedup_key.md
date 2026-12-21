@@ -47,13 +47,19 @@ The implementation follows from them:
   because a plain duplicate insert raises 23505 and aborts the transaction. Oracle runs the plain
   insert and treats ORA-00001 as already written, because Oracle rolls back only the statement.
   ORA-00001 does not name its constraint, so Oracle confirms the duplicate by reading the id
-  back in the same transaction: a violation of any other unique index is returned, not
-  swallowed. The swallowed violation is declared expected, so it logs at DEBUG.
-  On both, a concurrent duplicate waits for the first transaction: it is skipped if that commits
-  and written if it rolls back. The first payload and headers win, and a dead-lettered row stays
-  dead-lettered. An unkeyed event keeps the plain insert.
+  back in the same transaction. The swallowed violation is declared expected, so it logs at
+  DEBUG. With no row under the id, the plain insert runs once more, undeclared: a violation of
+  any other unique index fails loudly, and a row the cleanup job deleted in between is written
+  again, the retention limit below met a few milliseconds early. Both vendors need the `id`
+  primary key the framework's DDL creates: on a hand-made table without it, a keyed publish
+  fails on PostgreSQL (42P10) and writes duplicates on Oracle.
+  Under READ COMMITTED (the default), a concurrent duplicate waits for the first transaction:
+  it is skipped if that commits and written if it rolls back. Under SERIALIZABLE the same race
+  returns an error on both vendors (PostgreSQL's serialization failure, Oracle's ORA-00001),
+  and a retry in a new transaction skips the row. The first payload and headers win, and a
+  dead-lettered row stays dead-lettered. An unkeyed event keeps the plain insert.
 - **No exported store change.** The capability is an unexported interface the two vendor stores
-  and the module's lazy store implement. `outbox.Store` and `outbox.Record` do not change, and
+  implement; the publisher holds the vendor store itself. `outbox.Store` and `outbox.Record` do not change, and
   a store without the capability refuses a keyed event rather than falling back to the plain
   insert.
 - **`MockOutbox`** records a keyed event once per tenant, event type, exchange, routing key,
