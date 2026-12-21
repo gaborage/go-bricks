@@ -155,6 +155,10 @@ id, err := s.outbox.Publish(ctx, tx, &app.OutboxEvent{
   key the framework's DDL creates: on a hand-made table without it, a keyed publish fails on
   PostgreSQL (42P10) and writes duplicates on Oracle.
 - **Limits.**
+  - The aggregate id and the producing service are not part of the identity. One input that
+    yields several events of a type to one destination needs a key per event, and services
+    sharing an event type and destination must keep their keys apart (prefix the service name),
+    or an inbox drops the second service's event as a duplicate.
   - Once the cleanup job removes the published row (`outbox.retentionperiod`, 72h by default),
     the same key writes a new row with the same id. An inbox still recognizes that id within
     `inbox.retentionperiod` (168h by default), so keep that window at least as long as the

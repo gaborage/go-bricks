@@ -135,7 +135,9 @@ type OutboxPublisher interface {
 	// Returns the event ID (UUID) for correlation and idempotency: a random one, or,
 	// when the event carries a DedupKey, the one derived from it. Publishing a keyed
 	// event whose row already exists writes nothing, returns the same ID with a nil
-	// error, and leaves tx usable, whatever the existing row's status.
+	// error, and leaves tx usable, whatever the existing row's status. Two exceptions:
+	// under SERIALIZABLE a concurrent duplicate returns an error (retry in a new
+	// transaction), and once cleanup has removed the row the event is written again.
 	Publish(ctx context.Context, tx dbtypes.Tx, event *OutboxEvent) (string, error)
 }
 
@@ -183,7 +185,11 @@ type OutboxEvent struct {
 	// exchange and routing key after defaults, or the stream) and this key, so two
 	// events are the same when all four match. Publishing the same event again writes
 	// nothing and returns the first ID: the first payload and headers win, and a
-	// dead-lettered row stays dead-lettered. Any string is accepted; it is never
+	// dead-lettered row stays dead-lettered. AggregateID and the producing service are
+	// not part of the identity: a key must name one event, so one input that yields
+	// several events of a type to one destination needs a key per event, and services
+	// sharing an event type and destination must not reuse each other's keys (prefix
+	// the key with the service name). Any string is accepted; it is never
 	// stored, sent or logged as written, and it must not hold a secret or a card
 	// number. Empty keeps the random ID.
 	DedupKey string

@@ -40,7 +40,10 @@ The implementation follows from them:
   `outbox.defaultexchange` and the `EventType` fallback are applied, so an event relying on the
   defaults and one stating the same values get the same id. Stored rows and consumer ledgers
   hold these ids, so the namespace and the layout never change; fixed vectors computed outside
-  Go pin them.
+  Go pin them. The aggregate id and the producing service are not fields: a key names one
+  event, so the caller keys each event an input yields, and services that share an event type
+  and destination keep their keys apart (a service-name prefix), since an inbox dedups on the
+  id alone.
 - **Idempotent insert.** A keyed row is written by an insert that skips an id already in the
   ledger and leaves the caller's transaction usable, whatever the existing row's status: the
   inbox ledger's pattern per vendor. PostgreSQL uses `INSERT … ON CONFLICT ("id") DO NOTHING`,

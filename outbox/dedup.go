@@ -23,11 +23,7 @@ var dedupNamespace = uuid.MustParse("7ac30f60-3dac-4eba-9a01-016621b77c4f")
 // apart. The record's destination fields must already hold the resolved destination.
 func dedupEventID(stamp string, record *Record, key string) string {
 	fields := [...]string{record.Lane, stamp, record.EventType, record.Exchange, record.RoutingKey, record.Stream, key}
-	size := 8 * len(fields)
-	for _, field := range fields {
-		size += len(field)
-	}
-	name := make([]byte, 0, size)
+	var name []byte
 	for _, field := range fields {
 		name = binary.BigEndian.AppendUint64(name, uint64(len(field))) // #nosec G115 -- a length is never negative
 		name = append(name, field...)
