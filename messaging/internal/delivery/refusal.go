@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/gaborage/go-bricks/logger"
+	"github.com/gaborage/go-bricks/multitenant"
 )
 
 // refuse settles a refusal raised before the handler ran. Without a refusal
@@ -17,7 +18,10 @@ func refuse(ctx context.Context, log logger.Logger, traceID string, req *Request
 		return res
 	}
 
-	out := invoke(ctx, log, traceID, func(ctx context.Context, _ logger.Logger, _ string) error {
+	// SECURITY: a stamp refusal has no tenant. The stamp established none, and one
+	// the consumer's base context inherited from whoever started it is not this
+	// delivery's, so it is shed here, where no existing handler is affected.
+	out := invoke(multitenant.WithoutTenant(ctx), log, traceID, func(ctx context.Context, _ logger.Logger, _ string) error {
 		return req.Refused(ctx, cause)
 	})
 	switch out.Outcome {

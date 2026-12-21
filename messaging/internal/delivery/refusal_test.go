@@ -25,8 +25,8 @@ func refusedRequest(h *harness, handle Handler) *Request {
 
 // TestRunHandsARefusedStampToTheRefusalHandler pins where the refusal handler
 // runs: in the handler's place, inside the delivery, so it has the span, the
-// trace id and the guard a handler has, and never a tenant the stamp could not
-// establish.
+// trace id and the guard a handler has, and never a tenant: not one the stamp
+// could not establish, and not one the consumer's own base context carries.
 func TestRunHandsARefusedStampToTheRefusalHandler(t *testing.T) {
 	h := newHarness(t)
 	handled := 0
@@ -50,7 +50,7 @@ func TestRunHandsARefusedStampToTheRefusalHandler(t *testing.T) {
 		return nil
 	}
 
-	res := h.runRequest(req)
+	res := Run(multitenant.SetTenant(context.Background(), "starter"), req)
 
 	assert.Zero(t, handled)
 	require.ErrorIs(t, cause, tenantstamp.ErrUnusable)

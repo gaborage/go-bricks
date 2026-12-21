@@ -40,6 +40,9 @@ consumer could write ended the loop (#2582).
    byte length only.
 6. **A stamp refusal runs with no tenant.** The context carries none, so per-tenant accessors
    keep failing closed. ADR-087's rule that the handler never sees such a delivery is unchanged.
+   The pipeline sheds any tenant before it calls the refusal handler (new
+   `multitenant.WithoutTenant`), so this does not rest on what the context that started the
+   consumers carried. What a handler inherits from that context is unchanged.
 7. **Under `AutoAck`** the broker settled the delivery already. The refusal handler still runs
    and its return decides only what is reported.
 8. **The replay hash covers its presence**, as it covers `TenantOptional`.

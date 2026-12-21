@@ -65,8 +65,11 @@ func refuseStamp(t *testing.T, opts *ConsumerOptions, headers amqp.Table) (*mock
 	acker := &mockAcknowledger{}
 	rec := newRecordingLogger()
 
+	// The consumer's base context carries a tenant, as one started by a caller
+	// that had one does. No refusal handler may see it.
+	base := multitenant.SetTenant(context.Background(), "starter")
 	require.NotPanics(t, func() {
-		registry.processMessage(context.Background(), consumer, &amqp.Delivery{
+		registry.processMessage(base, consumer, &amqp.Delivery{
 			MessageId: testMessageID, Body: []byte(testMessageBody), Headers: headers, Acknowledger: acker,
 		}, rec)
 	})

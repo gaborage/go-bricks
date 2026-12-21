@@ -270,6 +270,10 @@ if err != nil {
 ctx = multitenant.SetTenant(ctx, tenantID)
 ```
 
+`SetTenant` ignores an empty id, so it cannot remove a tenant. Work that belongs to no tenant but
+starts from a context that carries one (a control-plane task launched from a request) sheds it
+with `multitenant.WithoutTenant(ctx)`, which keeps every other value.
+
 ### Path provenance
 
 `multitenant.Resolve(ctx, resolver, req)` returns the error `resolver.ResolveTenant` returns and, when that error is nil, its id (on error the id is empty), plus `fromPath`: true when a `*PathResolver` produced the id, or a resolver whose provenance is unknown. Provenance is judged on the concrete framework types alone, so a consumer type, even one embedding `*HeaderResolver`, counts as unknown (fail closed). `multitenant.MayReadPath(resolver)` is the static check: false only when every member able to produce an id is a header or subdomain resolver; a resolver tree that reaches itself answers true (fail closed).

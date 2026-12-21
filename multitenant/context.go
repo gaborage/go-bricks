@@ -22,6 +22,17 @@ func SetTenant(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, tenantKey, tenantID)
 }
 
+// WithoutTenant returns a context that carries no tenant, whatever its parent
+// carried, and keeps every other value. SetTenant cannot do this: it ignores an
+// empty identifier. Work that belongs to no tenant uses it to shed one inherited
+// from the context it was started from.
+func WithoutTenant(ctx context.Context) context.Context {
+	if _, ok := GetTenant(ctx); !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, tenantKey, "")
+}
+
 // GetTenant extracts the tenant identifier from the context.
 func GetTenant(ctx context.Context) (string, bool) {
 	if ctx == nil {
