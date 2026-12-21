@@ -362,8 +362,8 @@ forwarded-client-cert WARNs print `client=` as the access line's
 `client.address` (behind a trusted proxy, the `X-Forwarded-For` client) and
 `peer=` as the TCP peer. None of these lines is bound to the request context, so
 none raises the request's access line. A line logged through the request context
-does: a database query-tracking line (a slow-query WARN, a query ERROR) and a
-handler's or middleware's own `log.WithContext(ctx)` WARN or ERROR, enabled or
+does: a database query-tracking line (a slow-query WARN, a query ERROR), the
+HTTP client's JOSE plaintext-refusal WARN and a handler's or middleware's own `log.WithContext(ctx)` WARN or ERROR, enabled or
 not, as does `HandlerContext.EscalateSeverity` (see Request Logging above).
 
 ### Runbook: from a framework line to its request

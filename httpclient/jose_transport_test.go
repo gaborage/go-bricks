@@ -69,6 +69,12 @@ type recordedEvent struct {
 type recordingLogger struct {
 	logger.Logger
 	events []recordedEvent
+	bound  context.Context // the last WithContext argument
+}
+
+func (l *recordingLogger) WithContext(ctx any) logger.Logger {
+	l.bound = ctx.(context.Context)
+	return l
 }
 
 func (l *recordingLogger) event(level string) logger.LogEvent {
@@ -356,41 +362,22 @@ func TestJOSETransportPlaintextSuccessWarnsOnce(t *testing.T) {
 			},
 		},
 		{
-			// No trace id anywhere: the field is omitted rather than logged blank.
-			name:       "refusal_without_a_request_id",
-			wantEvents: 1,
-			wantFields: map[string]any{
-				"direction": "inbound",
-				"peer":      "visa-vts",
-				"status":    http.StatusOK,
-			},
-		},
-		{
-			// A caller-supplied header outside the ingest bound is discarded, not logged.
-			name:       "invalid_header_request_id_omitted",
-			requestID:  "req 42",
-			wantEvents: 1,
-			wantFields: map[string]any{
-				"direction": "inbound",
-				"peer":      "visa-vts",
-				"status":    http.StatusOK,
-			},
-		},
-		{
-			name:         "invalid_header_falls_back_to_the_context_id",
+			// A caller-supplied header outside the ingest bound is discarded, not logged, and
+			// the context's id does not stand in for it.
+			name:         "invalid_header_request_id_omitted",
 			requestID:    "req 42",
 			ctxRequestID: "ctx-99",
 			wantEvents:   1,
 			wantFields: map[string]any{
-				"direction":  "inbound",
-				"peer":       "visa-vts",
-				"status":     http.StatusOK,
-				"request_id": "ctx-99",
+				"direction": "inbound",
+				"peer":      "visa-vts",
+				"status":    http.StatusOK,
 			},
 		},
 		{
-			name:         "invalid_context_request_id_omitted",
-			ctxRequestID: "ctx 99",
+			// No header: the field is omitted rather than logged blank.
+			name:         "refusal_without_a_request_id",
+			ctxRequestID: "ctx-99",
 			wantEvents:   1,
 			wantFields: map[string]any{
 				"direction": "inbound",
@@ -441,6 +428,9 @@ func TestJOSETransportPlaintextSuccessWarnsOnce(t *testing.T) {
 			assert.Equal(t, "warn", event.level)
 			assert.Equal(t, tt.wantFields, event.fields)
 			assert.Equal(t, "REST client refused an unprotected successful response", event.message)
+			require.NotNil(t, log.bound, "the WARN is bound to the request's context")
+			correlation, _ := gobrickstrace.IDFromContext(log.bound)
+			assert.Equal(t, tt.ctxRequestID, correlation)
 		})
 	}
 }

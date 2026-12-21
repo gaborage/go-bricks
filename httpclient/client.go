@@ -774,6 +774,7 @@ type responseProcessingContext struct {
 	// ends it at the same point it records the per-attempt metric, so the
 	// span and metric carry symmetric status/error attribution.
 	attemptSpan trace.Span
+	log         logger.Logger // bound to the attempt's context
 }
 
 // Do performs an HTTP request with the specified method
@@ -912,7 +913,8 @@ func (c *client) executeAttempt(
 	traceHeader := c.traceHeaderName()
 	traceIDForLog := httpReq.Header.Get(traceHeader)
 
-	c.logRequest(httpReq, req.Body, traceIDForLog)
+	log := c.logger.WithContext(attemptCtx)
+	c.logRequest(log, httpReq, req.Body, traceIDForLog)
 
 	attemptStart := time.Now()
 	httpResp, err := c.httpClient.Do(httpReq)
@@ -949,6 +951,7 @@ func (c *client) executeAttempt(
 		httpReqURL:   telemetryURL,
 		sent:         sent,
 		attemptSpan:  attemptSpan,
+		log:          log,
 	}
 	return c.processHTTPResponse(ctx, httpReq, httpResp, respCtx)
 }
@@ -1034,7 +1037,7 @@ func (c *client) processHTTPResponse(
 	// status mapping (4xx unset, 5xx Error) is applied even when this attempt
 	// results in a retry. This is symmetric with the metric emission cadence.
 	tracking.EndHTTPClientSpan(respCtx.attemptSpan, resp.StatusCode, "", len(resp.Body), nil)
-	return c.finalizeResponse(ctx, resp, respCtx.attempt, respCtx.maxRetries, respCtx.traceID)
+	return c.finalizeResponse(ctx, resp, respCtx)
 }
 
 func (c *client) handleResponseBuildError(ctx context.Context, err error, attempt, maxRetries int) attemptResult {
@@ -1048,13 +1051,13 @@ func (c *client) handleResponseBuildError(ctx context.Context, err error, attemp
 	return attemptResult{err: err}
 }
 
-func (c *client) finalizeResponse(ctx context.Context, resp *Response, attempt, maxRetries int, traceID string) attemptResult {
+func (c *client) finalizeResponse(ctx context.Context, resp *Response, respCtx *responseProcessingContext) attemptResult {
 	if IsSuccessStatus(resp.StatusCode) {
-		c.logResponse(resp, traceID)
+		c.logResponse(respCtx.log, resp, respCtx.traceID)
 		return attemptResult{response: resp}
 	}
 
-	retry, err := c.shouldRetryStatus(ctx, resp.StatusCode, attempt, maxRetries)
+	retry, err := c.shouldRetryStatus(ctx, resp.StatusCode, respCtx.attempt, respCtx.maxRetries)
 	if err != nil {
 		return attemptResult{response: resp, err: err}
 	}
@@ -1062,7 +1065,7 @@ func (c *client) finalizeResponse(ctx context.Context, resp *Response, attempt, 
 		return attemptResult{retry: true, retryReason: retryReason5xx}
 	}
 
-	c.logResponse(resp, traceID)
+	c.logResponse(respCtx.log, resp, respCtx.traceID)
 	return attemptResult{
 		response: resp,
 		err: NewHTTPError(
@@ -1528,11 +1531,11 @@ func logBodyPreview(dbg logger.LogEvent, preview []byte, ct string) logger.LogEv
 	return dbg.Interface("body_preview", m)
 }
 
-// logRequest logs the outgoing request
-func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID string) {
+// logRequest logs the outgoing request through log, bound to the attempt's context.
+func (c *client) logRequest(log logger.Logger, httpReq *nethttp.Request, body []byte, traceID string) {
 	// Info-level: only metadata to avoid leaking PII/secrets
 	target := renderTarget(httpReq.URL)
-	infoEvent := withRequestID(c.logger.Info().
+	infoEvent := withRequestID(log.Info().
 		Str("direction", "outbound").
 		Str("method", httpReq.Method).
 		Str("url", target), traceID)
@@ -1550,7 +1553,7 @@ func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID strin
 		// pays a reflective filter walk over the header map. DEBUG is below
 		// WarnLevel, so the adapter's Msg -> trackSeverity hook is a no-op and
 		// skipping Msg is safe.
-		if dbg := c.logger.Debug(); dbg.Enabled() {
+		if dbg := log.Debug(); dbg.Enabled() {
 			dbg = withRequestID(dbg.Str("direction", "outbound").
 				Str("method", httpReq.Method).
 				Str("url", target), traceID)
@@ -1565,8 +1568,8 @@ func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID strin
 }
 
 // withRequestID adds request_id only when trace.ValidateRequestID accepts traceID, whatever
-// header or source it came from. Unlike the JOSE plaintext-refusal WARN (refusalRequestID), it
-// does not fall back to the context's id: the field names only the value the request carried.
+// header or source it came from: the field names only the value the request carried. The
+// context's id is the line's correlation_id.
 // A disabled event skips the check, keeping the request path free of it when logging is off.
 func withRequestID(event logger.LogEvent, traceID string) logger.LogEvent {
 	if !event.Enabled() {
@@ -1578,10 +1581,10 @@ func withRequestID(event logger.LogEvent, traceID string) logger.LogEvent {
 	return event
 }
 
-// logResponse logs the incoming response
-func (c *client) logResponse(resp *Response, traceID string) {
+// logResponse logs the incoming response through log, bound to the attempt's context.
+func (c *client) logResponse(log logger.Logger, resp *Response, traceID string) {
 	// Info-level: only metadata to avoid leaking PII/secrets
-	infoEvent := withRequestID(c.logger.Info().
+	infoEvent := withRequestID(log.Info().
 		Str("direction", "inbound").
 		Int("status", resp.StatusCode).
 		Dur("elapsed", resp.Stats.ElapsedTime).
@@ -1595,7 +1598,7 @@ func (c *client) logResponse(resp *Response, traceID string) {
 	// Optional debug payload logging, gated by config
 	if c.config != nil && c.config.LogPayloads {
 		// Same guard as logRequest.
-		if dbg := c.logger.Debug(); dbg.Enabled() {
+		if dbg := log.Debug(); dbg.Enabled() {
 			dbg = withRequestID(dbg.Str("direction", "inbound").
 				Int("status", resp.StatusCode).
 				Dur("elapsed", resp.Stats.ElapsedTime).

@@ -463,22 +463,18 @@ func (t *JOSETransport) refusesPlaintext(status int) bool {
 	return !t.AllowPlaintextSuccess && IsSuccessStatus(status)
 }
 
-// refusePlaintextSuccess emits the one WARN the refusal is worth and returns the error
-// naming it. Status, peer and request id only, in both sinks: the body is exactly what must
-// not be reported or logged, being unauthenticated content the peer chose. An unusable
-// Logger drops the line and leaves the error unchanged — isNilLogger rather than a `!= nil`
-// test, because a non-nil interface holding a typed-nil *logger.ZeroLogger would otherwise
-// panic here, on the refusal path.
+// refusePlaintextSuccess emits the refusal's one WARN, bound to the request's context, and
+// returns the error naming it. Neither carries the body: it is unauthenticated content the
+// peer chose. request_id is the X-Request-ID sent; a custom TraceIDHeader is not visible
+// here. An unusable Logger, a typed nil included, drops the line and keeps the error.
 func (t *JOSETransport) refusePlaintextSuccess(req *nethttp.Request, status int) error {
 	if !isNilLogger(t.Logger) {
-		event := t.Logger.Warn().
+		event := t.Logger.WithContext(req.Context()).Warn().
 			Str("direction", "inbound").
 			Str("peer", t.PeerName).
 			Int("status", status)
-		if id := refusalRequestID(req); id != "" {
-			event = event.Str("request_id", id)
-		}
-		event.Msg("REST client refused an unprotected successful response")
+		withRequestID(event, req.Header.Get(gobrickstrace.HeaderXRequestID)).
+			Msg("REST client refused an unprotected successful response")
 	}
 	return &plaintextRefusalError{peer: t.PeerName, status: status}
 }
@@ -495,20 +491,6 @@ func (e *plaintextRefusalError) Error() string {
 }
 
 func (e *plaintextRefusalError) Unwrap() error { return ErrJOSEPlaintextResponse }
-
-// refusalRequestID names the refused round trip the way logRequest and logResponse name
-// theirs: the trace id the client stamped on the outbound request. A hand-built transport,
-// or a client with a custom TraceIDHeader, falls back to the context value; an empty result
-// means the field is omitted rather than logged blank. Both sources are caller-supplied, so
-// both go through the one ingest bound every other door applies (ADR-070) — request_id is
-// not a default sensitive field, and the log filter validates nothing.
-func refusalRequestID(req *nethttp.Request) string {
-	if id := gobrickstrace.ValidateRequestID(req.Header.Get(gobrickstrace.HeaderXRequestID)); id != "" {
-		return id
-	}
-	id, _ := gobrickstrace.IDFromContext(req.Context())
-	return gobrickstrace.ValidateRequestID(id)
-}
 
 // readAndCloseBody drains body up to maxBytes (negative = unbounded) and closes it.
 // Uses http.MaxBytesReader rather than io.LimitReader+length-check so an oversize

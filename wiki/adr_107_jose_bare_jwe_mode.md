@@ -47,11 +47,9 @@ plaintext one is refused like every other unopened 2xx. **Interceptors
 never see it**: a `RoundTrip` error short-circuits before `buildResponse`, so a response
 interceptor that would log, cache or re-parse the payload is never handed unauthenticated
 bytes. **One WARN, direction, status, peer and request id only**: the error and the log line name which peer
-answered and with what status — the line also carrying the `request_id` the transport can
-read off the outbound request or its context, so an operator can join the refusal to its
-request; a custom `TraceIDHeader` hides the header from the transport, which then reads the
-context instead, and the field is omitted only when neither
-source passes `trace.ValidateRequestID` — and
+answered and with what status — the line also carrying as `request_id` the `X-Request-ID` the
+request sent, when `trace.ValidateRequestID` accepts it, and as `correlation_id` the id of the
+context that made the call (#2580), so an operator can join the refusal to its request — and
 nothing from the body — those bytes are precisely what
 must not be reported or logged, being unauthenticated content the peer chose. Naming the
 peer is what makes a fleet calling several JOSE integrations able to tell which one

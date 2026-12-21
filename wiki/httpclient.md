@@ -196,11 +196,10 @@ returns `nil` and an error matching `errors.Is(err, httpclient.ErrJOSEPlaintextR
 wrapped with the status and the peer name from `WithPeerName`. The response body is closed
 and discarded — it reaches neither the caller nor a response interceptor — and, when the
 transport has a usable `Logger`, one WARN records the direction and that same status and
-peer plus the `request_id`, read from the trace header on the
-outbound request and falling back to the context value — each validated by
-`trace.ValidateRequestID`, and the field omitted when neither passes — a custom
-`TraceIDHeader` hides the header from the transport, but the context still carries the id
-unless the caller set neither. Never the body bytes, those being
+peer plus the `request_id`, the `X-Request-ID` the request carried, omitted when that header is
+absent or `trace.ValidateRequestID` refuses its value. The
+line is bound to the request's context, so it carries that context's `correlation_id`, and
+inside an HTTP handler it raises the request's access line to WARN. Never the body bytes, those being
 exactly what must not be trusted. The refusal is **terminal**: it is exempt from the retry
 loop, because the peer answered 2xx and has already honored the request, so retrying would
 only duplicate a non-idempotent side effect.
@@ -1115,10 +1114,17 @@ context's id, then fall back to the id the client mints for the call, or to a fr
 also one per call, when their header refuses it.
 
 The client's request and response log lines carry `request_id` only when
-`trace.ValidateRequestID` accepts the header's value, whatever the header or source; otherwise
-the field is omitted, with no fallback to the context's id (the JOSE plaintext-refusal WARN
-does fall back). A vendor id under a custom header, or an explicit value outside the grammar,
-is therefore sent but not logged as `request_id`.
+`trace.ValidateRequestID` accepts the header's value, whatever the header or source: the field
+names the id the peer received. A value outside that grammar, such as most vendor ids under a
+custom header, is therefore sent but not logged as `request_id`.
+
+The lines are also bound to the attempt's context
+([observability.md](observability.md#correlation-fields-and-exemplars)): they carry the
+`correlation_id` and `action_id` of the work that made the call, and the attempt span's
+`trace_id`/`span_id`. Join a call to its caller on `correlation_id`, and to the peer's log on
+`request_id`; the two are equal when the client sent the context's own id. An id the client
+mints is a `request_id` only, so a call made with no id on its context writes no
+`correlation_id`.
 
 ### W3C `traceparent` Propagation
 
