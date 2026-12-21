@@ -92,8 +92,8 @@ func logMetricError(metricName string, err error) {
 
 // newAMQPInstruments creates the messaging instruments on meter. A creation
 // error is logged and leaves that instrument nil.
-func newAMQPInstruments(meter metric.Meter) amqpInstruments {
-	var inst amqpInstruments
+func newAMQPInstruments(meter metric.Meter) *amqpInstruments {
+	inst := &amqpInstruments{}
 	var err error
 
 	// Initialize operation duration histogram with explicit bucket boundaries per OTel semconv
@@ -430,11 +430,11 @@ const DialFailureUnknown = "unknown"
 // does that (WarmMeter) before the goroutine exists, and this records on the
 // instruments bound last.
 func RecordDialFailure(reason string) {
-	inst, _ := amqpMetrics.Bound()
-	counter := inst.dialFailures
-	if counter == nil {
+	inst, ok := amqpMetrics.Bound()
+	if !ok || inst.dialFailures == nil {
 		return
 	}
+	counter := inst.dialFailures
 	counter.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String(attrMessagingSystem, messagingSystemRabbitMQ),
 		attribute.String(attrFailureReason, reason),
@@ -454,11 +454,11 @@ func RecordChannelEvent(eventType string, err error) {
 // It never binds the meter: the consume path binds it first (RecordConsume runs
 // before the lane settles), and this records on the instruments bound last.
 func RecordSettlement(lane, successOutcome string, err error) {
-	inst, _ := amqpMetrics.Bound()
-	counter := inst.settlementTotal
-	if counter == nil {
+	inst, ok := amqpMetrics.Bound()
+	if !ok || inst.settlementTotal == nil {
 		return
 	}
+	counter := inst.settlementTotal
 	outcome := successOutcome
 	if err != nil {
 		outcome = OutcomeFailed

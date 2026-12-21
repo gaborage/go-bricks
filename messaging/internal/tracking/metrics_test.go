@@ -316,7 +316,7 @@ func TestRecordConnectionEventDoesNotRaceForeignMeterInit(t *testing.T) {
 	mp := coldMeter(t)
 
 	// The delay is the only ordering between the workers: any sync edge from
-	// the init goroutine to the reader would hide the race from -race.
+	// the re-binding goroutine to the reader would hide the race from -race.
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -403,9 +403,7 @@ func assertHasAttribute(t *testing.T, attrs []attribute.KeyValue, key, expectedV
 	t.Errorf("Attribute %s not found", key)
 }
 
-// setupMeter installs a fresh meter provider bound to fresh instruments
-// and returns it. The instruments are package singletons, so the reset must
-// bracket the test on both sides or state leaks into siblings.
+// setupMeter installs a fresh meter provider and binds the instruments to it.
 func setupMeter(t *testing.T) *obtest.TestMeterProvider {
 	t.Helper()
 	prev := otel.GetMeterProvider()
