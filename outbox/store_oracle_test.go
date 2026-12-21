@@ -1,6 +1,9 @@
 package outbox
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"testing"
 	"time"
@@ -531,51 +534,69 @@ func TestOracleStoreLeadNotLeader(t *testing.T) {
 
 // --- keyed insert -----------------------------------------------------------
 
+// scriptedExecTx answers each Exec with the next scripted error (nil is one row
+// written) and leaves queries to the fake transaction it wraps, which resolves every
+// Exec to its first matching expectation and so cannot script two identical inserts.
+type scriptedExecTx struct {
+	dbtypes.Tx
+	execErrs []error
+	calls    int
+}
+
+func (s *scriptedExecTx) Exec(_ context.Context, _ string, _ ...any) (sql.Result, error) {
+	err := s.execErrs[s.calls]
+	s.calls++
+	if err != nil {
+		return nil, err
+	}
+	return driver.RowsAffected(1), nil
+}
+
 // TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID pins the read-back after ORA-00001:
-// only a row under the id means "already written"; a violation of any other unique index
-// leaves none and is returned, and a failed read is returned without the violation.
+// only a row under the id means "already written"; with no row the plain insert runs once
+// more, so another unique index fails with its violation and a row deleted in between is
+// written; a failed read is returned without the violation.
 func TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID(t *testing.T) {
+	violation := &oranet.OracleError{ErrCode: 1}
 	probeErr := errors.New("connection reset")
 	tests := []struct {
 		name      string
 		probeRows *dbtesting.RowSet
 		probeErr  error
-		wantNil   bool
+		execErrs  []error
+		wantErr   error
+		wantDup   bool
 	}{
-		{name: "row_under_the_id_is_skipped", probeRows: dbtesting.NewRowSet("id").AddRow("evt-1"), wantNil: true},
-		{name: "another_unique_index_is_returned", probeRows: dbtesting.NewRowSet("id")},
-		{name: "failed_probe_is_returned", probeErr: probeErr},
+		{name: "row_under_the_id_is_skipped", probeRows: dbtesting.NewRowSet("id").AddRow("evt-1"), execErrs: []error{violation}},
+		{name: "another_unique_index_fails_on_the_retry", probeRows: dbtesting.NewRowSet("id"), execErrs: []error{violation, violation}, wantErr: violation, wantDup: true},
+		{name: "row_deleted_before_the_read_is_written", probeRows: dbtesting.NewRowSet("id"), execErrs: []error{violation, nil}},
+		{name: "failed_probe_is_returned", probeErr: probeErr, execErrs: []error{violation}, wantErr: probeErr},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			store := newOracleTestStore(t)
 			db := dbtesting.NewTestDB(dbtypes.Oracle)
-			tx := db.ExpectTransaction().
-				ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
-				WillReturnError(&oranet.OracleError{ErrCode: 1}).
-				ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`)
+			expect := db.ExpectTransaction().ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`)
 			if tt.probeErr != nil {
-				tx.WillReturnError(tt.probeErr)
+				expect.WillReturnError(tt.probeErr)
 			} else {
-				tx.WillReturnRows(tt.probeRows)
+				expect.WillReturnRows(tt.probeRows)
 			}
-
 			begun, err := db.Begin(t.Context())
 			require.NoError(t, err)
+			tx := &scriptedExecTx{Tx: begun, execErrs: tt.execErrs}
 
-			err = store.insertIfAbsent(t.Context(), begun, sampleRecord())
-			if tt.wantNil {
+			err = store.insertIfAbsent(t.Context(), tx, sampleRecord())
+			assert.Equal(t, len(tt.execErrs), tx.calls, "the insert runs again only when no row is under the id")
+			if tt.wantErr == nil {
 				require.NoError(t, err)
 				return
 			}
-			require.Error(t, err)
-			if tt.probeErr != nil {
-				require.ErrorIs(t, err, tt.probeErr)
-				assert.False(t, database.IsUniqueViolation(err), "an unconfirmed violation must not read as a duplicate")
-				assert.Contains(t, err.Error(), "ORA-00001", "the violation stays readable in the message")
-				return
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.wantDup, database.IsUniqueViolation(err))
+			if !tt.wantDup {
+				assert.Contains(t, err.Error(), "ORA-00001", "the unconfirmed violation stays readable in the message")
 			}
-			assert.True(t, database.IsUniqueViolation(err))
 		})
 	}
 }

@@ -81,9 +81,11 @@ func NewOracleStore(tableName string) (Store, error) {
 // declared expected, the inbox ledger's seam, so it is not logged as a failure.
 //
 // ORA-00001 does not say which constraint fired (the primary key's name is
-// system-generated), so the duplicate is confirmed by reading the id back: a violation of
-// any other unique index leaves no row under this id and is returned to the caller, though
-// the statement itself was logged as expected. Under SERIALIZABLE a row committed by a
+// system-generated), so the duplicate is confirmed by reading the id back. No row under the
+// id means either another unique index fired or the row was deleted (the cleanup job)
+// after the insert failed; the plain insert then runs once more, undeclared, so the first
+// case fails loudly with its own violation and the second writes the row, as PostgreSQL's
+// ON CONFLICT would. Under SERIALIZABLE a row committed by a
 // concurrent transaction after this one began is not visible to the read, so that race
 // returns the violation instead of skipping, as PostgreSQL's ON CONFLICT raises a
 // serialization failure there; a retry in a new transaction skips the row.
@@ -101,7 +103,7 @@ func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record 
 	case probeErr == nil:
 		return nil
 	case errors.Is(probeErr, database.ErrNoRows):
-		return err
+		return s.Insert(ctx, tx, record)
 	default:
 		// The violation stays out of the chain: unconfirmed, it must not match IsUniqueViolation.
 		return fmt.Errorf("outbox: unique violation (%v) not confirmed as a duplicate id: %w", err, probeErr)
