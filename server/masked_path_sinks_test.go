@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"log/slog"
 	"maps"
@@ -202,6 +201,12 @@ func (l *scanLogger) reset() {
 	l.entries, l.logs, l.bound = nil, nil, nil
 }
 
+func (l *scanLogger) boundFields() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.bound)
+}
+
 // newScanServer builds a server through NewWithOptions with observability on, settings on
 // top, mw (when set) on the module group before any route, and the scan routes.
 func newScanServer(t testing.TB, settings map[string]any, log logger.Logger, mw MiddlewareFunc) *Server {
@@ -217,10 +222,10 @@ func newScanServer(t testing.TB, settings map[string]any, log logger.Logger, mw 
 	require.NoError(t, err)
 	srv := NewWithOptions(cfg, log, Options{TenantChecker: testutil.TenantSet{observedKnownPathTenant: {}}})
 	require.NoError(t, srv.setupErr)
-	if mw != nil {
-		srv.ModuleGroup().Use(mw)
-	}
 	g := srv.ModuleGroup()
+	if mw != nil {
+		g.Use(mw)
+	}
 	ok := func(c HandlerContext) error { return c.String(http.StatusOK, "ok") }
 	g.Add(http.MethodGet, "/t/:tenant/items/:id", ok)
 	g.Add(http.MethodGet, "/t/:tenant/files/:id/*", ok)
@@ -245,24 +250,34 @@ func scanTarget(shape *scanShape, base, tenant, v, q string) string {
 	return p + "?q=" + q
 }
 
-// serveScan clears every sink, sends one request to srv's engine and returns its status and
-// the log texts it wrote, each labeled with where it came from; exp then holds its spans.
-// echoLog is the engine's own logger.
-func serveScan(srv *Server, log *scanLogger, echoLog *bytes.Buffer, exp *tracetest.InMemoryExporter, method, target string, header http.Header) (status int, texts map[string][]string) {
-	log.reset()
-	exp.Reset()
-	echoLog.Reset()
-	req := httptest.NewRequestWithContext(context.Background(), method, target, http.NoBody)
-	for k, vs := range header {
-		for _, v := range vs {
-			req.Header.Add(k, v)
-		}
-	}
-	rec := httptest.NewRecorder()
-	srv.echo.ServeHTTP(rec, req)
+// scanRig is a scan server wired to every sink the scan reads: the framework logger, the
+// engine's own logger and a span exporter.
+type scanRig struct {
+	srv     *Server
+	log     *scanLogger
+	echoLog *bytes.Buffer
+	exp     *tracetest.InMemoryExporter
+}
 
-	texts = map[string][]string{"echo logger": {echoLog.String()}}
-	for _, e := range log.logEntries() {
+func newScanRig(t testing.TB, exp *tracetest.InMemoryExporter, settings map[string]any, mw MiddlewareFunc) *scanRig {
+	t.Helper()
+	rig := &scanRig{log: &scanLogger{testLogger: &testLogger{}}, echoLog: &bytes.Buffer{}, exp: exp}
+	rig.srv = newScanServer(t, settings, rig.log, mw)
+	rig.srv.echo.Logger = slog.New(slog.NewTextHandler(rig.echoLog, nil))
+	return rig
+}
+
+// serve clears every sink, sends one request to the engine and returns its status and the log
+// texts it wrote, each labeled with where it came from; exp then holds its spans.
+func (r *scanRig) serve(method, target string, header http.Header) (status int, texts map[string][]string) {
+	r.log.reset()
+	r.exp.Reset()
+	r.echoLog.Reset()
+	rec := httptest.NewRecorder()
+	r.srv.echo.ServeHTTP(rec, observedRequest(method, target, "", header))
+
+	texts = map[string][]string{"echo logger": {r.echoLog.String()}}
+	for _, e := range r.log.logEntries() {
 		kind := "log line"
 		if strings.Contains(e.msg, " completed in ") {
 			kind = "access line"
@@ -272,9 +287,7 @@ func serveScan(srv *Server, log *scanLogger, echoLog *bytes.Buffer, exp *tracete
 			texts[kind+" field "+k] = append(texts[kind+" field "+k], k+"="+v)
 		}
 	}
-	log.mu.Lock()
-	texts["logger fields"] = slices.Clone(log.bound)
-	log.mu.Unlock()
+	texts["logger fields"] = r.log.boundFields()
 	return rec.Code, texts
 }
 
@@ -324,9 +337,12 @@ func (c *scanConfig) requests(shape *scanShape) []scanRequest {
 }
 
 func countWarns(lines []testLogEntry, substr string) int {
+	if substr == "" {
+		return 0
+	}
 	n := 0
 	for _, e := range lines {
-		if substr != "" && e.level == "warn" && strings.Contains(e.msg, substr) {
+		if e.level == "warn" && strings.Contains(e.msg, substr) {
 			n++
 		}
 	}
@@ -388,19 +404,16 @@ var scanConfigs = []scanConfig{
 func runScanConfig(t *testing.T, cfg *scanConfig) {
 	tp := obtest.InstallTestTraceProvider(t)
 	mp := obtest.InstallTestMeterProvider(t)
-	log := &scanLogger{testLogger: &testLogger{}}
 	mwCalls := 0
 	var mw MiddlewareFunc
 	if cfg.moduleMW {
 		mw = func(_ HandlerContext, next func() error) error { mwCalls++; return next() }
 	}
-	srv := newScanServer(t, cfg.settings, log, mw)
-	var echoLog bytes.Buffer
-	srv.echo.Logger = slog.New(slog.NewTextHandler(&echoLog, nil))
+	rig := newScanRig(t, tp.Exporter, cfg.settings, mw)
 
 	shapes := slices.Concat(scanShapes, cfg.extra)
 	for range cfg.warmups {
-		serveScan(srv, log, &echoLog, tp.Exporter, http.MethodGet, cfg.base+"/t/x/items/y", nil)
+		rig.serve(http.MethodGet, cfg.base+"/t/x/items/y", nil)
 	}
 	warns, logged := 0, 0
 	for i := range shapes {
@@ -409,11 +422,12 @@ func runScanConfig(t *testing.T, cfg *scanConfig) {
 			header := http.Header{}
 			maps.Copy(header, shape.header)
 			maps.Copy(header, cfg.header)
-			status, texts := serveScan(srv, log, &echoLog, tp.Exporter, shape.method, r.target, header)
+			status, texts := rig.serve(shape.method, r.target, header)
 			logged += len(texts["access line message"]) + len(texts["log line message"])
-			warns += countWarns(log.logEntries(), cfg.warn)
+			entries := rig.log.logEntries()
+			warns += countWarns(entries, cfg.warn)
 			if shape.warn != "" {
-				assert.Equal(t, 1, countWarns(log.logEntries(), shape.warn), "%s/%s missed its WARN", shape.name, r.name)
+				assert.Equal(t, 1, countWarns(entries, shape.warn), "%s/%s missed its WARN", shape.name, r.name)
 			}
 			assert.Equal(t, cfg.want(shape), status, "%s/%s answered off its branch", shape.name, r.name)
 			assert.Empty(t, findScanNeedles(texts, testutil.ScanNeedles), "%s/%s: a request value reached a sink", shape.name, r.name)
@@ -464,14 +478,12 @@ func TestRequestShapeScanReadsTheAccessLine(t *testing.T) {
 	DefaultRouteRegistry.Clear()
 	t.Cleanup(DefaultRouteRegistry.Clear)
 	tp := obtest.InstallTestTraceProvider(t)
-	log := &scanLogger{testLogger: &testLogger{}}
-	srv := newScanServer(t, nil, log, nil)
-	srv.ModuleGroup().Add(http.MethodGet, "/echo/:id", func(c HandlerContext) error {
+	rig := newScanRig(t, tp.Exporter, nil, nil)
+	rig.srv.ModuleGroup().Add(http.MethodGet, "/echo/:id", func(c HandlerContext) error {
 		return errors.New("consumer saw " + c.Param("id"))
 	})
-	var echoLog bytes.Buffer
 
-	status, texts := serveScan(srv, log, &echoLog, tp.Exporter, http.MethodGet, "/echo/"+testutil.ScanHead+testutil.ScanTail, nil)
+	status, texts := rig.serve(http.MethodGet, "/echo/"+testutil.ScanHead+testutil.ScanTail, nil)
 
 	require.Equal(t, http.StatusInternalServerError, status)
 	assert.Contains(t, findScanNeedles(texts, testutil.ScanNeedles), "access line field error: "+testutil.ScanTail)
