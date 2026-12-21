@@ -214,14 +214,23 @@ func TestBindingConcurrentRecordAndSwap(t *testing.T) {
 // its result: one provider change costs one build, however many callers saw it.
 func TestBindingCoalescesConcurrentBinds(t *testing.T) {
 	const waiters = 8
-	provider := metric.MeterProvider(obtest.NewTestMeterProvider())
+	stored := metric.MeterProvider(obtest.NewTestMeterProvider())
+	// transient is what each waiter's fast-path lookup sees. It is never
+	// stored, so the waiter misses the fast path whenever its load runs, and
+	// its rebind lookup sees stored again, as after a swap that was undone.
+	transient := metric.MeterProvider(obtest.NewTestMeterProvider())
 	var lookups, builds atomic.Int32
 	building := make(chan struct{})
 	release := make(chan struct{})
 	b := &Binding[metric.MeterProvider, int32]{
+		// Lookups 1 and 2 are the first caller's Get and rebind; 3..2+waiters
+		// are the waiters' Gets, all taken before release; the rest are the
+		// waiters' rebinds, which cannot start until the build returns.
 		installed: func() metric.MeterProvider {
-			lookups.Add(1)
-			return provider
+			if n := lookups.Add(1); n > 2 && n <= 2+waiters {
+				return transient
+			}
+			return stored
 		},
 		build: func(metric.MeterProvider) int32 {
 			n := builds.Add(1)
@@ -239,9 +248,6 @@ func TestBindingCoalescesConcurrentBinds(t *testing.T) {
 	for range waiters {
 		go func() { got <- b.Get() }()
 	}
-	// The first caller looked the provider up twice (Get, then rebind); each
-	// waiter's Get lookup happened while nothing was bound, so it is committed
-	// to rebind and queued behind the build in flight.
 	require.Eventually(t, func() bool { return lookups.Load() == 2+waiters },
 		5*time.Second, time.Millisecond)
 	close(release)
