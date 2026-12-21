@@ -671,11 +671,12 @@ func assertRecorded(t *testing.T, rm metricdata.ResourceMetrics) {
 	require.NotNil(t, duration)
 	hist, ok := duration.Data.(metricdata.Histogram[float64])
 	require.True(t, ok)
+	require.Len(t, hist.DataPoints, 3, "no attribute set beyond the three expected")
 	counts := make(map[string]uint64, len(hist.DataPoints))
 	for _, dp := range hist.DataPoints {
 		op, _ := dp.Attributes.Value(attrMessagingOperation)
 		dest, _ := dp.Attributes.Value(attrMessagingDestination)
-		counts[op.AsString()+" "+dest.AsString()] = dp.Count
+		counts[op.AsString()+" "+dest.AsString()] += dp.Count
 	}
 	assert.Equal(t, map[string]uint64{
 		operationPublish + " " + formatDestinationName(testExchange, testRoutingKey, ""):            1,
