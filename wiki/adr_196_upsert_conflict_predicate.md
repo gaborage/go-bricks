@@ -86,9 +86,9 @@ not: Oracle enforces uniqueness on a partly-null key, where a PostgreSQL partial
 - A partial index whose predicate compares to a constant (`WHERE status = 'active'`) stays on the
   insert builder's `Suffix`, with its review annotation. The Filter API binds every value, and
   rendering constants inline from it would give up its value parameterization.
-- A predicate that renders a constant, an empty `In` (`(1=0)`) or an empty `And` (`(1=1)`), passes
-  the build check, by the maintainer's choice. PostgreSQL refuses it for a partial index on every
-  execution ("no unique or exclusion constraint matching the ON CONFLICT specification", checked
+- On PostgreSQL, a predicate that renders a constant, an empty `In` (`(1=0)`) or an empty `And`
+  (`(1=1)`), passes the build check, by the maintainer's choice; Oracle refuses it like any other
+  predicate. The server refuses it for a partial index on every execution ("no unique or exclusion constraint matching the ON CONFLICT specification", checked
   on PostgreSQL 18), and accepts it only for a full unique index, which needs no predicate. The
   mistake is loud and picks no wrong row, so the builder does not detect constants.
 - The framework's own callers, the inbox stores, pass no option and are unchanged.
