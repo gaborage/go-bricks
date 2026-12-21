@@ -109,9 +109,13 @@ func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record 
 	case probeErr == nil:
 		return nil
 	case errors.Is(probeErr, database.ErrNoRows):
+		// The id is absent, so a violation here is another unique index's and is returned
+		// as the real unique violation it is, as PostgreSQL returns 23505 under ON CONFLICT
+		// ("id") for the same case. The keyed caller treats only a nil return as a skip.
 		return s.Insert(ctx, tx, record)
 	default:
-		// The violation stays out of the chain: unconfirmed, it must not match IsUniqueViolation.
+		// The read failed, so whether the id is a duplicate is unknown: the violation stays
+		// out of the chain, so a caller cannot take it for one.
 		return fmt.Errorf("outbox: unique violation (%s) not confirmed as a duplicate id: %w", err.Error(), probeErr)
 	}
 }
