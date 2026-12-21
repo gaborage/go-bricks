@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -73,7 +72,7 @@ func (l *scanRecordingLogger) WithFields(fields map[string]any) logger.Logger {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for k, v := range fields {
-		l.bound = append(l.bound, k+"="+fmt.Sprint(v))
+		l.bound = append(l.bound, k+"="+testutil.LogValueText(v))
 	}
 	return l
 }
@@ -170,7 +169,7 @@ func TestFrameworkRoutesKeepValuesOutOfEverySink(t *testing.T) {
 	for _, line := range log.lines() {
 		hits = append(hits, testutil.FindNeedles("log message", []string{line.msg}, testutil.ScanNeedles)...)
 		for k, v := range line.fields {
-			hits = append(hits, testutil.FindNeedles("log field "+k, []string{fmt.Sprint(v)}, testutil.ScanNeedles)...)
+			hits = append(hits, testutil.FindNeedles("log field "+k, []string{k + "=" + testutil.LogValueText(v)}, testutil.ScanNeedles)...)
 		}
 	}
 	hits = append(hits, testutil.FindNeedles("logger fields", log.boundFields(), testutil.ScanNeedles)...)

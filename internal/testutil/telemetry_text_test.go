@@ -1,6 +1,8 @@
 package testutil
 
 import (
+	"errors"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -45,3 +47,30 @@ func TestFindNeedlesLabelsEachHit(t *testing.T) {
 	hits := FindNeedles("span", []string{"a-needle-b", "clean", "two needle and pin"}, []string{"needle", "pin"})
 	assert.Equal(t, []string{"span: needle", "span: needle", "span: pin"}, hits)
 }
+
+func TestLogValueTextRendersWhatALoggerWrites(t *testing.T) {
+	u, err := url.Parse("https://x.example/a/needle?q=1")
+	require.NoError(t, err)
+	tests := []struct {
+		name string
+		v    any
+		want string
+	}{
+		{name: "string", v: "needle", want: "needle"},
+		{name: "bytes", v: []byte("needle"), want: "needle"},
+		{name: "error", v: errors.New("needle"), want: "needle"},
+		{name: "error_field_outside_text", v: &scanFieldError{Path: "/a/needle"}, want: "/a/needle"},
+		{name: "nil_error_receiver", v: (*scanFieldError)(nil), want: "null"},
+		{name: "pointer_in_struct", v: struct{ U *url.URL }{u}, want: `"Path":"/a/needle"`},
+		{name: "unmarshalable", v: make(chan int), want: "0x"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, LogValueText(tc.v), tc.want)
+		})
+	}
+}
+
+type scanFieldError struct{ Path string }
+
+func (e *scanFieldError) Error() string { return "route not found" }

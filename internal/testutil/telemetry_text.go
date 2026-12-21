@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -75,6 +76,23 @@ func appendPoints[P any](out []string, points []P, attrs func(P) attribute.Set) 
 		}
 	}
 	return out
+}
+
+// LogValueText renders one log field value for a needle scan: strings and byte slices as their
+// text, anything else (errors included) as both the JSON a structured logger writes and its %v
+// form, so a value nested in a struct, behind a pointer or outside an Error() text is still read.
+func LogValueText(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	}
+	text := fmt.Sprint(v)
+	if b, err := json.Marshal(v); err == nil {
+		text = string(b) + " " + text
+	}
+	return text
 }
 
 // FindNeedles returns, for each text holding one of needles, "<label>: <needle>". It never
