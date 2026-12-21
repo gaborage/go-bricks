@@ -779,14 +779,18 @@ func TestTenantMiddlewareRefusesCheckerThatCannotAnswer(t *testing.T) {
 		resolver  multitenant.TenantResolver
 		exists    multitenant.TenantChecker
 		wantPanic string
+		hwFault   bool
 	}{
 		{name: "nil_tenant_store", resolver: path, exists: (*config.TenantStore)(nil), wantPanic: vetNilStoreText},
 		{name: "true_for_empty", resolver: path, exists: everyTenantChecker{}, wantPanic: vetTrueText},
-		{name: "panicking_check", resolver: header, exists: funcTenantChecker(nil), wantPanic: vetPanicText},
+		{name: "panicking_check", resolver: header, exists: funcTenantChecker(nil), wantPanic: vetPanicText, hwFault: true},
 		{name: "empty_tenant_store", resolver: path, exists: config.NewTenantStore(&config.Config{})},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.hwFault {
+				testutil.SkipOnWindowsHardwareFault(t)
+			}
 			build := func() { TenantMiddleware(tt.resolver, nil, tt.exists) }
 			if tt.wantPanic == "" {
 				assert.NotPanics(t, build)

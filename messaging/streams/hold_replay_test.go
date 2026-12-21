@@ -18,6 +18,7 @@ import (
 	"github.com/gaborage/go-bricks/messaging/internal/lanecontract"
 	"github.com/gaborage/go-bricks/multitenant"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
+	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
 // holdManagerOn builds a manager with a ledger and starts the given declarations
@@ -128,6 +129,43 @@ func TestManagerReplayWithoutACallerSpanLinksNothing(t *testing.T) {
 	consume := obtest.NewSpanCollector(t, exporter).WithName(testStream + " receive").AssertCount(1).First()
 	assert.False(t, consume.Parent.IsValid(), "the replay's consume span is a root")
 	assert.Empty(t, consume.Links, "an invalid caller span context leaves no link")
+}
+
+// TestManagerReplayDoesNotLendTheCallersIDToTheHandler pins that a replay is its
+// own unit of work: a held message without an id of its own gets a fresh one, not
+// the drain run's, and one that carries an id keeps it.
+func TestManagerReplayDoesNotLendTheCallersIDToTheHandler(t *testing.T) {
+	const drainRunID = "drain-run-id"
+	var seen []string
+	m := holdManagerOn(t, &fakeHoldLedger{}, holdDeclsWithHandler(
+		func(ctx context.Context, _ *Message) error {
+			id, _ := gobrickstrace.IDFromContext(ctx)
+			seen = append(seen, id)
+			return nil
+		}))
+	drainCtx := gobrickstrace.WithTraceID(context.Background(), drainRunID)
+
+	for offset, properties := range []map[string]any{
+		nil,
+		nil,
+		{gobrickstrace.HeaderXRequestID: "held-request-id"},
+		{gobrickstrace.HeaderTraceParent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"},
+	} {
+		require.NoError(t, m.Replay(drainCtx, testConsumerName, &HeldMessage{
+			Consumer: testConsumerName, Stream: testStream, Offset: int64(offset), TenantID: "acme",
+			Properties: properties,
+		}))
+	}
+
+	require.Len(t, seen, 4)
+	for _, id := range seen[:2] {
+		assert.NotEmpty(t, id)
+		assert.NotEqual(t, drainRunID, id, "a held message without an id must not replay under the drain run's")
+		assert.Equal(t, id, gobrickstrace.ValidateRequestID(id))
+	}
+	assert.NotEqual(t, seen[0], seen[1], "each held message gets its own id")
+	assert.Equal(t, "held-request-id", seen[2], "a held message's own id is kept")
+	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", seen[3], "a held message's own traceparent names its id")
 }
 
 // TestManagerReplayRefusesAnUnknownConsumer pins the case where a ledger row

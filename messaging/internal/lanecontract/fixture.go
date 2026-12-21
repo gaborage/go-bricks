@@ -12,16 +12,12 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/gaborage/go-bricks/logger"
-	"github.com/gaborage/go-bricks/messaging/internal/delivery"
-	"github.com/gaborage/go-bricks/messaging/internal/tracking"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
 // SetupTelemetry installs a test tracer and meter provider, both restored on
-// cleanup. The tracking meter and the pipeline's tracer are package singletons,
-// so both resets bracket the test on both sides: without the reset a provider
-// swapped in here is never observed, since the singleton still holds the
-// previous one.
+// cleanup. The tracking meter and the pipeline's tracer re-bind to whichever
+// provider is installed, so the next delivery reports here.
 //
 // Call it before constructing anything that caches a tracer. The streams lane
 // resolves its tracer at manager construction, not per delivery, so a lane built
@@ -43,8 +39,6 @@ func SetupTelemetry(t *testing.T) (*tracetest.InMemoryExporter, *obtest.TestMete
 
 	mp := obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	tracking.ResetMeterForTesting()
-	delivery.ResetTracerForTesting()
 
 	t.Cleanup(func() {
 		// Restore the previous providers and never shut down the ones installed
@@ -55,8 +49,6 @@ func SetupTelemetry(t *testing.T) (*tracetest.InMemoryExporter, *obtest.TestMete
 		otel.SetTracerProvider(prevTP)
 		otel.SetTextMapPropagator(prevProp)
 		otel.SetMeterProvider(prevMP)
-		tracking.ResetMeterForTesting()
-		delivery.ResetTracerForTesting()
 	})
 
 	return ttp.Exporter, mp

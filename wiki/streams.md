@@ -300,7 +300,10 @@ panic, which is never retried ([ADR-089](adr_089_per_tenant_hold_on_the_streams_
    (`inbox.hold.leaseduration`) and replays its rows through the consumer's own
    handler in ledger order, deleting each row only after its replay succeeds. The
    first failure stops the pass and defers the tenant under a backoff capped at
-   `inbox.hold.maxbackoff`.
+   `inbox.hold.maxbackoff`. Each replay is its own unit of work: its consume span
+   is a root linked to the drain run's, and a message without a valid
+   `X-Request-ID` or `traceparent` of its own is handled under a fresh id, not
+   the drain run's.
 4. **Release.** Draining the last row deletes the tenant marker and the tenant
    leaves the held set; a concurrent park keeps it held.
 

@@ -5,13 +5,12 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/gaborage/go-bricks/internal/otelbind"
 	"github.com/gaborage/go-bricks/multitenant"
 )
 
@@ -75,19 +74,17 @@ func isLookupOperation(operation string) bool {
 	return operation == OpGet || operation == OpGetOrSet
 }
 
-var (
-	// Singleton meter initialization
-	cacheMeter    metric.Meter
-	meterOnce     sync.Once
-	meterInitMu   sync.Mutex
-	metricsInited bool
+// cacheInstruments are the cache meter and its instruments, bound to the
+// installed MeterProvider and re-bound when another one is installed.
+type cacheInstruments struct {
+	meter             metric.Meter
+	operationDuration metric.Float64Histogram
+	hits              metric.Int64Counter
+	misses            metric.Int64Counter
+	fillDuration      metric.Float64Histogram
+}
 
-	// Metric instruments
-	cacheOperationDuration metric.Float64Histogram
-	cacheHitCounter        metric.Int64Counter
-	cacheMissCounter       metric.Int64Counter
-	cacheFillDuration      metric.Float64Histogram
-)
+var cacheMetrics = otelbind.NewMeter(cacheMeterName, newCacheInstruments)
 
 // logMetricError logs a metric setup or teardown error to stderr.
 func logMetricError(metricName string, err error) {
@@ -96,54 +93,42 @@ func logMetricError(metricName string, err error) {
 	}
 }
 
-// initCacheMeter initializes the OpenTelemetry meter and cache metric instruments.
-func initCacheMeter() {
-	meterInitMu.Lock()
-	defer meterInitMu.Unlock()
-
-	if cacheMeter != nil {
-		return
-	}
-
-	cacheMeter = otel.Meter(cacheMeterName)
-
+// newCacheInstruments creates the cache instruments on meter. A creation error
+// is logged and leaves that instrument nil.
+func newCacheInstruments(meter metric.Meter) *cacheInstruments {
+	inst := &cacheInstruments{meter: meter}
 	var err error
 
-	// Initialize histogram for operation duration (in seconds per OTel spec)
-	cacheOperationDuration, err = cacheMeter.Float64Histogram(
+	// Histogram for operation duration (in seconds per OTel spec)
+	inst.operationDuration, err = meter.Float64Histogram(
 		metricCacheOperationDuration,
 		metric.WithDescription("Duration of cache/Redis operations"),
 		metric.WithUnit("s"),
 	)
 	logMetricError(metricCacheOperationDuration, err)
 
-	cacheHitCounter, err = cacheMeter.Int64Counter(
+	inst.hits, err = meter.Int64Counter(
 		metricCacheHit,
 		metric.WithDescription("Number of cache hits"),
 		metric.WithUnit("{hit}"),
 	)
 	logMetricError(metricCacheHit, err)
 
-	cacheMissCounter, err = cacheMeter.Int64Counter(
+	inst.misses, err = meter.Int64Counter(
 		metricCacheMiss,
 		metric.WithDescription("Number of cache misses"),
 		metric.WithUnit("{miss}"),
 	)
 	logMetricError(metricCacheMiss, err)
 
-	cacheFillDuration, err = cacheMeter.Float64Histogram(
+	inst.fillDuration, err = meter.Float64Histogram(
 		metricCacheFillDuration,
 		metric.WithDescription("Duration of load-through fills from the origin"),
 		metric.WithUnit("s"),
 	)
 	logMetricError(metricCacheFillDuration, err)
 
-	metricsInited = true
-}
-
-// ensureCacheMeterInitialized ensures the cache meter is initialized.
-func ensureCacheMeterInitialized() {
-	meterOnce.Do(initCacheMeter)
+	return inst
 }
 
 // RecordCacheOperation records cache operation metrics.
@@ -157,7 +142,7 @@ func ensureCacheMeterInitialized() {
 //   - err: error if operation failed
 //   - namespace: optional tenant identifier
 func RecordCacheOperation(ctx context.Context, operation string, duration time.Duration, hit bool, err error, namespace string) {
-	ensureCacheMeterInitialized()
+	inst := cacheMetrics.Get()
 
 	attrs := []attribute.KeyValue{
 		attribute.String(attrDBSystem, "redis"),
@@ -179,14 +164,14 @@ func RecordCacheOperation(ctx context.Context, operation string, duration time.D
 		attrs = append(attrs, attribute.String(attrErrorType, classifyError(err)))
 	}
 
-	if cacheOperationDuration != nil {
+	if inst.operationDuration != nil {
 		durationSec := duration.Seconds()
-		cacheOperationDuration.Record(ctx, durationSec, metric.WithAttributes(attrs...))
+		inst.operationDuration.Record(ctx, durationSec, metric.WithAttributes(attrs...))
 	}
 
 	// Record hit/miss counters for lookup operations
 	if isLookupOperation(operation) {
-		recordHitMissCounters(ctx, hit, attrs)
+		recordHitMissCounters(ctx, inst, hit, attrs)
 	}
 }
 
@@ -194,8 +179,8 @@ func RecordCacheOperation(ctx context.Context, operation string, duration time.D
 // duration spans the fill from miss to outcome, and err is the fill's error if any. The
 // tenant on ctx, when present, becomes db.namespace.
 func RecordCacheFill(ctx context.Context, role string, duration time.Duration, err error) {
-	ensureCacheMeterInitialized()
-	if cacheFillDuration == nil {
+	fillDuration := cacheMetrics.Get().fillDuration
+	if fillDuration == nil {
 		return
 	}
 
@@ -206,7 +191,7 @@ func RecordCacheFill(ctx context.Context, role string, duration time.Duration, e
 	if err != nil {
 		attrs = append(attrs, attribute.String(attrErrorType, classifyError(err)))
 	}
-	cacheFillDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attrs...))
+	fillDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attrs...))
 }
 
 // classifyError returns an error classification string for metrics.
@@ -233,17 +218,16 @@ func classifyError(err error) string {
 	}
 }
 
-// recordHitMissCounters records cache hit or miss counters for lookup operations.
-// This helper is extracted to reduce cognitive complexity of RecordCacheOperation.
-func recordHitMissCounters(ctx context.Context, hit bool, attrs []attribute.KeyValue) {
+// recordHitMissCounters records the cache hit or miss counter for a lookup
+// operation. This helper is extracted to reduce cognitive complexity of
+// RecordCacheOperation.
+func recordHitMissCounters(ctx context.Context, inst *cacheInstruments, hit bool, attrs []attribute.KeyValue) {
+	counter := inst.misses
 	if hit {
-		if cacheHitCounter != nil {
-			cacheHitCounter.Add(ctx, 1, metric.WithAttributes(attrs...))
-		}
-	} else {
-		if cacheMissCounter != nil {
-			cacheMissCounter.Add(ctx, 1, metric.WithAttributes(attrs...))
-		}
+		counter = inst.hits
+	}
+	if counter != nil {
+		counter.Add(ctx, 1, metric.WithAttributes(attrs...))
 	}
 }
 
@@ -329,7 +313,9 @@ func noOpCleanup() func() {
 
 // RegisterManagerMetrics registers observable metrics for cache manager.
 // The statsProvider function is called during each metrics collection cycle.
-// Returns a cleanup function to unregister the metrics.
+// The metrics are registered on the MeterProvider installed at the call and stay
+// with it: they belong to this manager. Returns a cleanup function to unregister
+// the metrics.
 //
 // Metrics registered:
 //   - cache.manager.active_caches: Current number of active cache instances
@@ -338,11 +324,7 @@ func noOpCleanup() func() {
 //   - cache.manager.idle_cleanups: Total cleanups due to idle timeout
 //   - cache.manager.errors: Total initialization and close errors
 func RegisterManagerMetrics(statsProvider func() ManagerMetricsStats, poolName string) func() {
-	ensureCacheMeterInitialized()
-
-	if cacheMeter == nil {
-		return noOpCleanup()
-	}
+	meter := cacheMetrics.Get().meter
 
 	baseAttrs := []attribute.KeyValue{}
 	if poolName != "" {
@@ -355,15 +337,15 @@ func RegisterManagerMetrics(statsProvider func() ManagerMetricsStats, poolName s
 		baseAttrs:     baseAttrs,
 	}
 
-	reg.activeCachesCounter = createObservableUpDownCounter(cacheMeter, metricCacheManagerActiveCaches,
+	reg.activeCachesCounter = createObservableUpDownCounter(meter, metricCacheManagerActiveCaches,
 		"Current number of active cache instances")
-	reg.totalCreatedCounter = createObservableCounter(cacheMeter, metricCacheManagerTotalCreated,
+	reg.totalCreatedCounter = createObservableCounter(meter, metricCacheManagerTotalCreated,
 		"Total cache instances created since manager start")
-	reg.evictionsCounter = createObservableCounter(cacheMeter, metricCacheManagerEvictions,
+	reg.evictionsCounter = createObservableCounter(meter, metricCacheManagerEvictions,
 		"Total evictions due to LRU policy")
-	reg.idleCleanupsCounter = createObservableCounter(cacheMeter, metricCacheManagerIdleCleanups,
+	reg.idleCleanupsCounter = createObservableCounter(meter, metricCacheManagerIdleCleanups,
 		"Total cleanups due to idle timeout")
-	reg.errorsCounter = createObservableCounter(cacheMeter, metricCacheManagerErrors,
+	reg.errorsCounter = createObservableCounter(meter, metricCacheManagerErrors,
 		"Total cache initialization and close errors")
 
 	// Collect non-nil instruments
@@ -379,7 +361,7 @@ func RegisterManagerMetrics(statsProvider func() ManagerMetricsStats, poolName s
 		return noOpCleanup()
 	}
 
-	registration, err := cacheMeter.RegisterCallback(reg.observeManagerStats, instruments...)
+	registration, err := meter.RegisterCallback(reg.observeManagerStats, instruments...)
 	if err != nil {
 		logMetricError("manager_metrics_callback", err)
 		return noOpCleanup()
@@ -390,18 +372,4 @@ func RegisterManagerMetrics(statsProvider func() ManagerMetricsStats, poolName s
 			logMetricError("manager_metrics_unregister", err)
 		}
 	}
-}
-
-// ResetForTesting resets the metric state for testing purposes.
-func ResetForTesting() {
-	meterInitMu.Lock()
-	defer meterInitMu.Unlock()
-
-	cacheMeter = nil
-	cacheOperationDuration = nil
-	cacheHitCounter = nil
-	cacheMissCounter = nil
-	cacheFillDuration = nil
-	metricsInited = false
-	meterOnce = sync.Once{}
 }

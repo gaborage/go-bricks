@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 
+	"github.com/gaborage/go-bricks/database"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/internal/sqlid"
 )
@@ -60,6 +61,27 @@ func NewPostgresStore(tableName string) (Store, error) {
 		return nil, err
 	}
 	return &postgresStore{sqlStore: newSQLStore(dbtypes.PostgreSQL, "postgres", tableName, "error", scanPostgresRecord)}, nil
+}
+
+// insertIfAbsent is the keyed insert: ON CONFLICT (id) DO NOTHING, the inbox ledger's
+// pattern, because a plain duplicate insert raises 23505 and aborts the caller's
+// transaction on PostgreSQL. A concurrent insert of the same id waits for the first
+// transaction: skipped if it commits, written if it rolls back. With no update columns
+// the builder renders DO NOTHING.
+func (s *postgresStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error {
+	values := insertValues(record)
+	row := make(map[string]any, len(insertColumns))
+	for i, column := range insertColumns {
+		row[column] = values[i]
+	}
+	query, args, err := s.qb.BuildUpsert(s.tableName, []string{"id"}, row, nil)
+	if err != nil {
+		return &database.ExecError{Op: s.op("insert"), Stage: database.StageBuild, Err: err}
+	}
+	if _, err := tx.Exec(ctx, query, args...); err != nil {
+		return &database.ExecError{Op: s.op("insert"), Stage: database.StageExec, Err: err}
+	}
+	return nil
 }
 
 // scanPostgresRecord reads one FetchPending row; every column is NOT NULL or

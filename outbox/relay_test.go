@@ -169,7 +169,7 @@ func TestRelayInjectsOutboxMetadataHeaders(t *testing.T) {
 
 // TestRelayRehydratesTheTraceContextForTheShip asserts that the relay reconstructs the
 // originating trace context from the persisted row headers and ships with it. Without this,
-// the downstream preparePublishing runs under the relay's trace-less background context and
+// the downstream preparePublishing runs under a context without the row's identity and
 // stamps the AMQP CorrelationId (which the consumer's failure-path logger surfaces as
 // amqp_correlation_id and the consume span as messaging.message.conversation_id) with a
 // freshly generated UUID, breaking continuity precisely on the error path.
@@ -248,6 +248,174 @@ func shipAndInject(t *testing.T, record *Record) map[string]any {
 	headers := amqpLane.Ships[0].Headers
 	gobrickstrace.InjectIntoHeaders(amqpLane.Ctxs[0], &mapHeaderAccessor{headers: headers})
 	return headers
+}
+
+// relayRunID is the correlation id the scheduler plants in the relay run's context.
+const relayRunID = "relay-run-id"
+
+// runRelayUnderRunID relays records from a job context carrying relayRunID and
+// returns, per lane, the X-Request-ID each shipment would carry on the wire, in
+// ship order.
+func runRelayUnderRunID(t *testing.T, records ...Record) map[string][]string {
+	t.Helper()
+	r, amqpLane, streamLane := newRelayWithLanes(&fakeStore{FetchPendingResult: records})
+	jobCtx := newFakeJobCtx(dbtesting.NewTestDB("postgresql"))
+	jobCtx.Context = gobrickstrace.WithTraceID(jobCtx.Context, relayRunID)
+	require.NoError(t, runRelay(t, r, jobCtx))
+
+	ids := map[string][]string{}
+	for name, lane := range map[string]*fakeShipper{LaneAMQP: amqpLane, LaneStream: streamLane} {
+		for i := range lane.Ships {
+			headers := lane.Ships[i].Headers
+			gobrickstrace.InjectIntoHeaders(lane.Ctxs[i], &mapHeaderAccessor{headers: headers})
+			id, _ := headers[gobrickstrace.HeaderXRequestID].(string)
+			ids[name] = append(ids[name], id)
+		}
+	}
+	return ids
+}
+
+// TestRelayDoesNotLendTheRunIDToRowsWithoutTraceHeaders pins that a row stored
+// without trace headers keeps getting its own fresh id on both lanes: the relay run's
+// id stays on the relay's own lines and never reaches a shipment.
+func TestRelayDoesNotLendTheRunIDToRowsWithoutTraceHeaders(t *testing.T) {
+	tests := []struct {
+		name    string
+		lane    string
+		records []Record
+	}{
+		{name: "amqp_lane", lane: LaneAMQP, records: []Record{
+			{ID: "evt-1", Exchange: "orders", RoutingKey: "a"},
+			{ID: "evt-2", Exchange: "orders", RoutingKey: "b"},
+		}},
+		{name: "stream_lane", lane: LaneStream, records: []Record{
+			{ID: "evt-1", Lane: LaneStream, Stream: "customers", RoutingKey: "a"},
+			{ID: "evt-2", Lane: LaneStream, Stream: "customers", RoutingKey: "b"},
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			byLane := runRelayUnderRunID(t, tt.records...)
+			require.Len(t, byLane, 1, "every row ships on its own lane")
+			ids := byLane[tt.lane]
+			require.Len(t, ids, 2)
+
+			for _, id := range ids {
+				assert.NotEmpty(t, id)
+				assert.NotEqual(t, relayRunID, id, "a header-less row must not ship under the relay run's id")
+				assert.Equal(t, id, gobrickstrace.ValidateRequestID(id))
+			}
+			assert.NotEqual(t, ids[0], ids[1], "each header-less row ships with its own id")
+		})
+	}
+}
+
+// TestRelayKeepsARowsOwnTraceIdentityUnderARunID pins that a row's persisted
+// identity still wins under a relay run that carries an id, and that a row whose
+// only id is unusable ships with a fresh one, as before.
+func TestRelayKeepsARowsOwnTraceIdentityUnderARunID(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers string
+		want    string // "": a fresh id
+	}{
+		{name: "request_id_only", headers: `{"X-Request-ID":"row-request-id"}`, want: "row-request-id"},
+		{name: "traceparent_only", headers: `{"traceparent":"` + inboundTraceparent + `"}`, want: inboundTraceID},
+		{
+			name:    "request_id_and_traceparent",
+			headers: `{"traceparent":"` + inboundTraceparent + `","X-Request-ID":"row-request-id"}`,
+			want:    "row-request-id",
+		},
+		{name: "malformed_request_id", headers: `{"X-Request-ID":"not a valid id"}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ids := runRelayUnderRunID(t, Record{
+				ID: "evt-own", Exchange: "orders", RoutingKey: "created", Headers: []byte(tt.headers),
+			})[LaneAMQP]
+			require.Len(t, ids, 1)
+
+			if tt.want != "" {
+				assert.Equal(t, tt.want, ids[0])
+				return
+			}
+			assert.NotEmpty(t, ids[0])
+			assert.NotEqual(t, relayRunID, ids[0])
+			assert.Equal(t, ids[0], gobrickstrace.ValidateRequestID(ids[0]))
+		})
+	}
+}
+
+// TestRelayShipsTheRunIDAJobPublishedUnder pins the job side: a job's context
+// carries its run's id and no traceparent, so Publish stores that id with the row,
+// and a later relay run ships the row with it rather than with its own.
+func TestRelayShipsTheRunIDAJobPublishedUnder(t *testing.T) {
+	const jobRunID = "publishing-job-run-id"
+	writer := &mockStore{}
+	ctx := gobrickstrace.WithTraceID(context.Background(), jobRunID)
+	_, err := newPublisher(writer, "", nil).Publish(ctx, &mockTx{}, &app.OutboxEvent{
+		EventType:   eventTypeOrderCreated,
+		AggregateID: aggregateOrderID,
+		Exchange:    "orders",
+		RoutingKey:  "created",
+		Payload:     []byte("{}"),
+	})
+	require.NoError(t, err)
+	require.Len(t, writer.insertedRecords, 1)
+	assert.Contains(t, string(writer.insertedRecords[0].Headers), `"X-Request-ID":"`+jobRunID+`"`,
+		"the row stores the publishing run's id")
+
+	ids := runRelayUnderRunID(t, Record{
+		ID: "evt-job", EventType: eventTypeOrderCreated, Exchange: "orders", RoutingKey: "created",
+		Headers: writer.insertedRecords[0].Headers,
+	})[LaneAMQP]
+
+	assert.Equal(t, []string{jobRunID}, ids)
+}
+
+// TestRelayShipsAJobEventsOwnRequestIDOnlyBesideATraceparent pins the carrier rule for
+// a job's outbox event: an X-Request-ID its own Headers set is replaced by the run's id
+// unless a valid traceparent travels beside it, as on a direct publish.
+func TestRelayShipsAJobEventsOwnRequestIDOnlyBesideATraceparent(t *testing.T) {
+	const jobRunID = "publishing-job-run-id"
+	tests := []struct {
+		name    string
+		headers map[string]any
+		want    string
+	}{
+		{name: "request_id_alone", headers: map[string]any{"X-Request-ID": "item-1"}, want: jobRunID},
+		{
+			name:    "request_id_beside_traceparent",
+			headers: map[string]any{"X-Request-ID": "item-1", "traceparent": inboundTraceparent},
+			want:    "item-1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writer := &mockStore{}
+			ctx := gobrickstrace.WithTraceID(context.Background(), jobRunID)
+			_, err := newPublisher(writer, "", nil).Publish(ctx, &mockTx{}, &app.OutboxEvent{
+				EventType:   eventTypeOrderCreated,
+				AggregateID: aggregateOrderID,
+				Exchange:    "orders",
+				RoutingKey:  "created",
+				Payload:     []byte("{}"),
+				Headers:     tt.headers,
+			})
+			require.NoError(t, err)
+			require.Len(t, writer.insertedRecords, 1)
+
+			ids := runRelayUnderRunID(t, Record{
+				ID: "evt-item", EventType: eventTypeOrderCreated, Exchange: "orders", RoutingKey: "created",
+				Headers: writer.insertedRecords[0].Headers,
+			})[LaneAMQP]
+
+			assert.Equal(t, []string{tt.want}, ids)
+		})
+	}
 }
 
 // TestRelayMovesTheShipmentStampOntoTheShipContext is the #1340 property at the relay's own

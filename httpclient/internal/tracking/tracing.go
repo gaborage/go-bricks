@@ -4,13 +4,12 @@ import (
 	"context"
 	"net/url"
 	"strconv"
-	"sync"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/gaborage/go-bricks/internal/otelbind"
 	"github.com/gaborage/go-bricks/observability"
 )
 
@@ -29,15 +28,9 @@ const (
 	networkProtocolHTTP = "http"
 )
 
-var (
-	// httpTracer is the package-level tracer initialized lazily on first use.
-	httpTracer trace.Tracer
-
-	// tracerOnce + tracerInitMu mirror the metric init pattern: sync.Once for the
-	// one-shot init, sync.Mutex so ResetTracerForTesting cannot race with InitHTTPTracer.
-	tracerOnce   sync.Once
-	tracerInitMu sync.Mutex
-)
+// httpTracer is bound to the installed TracerProvider and re-bound when another
+// one is installed.
+var httpTracer = otelbind.NewTracer(httpTracerName)
 
 // HTTPSpanInfo carries the per-span data needed to construct a CLIENT-kind span
 // for an outbound HTTP call. It is the span-side twin of HTTPClientMeasurement;
@@ -54,45 +47,27 @@ type HTTPSpanInfo struct {
 	ResendCount int
 }
 
-// initHTTPTracer performs the one-time tracer lookup. Caller MUST hold tracerInitMu.
-func initHTTPTracer() {
-	if httpTracer != nil {
-		return
-	}
-	httpTracer = otel.Tracer(httpTracerName)
-}
-
-// InitHTTPTracer initializes the HTTP client tracer idempotently. Subsequent
-// calls after the first are no-ops. Holds tracerInitMu so concurrent calls and
-// ResetTracerForTesting cannot race on tracerOnce.
-func InitHTTPTracer() {
-	tracerInitMu.Lock()
-	defer tracerInitMu.Unlock()
-	tracerOnce.Do(initHTTPTracer)
-}
-
 // StartHTTPClientSpan opens a CLIENT-kind span as a child of any active span on ctx.
 // Returns the new context (with the span attached) and the span itself.
 //
 // When the global tracer provider is a no-op (observability.enabled: false),
-// `otel.Tracer(...)` returns a no-op tracer and the returned span is
-// non-recording — every span method becomes a no-op and the per-request cost
-// reduces to one cached lookup.
+// the bound tracer is a no-op tracer and the returned span is non-recording —
+// every span method becomes a no-op and the per-request cost reduces to one
+// cached lookup.
 //
 // The same function serves both the parent "Do" span (info.ResendCount = 0) and
 // per-attempt spans (info.ResendCount = attempt index). Caller decides by passing
 // the appropriate context and info.
 //
-// Note: we deliberately do NOT fall back to `trace.SpanFromContext(ctx)` even
-// if httpTracer were nil — that would return whatever upstream span lives on
-// ctx (e.g. the surrounding server-request span), and the caller's subsequent
-// `EndHTTPClientSpan` would erroneously call `.End()` on that parent, corrupting
-// its lifecycle. `otel.Tracer()` is documented to never return nil, so init is
-// always sufficient; the only nil-safety we keep is on the returned span via
-// `EndHTTPClientSpan`'s `span == nil` guard, which covers callers passing a
-// literal nil (not relevant here but cheap to keep).
+// Note: we deliberately do NOT fall back to `trace.SpanFromContext(ctx)` —
+// that would return whatever upstream span lives on ctx (e.g. the surrounding
+// server-request span), and the caller's subsequent `EndHTTPClientSpan` would
+// erroneously call `.End()` on that parent, corrupting its lifecycle. A
+// TracerProvider never returns a nil tracer, so binding is always sufficient;
+// the only nil-safety we keep is on the returned span via `EndHTTPClientSpan`'s
+// `span == nil` guard, which covers callers passing a literal nil (not relevant
+// here but cheap to keep).
 func StartHTTPClientSpan(ctx context.Context, info *HTTPSpanInfo) (context.Context, trace.Span) {
-	InitHTTPTracer()
 	// Treat nil info as an empty value so the caller doesn't have to nil-check
 	// at every call site. Equivalent to passing &HTTPSpanInfo{}: empty method
 	// canonicalises to "_OTHER", URL accessors are nil-safe, and ResendCount
@@ -106,7 +81,7 @@ func StartHTTPClientSpan(ctx context.Context, info *HTTPSpanInfo) (context.Conte
 	// here would terminate the span at ~0 duration and break HTTP-client tracing.
 	// spancheck cannot model this cross-function ownership transfer.
 	//nolint:spancheck // span ownership intentionally transferred to caller (EndHTTPClientSpan)
-	ctx, span := httpTracer.Start(ctx, spanName(info, method), trace.WithSpanKind(trace.SpanKindClient))
+	ctx, span := httpTracer.Get().Start(ctx, spanName(info, method), trace.WithSpanKind(trace.SpanKindClient))
 	span.SetAttributes(spanStartAttributes(info, method)...)
 	//nolint:spancheck // span ownership intentionally transferred to caller (EndHTTPClientSpan)
 	return ctx, span

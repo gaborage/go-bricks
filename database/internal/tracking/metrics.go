@@ -7,12 +7,12 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	"github.com/gaborage/go-bricks/internal/otelbind"
 )
 
 const (
@@ -55,18 +55,17 @@ const (
 	unknownTable = "unknown"
 )
 
-var (
-	// Singleton meter initialization
-	dbMeter     metric.Meter
-	meterOnce   sync.Once
-	meterInitMu sync.Mutex
+// dbInstruments are the database meter and its instruments, bound to the
+// installed MeterProvider and re-bound when another one is installed.
+type dbInstruments struct {
+	meter    metric.Meter
+	duration metric.Float64Histogram // Duration in seconds
+}
 
-	// Metric instruments following OTel semantic conventions
-	dbDurationHistogram metric.Float64Histogram // Duration in seconds
-
-	// Connection pool metrics are registered per-connection via callbacks
-	// using ObservableUpDownCounters and ObservableCounters per OTel semconv.
-)
+// dbMetrics binds the meter. Connection pool metrics are registered
+// per-connection via callbacks on the meter bound at registration, using
+// ObservableUpDownCounters and ObservableCounters per OTel semconv.
+var dbMetrics = otelbind.NewMeter(dbMeterName, newDBInstruments)
 
 // logMetricError logs a metric initialization or registration error to stderr.
 // This is a best-effort operation - metrics failures should not break the application.
@@ -157,37 +156,16 @@ func asInt64(v any) (int64, bool) {
 	}
 }
 
-// initDBMeter initializes the package-level OpenTelemetry meter and the database
-// operation duration histogram.
-//
-// The function is thread-safe and idempotent: it can be called multiple times but
-// performs initialization only once. The duration histogram is configured to
-// record operation durations in seconds. Initialization errors are logged but
-// do not cause a panic.
-func initDBMeter() {
-	meterInitMu.Lock()
-	defer meterInitMu.Unlock()
-
-	if dbMeter != nil {
-		return
-	}
-
-	dbMeter = otel.Meter(dbMeterName)
-
-	// Initialize histogram for operation duration per OTel spec (in seconds, not milliseconds)
-	var err error
-	dbDurationHistogram, err = dbMeter.Float64Histogram(
+// newDBInstruments creates the operation duration histogram, in seconds, on
+// meter. A creation error is logged and does not fail the caller.
+func newDBInstruments(meter metric.Meter) dbInstruments {
+	duration, err := meter.Float64Histogram(
 		metricDBDuration,
 		metric.WithDescription("Duration of database client operations"),
 		metric.WithUnit("s"), // OTel spec requires seconds, not milliseconds
 	)
 	logMetricError(metricDBDuration, err)
-}
-
-// getDBMeter returns the initialized database meter, initializing it if necessary.
-func getDBMeter() metric.Meter {
-	meterOnce.Do(initDBMeter)
-	return dbMeter
+	return dbInstruments{meter: meter, duration: duration}
 }
 
 // recordDBMetrics records OpenTelemetry metrics for a database operation.
@@ -208,7 +186,7 @@ func getDBMeter() metric.Meter {
 // - repository.method: Caller-supplied business-operation name - optional, set via WithRepositoryMethod
 //
 // Non-blocking Behavior:
-// If the global meter or histogram is not initialized, the function is a no-op and returns
+// If the histogram could not be created, the function is a no-op and returns
 // immediately without error. Metric recording failures will not impact database operation
 // execution.
 //
@@ -217,8 +195,8 @@ func getDBMeter() metric.Meter {
 // (see isBenignError), a caller-declared expected error and a real failure are recorded
 // alike; errors are classified on the span and the log line only.
 func recordDBMetrics(ctx context.Context, tc *Context, query string, duration time.Duration, _ int64, _ error) {
-	meter := getDBMeter()
-	if meter == nil {
+	inst := dbMetrics.Get()
+	if inst.duration == nil {
 		return
 	}
 
@@ -246,10 +224,8 @@ func recordDBMetrics(ctx context.Context, tc *Context, query string, duration ti
 	}
 
 	// Record histogram with duration in seconds (not milliseconds)
-	if dbDurationHistogram != nil {
-		durationSec := float64(duration.Nanoseconds()) / 1e9 // Convert ns to seconds per OTel spec
-		dbDurationHistogram.Record(ctx, durationSec, metric.WithAttributes(attrs...))
-	}
+	durationSec := float64(duration.Nanoseconds()) / 1e9 // Convert ns to seconds per OTel spec
+	inst.duration.Record(ctx, durationSec, metric.WithAttributes(attrs...))
 }
 
 var (
@@ -481,6 +457,8 @@ func (r *poolMetricsRegistration) observePoolStats(_ context.Context, observer m
 // following OpenTelemetry semantic conventions.
 //
 // This function should be called once per database connection during initialization.
+// The metrics are registered on the MeterProvider installed at the call and stay
+// with it: they belong to this connection.
 //
 // Metrics registered per OTel spec (using UpDownCounter per OTEL semconv recommendation):
 // - db.client.connection.count{state="used"}: Active connections in use
@@ -505,10 +483,7 @@ func RegisterConnectionPoolMetrics(conn interface {
 	Stats() (map[string]any, error)
 }, vendor, serverAddress string, serverPort int, namespace string,
 ) func() {
-	meter := getDBMeter()
-	if meter == nil {
-		return noOpCleanup()
-	}
+	meter := dbMetrics.Get().meter
 
 	// Create registration state with normalized vendor and server metadata attributes
 	baseAttrs := []attribute.KeyValue{

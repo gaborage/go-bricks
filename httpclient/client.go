@@ -799,8 +799,8 @@ func (c *client) Do(ctx context.Context, method string, req *Request) (*Response
 		addr = parsedURL.Hostname()
 	}
 
-	tracking.IncActiveRequests(ctx, c.config.PeerName, method, addr)
-	defer tracking.DecActiveRequests(ctx, c.config.PeerName, method, addr)
+	active := tracking.IncActiveRequests(ctx, c.config.PeerName, method, addr)
+	defer tracking.DecActiveRequests(ctx, active, c.config.PeerName, method, addr)
 
 	// Open the parent "Do" span — the logical request rollup. Closed in defer
 	// with the final attempt's outcome. Child spans per attempt are opened in
@@ -1211,18 +1211,22 @@ func (c *client) validateRequest(req *Request) error {
 	return nil
 }
 
-// extractTraceID extracts a trace ID from the context using configured strategy, or generates a new one
-func (c *client) extractTraceID(ctx context.Context) string {
+// extractTraceID returns the trace ID to send under header: the extractor's, else the
+// generator's, else a fresh UUID, taking the first that outboundTraceID accepts.
+func (c *client) extractTraceID(ctx context.Context, header string) string {
 	if c.config != nil && c.config.TraceIDExtractor != nil {
-		if traceID, ok := c.config.TraceIDExtractor(ctx); ok && traceID != "" {
-			return traceID
+		if traceID, ok := c.config.TraceIDExtractor(ctx); ok {
+			if id := outboundTraceID(header, traceID); id != "" {
+				return id
+			}
 		}
 	}
 	if c.config != nil && c.config.NewTraceID != nil {
-		return c.config.NewTraceID()
+		if id := outboundTraceID(header, c.config.NewTraceID()); id != "" {
+			return id
+		}
 	}
-	// Fallback in unlikely case config is nil or functions are nil
-	return gobrickstrace.EnsureTraceID(ctx)
+	return freshTraceID()
 }
 
 func (c *client) traceHeaderName() string {
@@ -1266,7 +1270,7 @@ func (c *client) ensureTraceIDHeader(httpReq *nethttp.Request) {
 	if httpReq.Header.Get(headerName) != "" {
 		return
 	}
-	httpReq.Header.Set(headerName, c.extractTraceID(httpReq.Context()))
+	httpReq.Header.Set(headerName, c.extractTraceID(httpReq.Context(), headerName))
 }
 
 // ensureTraceContextHeaders injects W3C trace-context headers per attempt.
@@ -1532,11 +1536,10 @@ func logBodyPreview(dbg logger.LogEvent, preview []byte, ct string) logger.LogEv
 func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID string) {
 	// Info-level: only metadata to avoid leaking PII/secrets
 	target := renderTarget(httpReq.URL)
-	infoEvent := c.logger.Info().
+	infoEvent := withRequestID(c.logger.Info().
 		Str("direction", "outbound").
 		Str("method", httpReq.Method).
-		Str("url", target).
-		Str("request_id", traceID)
+		Str("url", target), traceID)
 	if headerCount := len(httpReq.Header); headerCount > 0 {
 		infoEvent.Int("header_count", headerCount)
 	}
@@ -1552,10 +1555,9 @@ func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID strin
 		// WarnLevel, so the adapter's Msg -> trackSeverity hook is a no-op and
 		// skipping Msg is safe.
 		if dbg := c.logger.Debug(); dbg.Enabled() {
-			dbg = dbg.Str("direction", "outbound").
+			dbg = withRequestID(dbg.Str("direction", "outbound").
 				Str("method", httpReq.Method).
-				Str("url", target).
-				Str("request_id", traceID)
+				Str("url", target), traceID)
 			if len(httpReq.Header) > 0 {
 				// Headers go through logger filter to mask sensitive keys/values
 				dbg = dbg.Interface("headers", httpReq.Header)
@@ -1566,15 +1568,28 @@ func (c *client) logRequest(httpReq *nethttp.Request, body []byte, traceID strin
 	}
 }
 
+// withRequestID adds request_id only when trace.ValidateRequestID accepts traceID, whatever
+// header or source it came from. Unlike the JOSE plaintext-refusal WARN (refusalRequestID), it
+// does not fall back to the context's id: the field names only the value the request carried.
+// A disabled event skips the check, keeping the request path free of it when logging is off.
+func withRequestID(event logger.LogEvent, traceID string) logger.LogEvent {
+	if !event.Enabled() {
+		return event
+	}
+	if id := gobrickstrace.ValidateRequestID(traceID); id != "" {
+		return event.Str("request_id", id)
+	}
+	return event
+}
+
 // logResponse logs the incoming response
 func (c *client) logResponse(resp *Response, traceID string) {
 	// Info-level: only metadata to avoid leaking PII/secrets
-	infoEvent := c.logger.Info().
+	infoEvent := withRequestID(c.logger.Info().
 		Str("direction", "inbound").
 		Int("status", resp.StatusCode).
 		Dur("elapsed", resp.Stats.ElapsedTime).
-		Int64("call_count", resp.Stats.CallCount).
-		Str("request_id", traceID)
+		Int64("call_count", resp.Stats.CallCount), traceID)
 	if len(resp.Body) > 0 {
 		infoEvent.Int("body_size", len(resp.Body))
 	}
@@ -1585,11 +1600,10 @@ func (c *client) logResponse(resp *Response, traceID string) {
 	if c.config != nil && c.config.LogPayloads {
 		// Same guard as logRequest.
 		if dbg := c.logger.Debug(); dbg.Enabled() {
-			dbg = dbg.Str("direction", "inbound").
+			dbg = withRequestID(dbg.Str("direction", "inbound").
 				Int("status", resp.StatusCode).
 				Dur("elapsed", resp.Stats.ElapsedTime).
-				Int64("call_count", resp.Stats.CallCount).
-				Str("request_id", traceID)
+				Int64("call_count", resp.Stats.CallCount), traceID)
 			dbg = c.appendBodyPreview(dbg, resp.Body, resp.Headers.Get(headerContentType))
 			if len(resp.Headers) > 0 {
 				// Response headers go through logger filter to mask sensitive keys/values
