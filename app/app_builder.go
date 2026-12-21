@@ -462,6 +462,10 @@ func (b *Builder) CreateHealthProbes() *Builder {
 	return b
 }
 
+// queryParamLogWarnTail ends every query-parameter-logging WARN.
+const queryParamLogWarnTail = ": bound parameter values (possible PII/PAN) will be logged verbatim, " +
+	"and exported with the logs when OTLP log export is on"
+
 // warnIfQueryParameterLogging WARNs (never fails) when database.query.log.parameters is
 // enabled outside development, for the root database, any named database
 // (cfg.Databases — multi-DB single-tenant, see wiki/database.md) or any static tenant
@@ -476,8 +480,7 @@ func (b *Builder) warnIfQueryParameterLogging() {
 	}
 
 	if cfg.Database.Query.Log.Parameters {
-		b.logger.Warn().Msg("database.query.log.parameters is enabled: bound parameter values (possible PII/PAN) will be logged verbatim, " +
-			"and exported with the logs when OTLP log export is on")
+		b.logger.Warn().Msg("database.query.log.parameters is enabled" + queryParamLogWarnTail)
 	}
 
 	names := make([]string, 0, len(cfg.Databases))
@@ -487,9 +490,7 @@ func (b *Builder) warnIfQueryParameterLogging() {
 	slices.Sort(names)
 	for _, name := range names {
 		if cfg.Databases[name].Query.Log.Parameters {
-			b.logger.Warn().Msgf("database.query.log.parameters is enabled for named database %q: "+
-				"bound parameter values (possible PII/PAN) will be logged verbatim, "+
-				"and exported with the logs when OTLP log export is on", name)
+			b.logger.Warn().Msgf("database.query.log.parameters is enabled for named database %q"+queryParamLogWarnTail, name)
 		}
 	}
 
@@ -517,9 +518,7 @@ func (b *Builder) warnIfTenantQueryParameterLogging(cfg *config.Config) {
 		return
 	}
 	slices.Sort(ids)
-	b.logger.Warn().Msgf("database.query.log.parameters is enabled for %d tenant database(s) %q: "+
-		"bound parameter values (possible PII/PAN) will be logged verbatim, "+
-		"and exported with the logs when OTLP log export is on", len(ids), ids)
+	b.logger.Warn().Msgf("database.query.log.parameters is enabled for %d tenant database(s) %q"+queryParamLogWarnTail, len(ids), ids)
 }
 
 // RegisterClosers registers all components that need cleanup on shutdown.

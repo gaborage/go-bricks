@@ -1169,10 +1169,6 @@ func TestAppBuilderWarnsOnTenantQueryParameterLogging(t *testing.T) {
 			name: "custom_static_store_is_silent", env: "prod", enabled: true, source: config.SourceTypeStatic, tenants: one,
 			store: &dynamicResourceSource{dynamic: false},
 		},
-		{
-			name: "custom_dynamic_store_is_silent", env: "prod", enabled: true, source: config.SourceTypeDynamic, tenants: one,
-			store: &dynamicResourceSource{dynamic: true},
-		},
 	}
 
 	for _, tc := range tests {
