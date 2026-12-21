@@ -86,7 +86,9 @@ refusals by decoding inside a raw handler. It could not see a stamp refusal at a
   stamp. Such a copy carries no stamp, so redriving it onto the queue of a `TenantOptional`
   consumer would run it as a tenant-less event: the consumer marks what it parks and keeps it off
   those queues. The framework writes no marker of its own.
-- A refusal is not retried in place by a retry policy.
+- A refusal is not retried in place by a retry policy. That is a rule of the shared pipeline
+  with no effect today: only the classic lane marks a refusal, and only the streams lane has a
+  retry policy.
 - The framework does not grade refusals. A sealed delivery that could open on a later lap (an
   unknown key generation during a rotation, a key-resolver fault) is handed over like any other,
   because on a retry route the consumer is the only code that can bound its laps.
