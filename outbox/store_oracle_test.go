@@ -533,12 +533,51 @@ func TestOracleStoreInsertIfAbsentSwallowsAUniqueViolation(t *testing.T) {
 	db := dbtesting.NewTestDB(dbtypes.Oracle)
 	db.ExpectTransaction().
 		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
-		WillReturnError(&oranet.OracleError{ErrCode: 1})
+		WillReturnError(&oranet.OracleError{ErrCode: 1}).
+		ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`).
+		WillReturnRows(dbtesting.NewRowSet("id").AddRow("evt-1"))
 
 	tx, err := db.Begin(t.Context())
 	require.NoError(t, err)
 
 	require.NoError(t, store.insertIfAbsent(t.Context(), tx, sampleRecord()))
+}
+
+// TestOracleStoreInsertIfAbsentSurfacesAnotherUniqueIndex pins that only a duplicate id
+// is "already written": ORA-00001 from any other unique index leaves no row under the id.
+func TestOracleStoreInsertIfAbsentSurfacesAnotherUniqueIndex(t *testing.T) {
+	store := newOracleTestStore(t)
+	db := dbtesting.NewTestDB(dbtypes.Oracle)
+	db.ExpectTransaction().
+		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
+		WillReturnError(&oranet.OracleError{ErrCode: 1}).
+		ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`).
+		WillReturnRows(dbtesting.NewRowSet("id"))
+
+	tx, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	err = store.insertIfAbsent(t.Context(), tx, sampleRecord())
+	require.Error(t, err)
+	assert.True(t, database.IsUniqueViolation(err))
+}
+
+func TestOracleStoreInsertIfAbsentSurfacesAFailedProbe(t *testing.T) {
+	store := newOracleTestStore(t)
+	probeErr := errors.New("connection reset")
+	db := dbtesting.NewTestDB(dbtypes.Oracle)
+	db.ExpectTransaction().
+		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
+		WillReturnError(&oranet.OracleError{ErrCode: 1}).
+		ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`).
+		WillReturnError(probeErr)
+
+	tx, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	err = store.insertIfAbsent(t.Context(), tx, sampleRecord())
+	require.ErrorIs(t, err, probeErr)
+	assert.True(t, database.IsUniqueViolation(err), "the violation travels beside the probe failure")
 }
 
 func TestOracleStoreInsertIfAbsentSurfacesOtherErrors(t *testing.T) {
