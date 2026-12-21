@@ -126,11 +126,8 @@ type provider struct {
 	mu           sync.Mutex
 	shutdownDone chan struct{}
 	shutdownErr  error
-	flushes      map[*inFlightFlush]struct{}
+	flushes      map[context.Context]context.CancelCauseFunc
 }
-
-// inFlightFlush is one admitted ForceFlush; cancel ends its context.
-type inFlightFlush struct{ cancel context.CancelCauseFunc }
 
 // NewProvider creates a new observability provider based on the configuration.
 // If observability is disabled, returns a no-op provider.
@@ -592,9 +589,8 @@ func (p *provider) ShouldDisableStdout() bool {
 // ctx can shorten the bound, never lengthen it.
 //
 // Only the first call shuts the signals down. It first cancels every ForceFlush
-// in flight, which the SDK would otherwise wait for, and whose batch can then be
-// lost; telemetry still queued is exported by the signals' own final drain, and
-// a ForceFlush that starts afterwards returns at once.
+// in flight, which the SDK would otherwise wait for (see ForceFlush); telemetry
+// still queued is exported by the signals' own final drain.
 // A later call waits for it, within its own bound, and returns the first call's
 // result once that call has finished, even on an ended context; otherwise an
 // error wrapping its own context's error.
@@ -608,8 +604,8 @@ func (p *provider) Shutdown(ctx context.Context) error {
 	if first {
 		done = make(chan struct{})
 		p.shutdownDone = done
-		for f := range p.flushes {
-			f.cancel(errFlushSuperseded)
+		for _, cancelFlush := range p.flushes {
+			cancelFlush(errFlushSuperseded)
 		}
 	}
 	p.mu.Unlock()
@@ -680,14 +676,13 @@ func (p *provider) admitFlush(ctx context.Context) (flushCtx context.Context, re
 		return nil, nil, errFlushSuperseded
 	}
 	if p.flushes == nil {
-		p.flushes = make(map[*inFlightFlush]struct{})
+		p.flushes = make(map[context.Context]context.CancelCauseFunc)
 	}
 	flushCtx, cancel := context.WithCancelCause(ctx)
-	f := &inFlightFlush{cancel: cancel}
-	p.flushes[f] = struct{}{}
+	p.flushes[flushCtx] = cancel
 	return flushCtx, func() {
 		p.mu.Lock()
-		delete(p.flushes, f)
+		delete(p.flushes, flushCtx)
 		p.mu.Unlock()
 		cancel(nil)
 	}, nil

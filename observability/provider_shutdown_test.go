@@ -113,12 +113,32 @@ func shutdownWithinGuard(ctx context.Context, t *testing.T, p *provider) error {
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- p.Shutdown(ctx) }()
+	return resultWithinGuard(t, errCh, "Shutdown")
+}
+
+// resultWithinGuard receives the result of the call named what from errCh, failing the
+// test if it does not arrive within signalTestHangGuard.
+func resultWithinGuard(t *testing.T, errCh <-chan error, what string) error {
+	t.Helper()
+
 	select {
 	case err := <-errCh:
 		return err
 	case <-time.After(signalTestHangGuard):
-		t.Fatal("Shutdown did not return")
+		t.Fatalf("%s did not return", what)
 		return nil
+	}
+}
+
+// awaitEntry receives from entered, failing the test with msg if nothing arrives within
+// signalTestHangGuard.
+func awaitEntry(t *testing.T, entered <-chan struct{}, msg string) {
+	t.Helper()
+
+	select {
+	case <-entered:
+	case <-time.After(signalTestHangGuard):
+		t.Fatal(msg)
 	}
 }
 
@@ -156,13 +176,7 @@ func TestProviderShutdownDoesNotHoldASecondCallerPastItsOwnDeadline(t *testing.T
 			require.ErrorIs(t, err, context.Canceled, "a second caller returns on its own context")
 
 			close(unblock)
-			var firstErr error
-			select {
-			case firstErr = <-first:
-			case <-time.After(signalTestHangGuard):
-				t.Fatal("the first Shutdown did not return")
-			}
-			require.ErrorIs(t, firstErr, errHeld)
+			require.ErrorIs(t, resultWithinGuard(t, first, "the first Shutdown"), errHeld)
 
 			again := shutdownWithinGuard(context.Background(), t, p)
 			assert.ErrorIs(t, again, errHeld, "a call after the first has returned gets the first call's result")
@@ -203,14 +217,14 @@ const overlapShutdownBound = 2 * time.Second
 // closing entered as it starts; it counts the items of every later export and
 // records Shutdown.
 type firstExportBlocker struct {
+	exportCounter
 	entered  chan struct{}
 	once     sync.Once
-	exported atomic.Int64
 	shutdown atomic.Bool
 }
 
 func newFirstExportBlocker() *firstExportBlocker {
-	return &firstExportBlocker{entered: make(chan struct{})}
+	return &firstExportBlocker{exportCounter: newExportCounter(), entered: make(chan struct{})}
 }
 
 func (b *firstExportBlocker) export(ctx context.Context, items int) error {
@@ -221,7 +235,7 @@ func (b *firstExportBlocker) export(ctx context.Context, items int) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	b.exported.Add(int64(items))
+	b.add(items)
 	return nil
 }
 
@@ -309,20 +323,6 @@ func startFlush(ctx context.Context, p *provider) <-chan error {
 	return errCh
 }
 
-// flushResult waits for a flush started by startFlush, failing the test if it does
-// not return within signalTestHangGuard.
-func flushResult(t *testing.T, errCh <-chan error) error {
-	t.Helper()
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-time.After(signalTestHangGuard):
-		t.Fatal("ForceFlush did not return")
-		return nil
-	}
-}
-
 // TestProviderShutdownCancelsAFlushBlockedPastTheBound holds a flush's export
 // until its context ends, a context that outlives the shutdown bound. The trace
 // and logger rows fail without the cancel: the SDK waits for the flush, the bound
@@ -338,19 +338,15 @@ func TestProviderShutdownCancelsAFlushBlockedPastTheBound(t *testing.T) {
 
 			emit()
 			flushed := startFlush(flushCtx, p)
-			select {
-			case <-b.entered:
-			case <-time.After(signalTestHangGuard):
-				t.Fatal("the flush never reached the exporter")
-			}
+			awaitEntry(t, b.entered, "the flush never reached the exporter")
 			emit()
 
 			require.NoError(t, shutdownWithinGuard(context.Background(), t, p))
 
-			flushErr := flushResult(t, flushed)
+			flushErr := resultWithinGuard(t, flushed, "ForceFlush")
 			require.ErrorIs(t, flushErr, context.Canceled)
 			assert.True(t, b.shutdown.Load(), "the exporter must be shut down")
-			assert.Equal(t, int64(1), b.exported.Load(), "the item queued after the flush began must be exported")
+			assert.Equal(t, 1, b.Count(), "the item queued after the flush began must be exported")
 		})
 	}
 }
@@ -397,17 +393,13 @@ func TestProviderShutdownCancelsEveryFlushInFlight(t *testing.T) {
 		results[i] = startFlush(flushCtx, p)
 	}
 	for range flushes {
-		select {
-		case <-sp.entered:
-		case <-time.After(signalTestHangGuard):
-			t.Fatal("a flush never reached the span processor")
-		}
+		awaitEntry(t, sp.entered, "a flush never reached the span processor")
 	}
 
 	require.NoError(t, shutdownWithinGuard(context.Background(), t, p))
 
 	for i, errCh := range results {
-		err := flushResult(t, errCh)
+		err := resultWithinGuard(t, errCh, "ForceFlush")
 		require.ErrorIs(t, err, context.Canceled, "flush %d", i)
 		require.ErrorIs(t, err, errFlushSuperseded, "flush %d", i)
 	}
@@ -447,7 +439,7 @@ func TestProviderForceFlushOnceShutdownBeganReturnsAtOnce(t *testing.T) {
 				t.Cleanup(func() { close(release) })
 			}
 
-			err := flushResult(t, startFlush(context.Background(), p))
+			err := resultWithinGuard(t, startFlush(context.Background(), p), "ForceFlush")
 
 			require.ErrorIs(t, err, errFlushSuperseded)
 			require.ErrorIs(t, err, context.Canceled)
@@ -477,8 +469,8 @@ func TestProviderForceFlushRacingShutdown(t *testing.T) {
 		}()
 		close(start)
 
-		require.NoError(t, flushResult(t, shutdown))
-		require.ErrorIs(t, flushResult(t, flushed), errFlushSuperseded)
+		require.NoError(t, resultWithinGuard(t, shutdown, "Shutdown"))
+		require.ErrorIs(t, resultWithinGuard(t, flushed, "ForceFlush"), errFlushSuperseded)
 		assert.True(t, sp.shutdown.Load(), "the span processor must be shut down")
 		cancelFlush()
 	}
