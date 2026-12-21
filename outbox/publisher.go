@@ -88,7 +88,6 @@ func (p *outboxPublisher) Publish(ctx context.Context, tx dbtypes.Tx, event *app
 	}
 
 	record := &Record{
-		ID:          uuid.New().String(),
 		EventType:   event.EventType,
 		AggregateID: event.AggregateID,
 		Payload:     payload,
@@ -107,11 +106,23 @@ func (p *outboxPublisher) Publish(ctx context.Context, tx dbtypes.Tx, event *app
 		record.RoutingKey = routingKey
 	}
 
-	if err := p.store.Insert(ctx, tx, record); err != nil {
+	if err := p.insert(ctx, tx, stamp, record, event.DedupKey); err != nil {
 		return "", err
 	}
 
 	return record.ID, nil
+}
+
+// insert assigns the record's ID and writes it. An unkeyed event keeps a random ID and
+// the plain insert; a keyed one takes the ID derived from its resolved destination and
+// the idempotent insert, so a duplicate writes nothing and returns the same ID.
+func (p *outboxPublisher) insert(ctx context.Context, tx dbtypes.Tx, stamp string, record *Record, key string) error {
+	if key == "" {
+		record.ID = uuid.New().String()
+		return p.store.Insert(ctx, tx, record)
+	}
+	record.ID = dedupEventID(stamp, record, key)
+	return insertKeyed(ctx, p.store, tx, record)
 }
 
 // validateEvent judges what the caller supplied, before anything is resolved and

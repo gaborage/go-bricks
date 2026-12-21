@@ -3387,6 +3387,27 @@ the framework, and a failed startup no longer leaks a provider.
 
 ---
 
+### [ADR-195: A Keyed Outbox Event Takes a Derived, Idempotent ID](adr_195_outbox_caller_dedup_key.md)
+
+**Date:** 2026-12-20 | **Status:** Accepted | **Breaking:** compile-time only; `app.OutboxEvent` gains `DedupKey`, so an unkeyed `app.OutboxEvent{...}` literal stops compiling
+
+`Publish` gave every row a random UUID, so a producer whose input is retried wrote a second row
+under a new id each time and every consumer saw two events. `app.OutboxEvent` gains `DedupKey`:
+any string, which the framework turns into a version-5 UUID over the lane, the tenant stamp, the
+event type, the resolved destination and the key, each length-prefixed, under a fixed namespace.
+A keyed row is written by an insert that skips an id already in the ledger and leaves the
+caller's transaction usable (`ON CONFLICT DO NOTHING` on PostgreSQL, ORA-00001 caught on
+Oracle), so a duplicate writes nothing and returns the same id with a nil error, whatever the
+existing row's status; under SERIALIZABLE a concurrent duplicate returns an error and a retry in
+a new transaction skips it. The id leaves out the aggregate and the producing service, so a key
+names one event. `outbox.Store` and `outbox.Record` do not change. An unkeyed event keeps
+the random id and the plain insert. See [migrations.md](migrations.md) `[C76.4]`.
+
+**Key Benefits:** a retried producer publishes once per key, and consumers deduplicate the retry
+on the event id they already use.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4228,7 +4249,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-194) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-195) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 
