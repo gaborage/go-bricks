@@ -1,0 +1,53 @@
+//revive:disable-next-line:var-naming // Package name "types" avoids circular imports.
+package types
+
+import "fmt"
+
+// UpsertOption configures one BuildUpsert call. Build one with
+// WithConflictPredicate; a BuildUpsert implementation reads the set through
+// ResolveUpsertOptions.
+type UpsertOption func(*UpsertOptions)
+
+// UpsertOptions is the option set a BuildUpsert call resolved.
+type UpsertOptions struct {
+	conflictPredicate     Filter
+	conflictPredicateSets int
+}
+
+// WithConflictPredicate gives the upsert's conflict target a predicate, so it
+// can name a partial unique index: PostgreSQL renders it as
+// ON CONFLICT (cols) WHERE <predicate>. Only a predicate that binds no value is
+// accepted (Null, NotNull, And/Or/Not of those, an argument-free Raw); Oracle
+// accepts only NotNull on the single conflict column and renders nothing for it
+// (ADR-196).
+func WithConflictPredicate(predicate Filter) UpsertOption {
+	return func(o *UpsertOptions) {
+		o.conflictPredicate = predicate
+		o.conflictPredicateSets++
+	}
+}
+
+// ResolveUpsertOptions applies opts and returns the resolved set. A nil option,
+// a nil conflict predicate, or the conflict predicate given more than once is
+// refused with ErrUpsertInvalidOption.
+func ResolveUpsertOptions(opts ...UpsertOption) (UpsertOptions, error) {
+	var resolved UpsertOptions
+	for i, opt := range opts {
+		if opt == nil {
+			return UpsertOptions{}, fmt.Errorf("%w: option %d is nil", ErrUpsertInvalidOption, i+1)
+		}
+		opt(&resolved)
+	}
+	if resolved.conflictPredicateSets > 1 {
+		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate given %d times", ErrUpsertInvalidOption, resolved.conflictPredicateSets)
+	}
+	if resolved.conflictPredicateSets == 1 && resolved.conflictPredicate == nil {
+		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate is nil", ErrUpsertInvalidOption)
+	}
+	return resolved, nil
+}
+
+// ConflictPredicate returns the conflict-target predicate, or nil when none was given.
+func (o UpsertOptions) ConflictPredicate() Filter {
+	return o.conflictPredicate
+}
