@@ -12,6 +12,7 @@ import (
 	"github.com/gaborage/go-bricks/database/internal/wrapper"
 	"github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/logger"
+	"github.com/gaborage/go-bricks/testing/fixtures"
 )
 
 const (
@@ -65,13 +66,9 @@ type stubConnection struct {
 var _ types.Interface = (*stubConnection)(nil)
 
 func closeSilently(rows *sql.Rows) {
-	if rows == nil {
-		return
+	if rows != nil {
+		_ = rows.Close()
 	}
-	defer func() {
-		_ = recover()
-	}()
-	_ = rows.Close()
 }
 
 func (s *stubConnection) Query(_ context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -82,7 +79,8 @@ func (s *stubConnection) Query(_ context.Context, query string, args ...any) (*s
 	if s.queryErr != nil {
 		return nil, s.queryErr
 	}
-	return new(sql.Rows), nil
+	// Real, closable rows: closing a bare new(sql.Rows) takes a nil-pointer fault.
+	return fixtures.NewMockRows([]string{"n"}, nil), nil
 }
 
 func (s *stubConnection) QueryRow(_ context.Context, query string, args ...any) types.Row {

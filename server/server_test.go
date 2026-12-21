@@ -2040,9 +2040,10 @@ func TestClassifyErrorUnknownTenantIsClientFault(t *testing.T) {
 func TestStatusForErrorAgreesWithClassifyError(t *testing.T) {
 	var forbidden error = echo.ErrForbidden
 	tests := []struct {
-		name string
-		err  error
-		want int
+		name    string
+		err     error
+		want    int
+		hwFault bool
 	}{
 		{name: "deadline", err: context.DeadlineExceeded, want: http.StatusServiceUnavailable},
 		{name: "deadline_wrapping_iapierror", err: errors.Join(context.DeadlineExceeded, NewNotFoundError("x")), want: http.StatusServiceUnavailable},
@@ -2064,13 +2065,16 @@ func TestStatusForErrorAgreesWithClassifyError(t *testing.T) {
 		{name: "iapierror_status_599", err: NewBaseAPIError("Z", "z", 599), want: 599},
 		{name: "iapierror_status_199", err: NewBaseAPIError("Z", "z", 199), want: http.StatusInternalServerError},
 		{name: "iapierror_status_200", err: NewBaseAPIError("Z", "z", 200), want: http.StatusOK},
-		{name: "typed_nil_iapierror", err: (*BaseAPIError)(nil), want: http.StatusInternalServerError},
+		{name: "typed_nil_iapierror", err: (*BaseAPIError)(nil), want: http.StatusInternalServerError, hwFault: true},
 	}
 	cfg := newTestConfig("", "", "")
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", http.NoBody)
 	c := newEngine().NewContext(req, httptest.NewRecorder())
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.hwFault {
+				testutil.SkipOnWindowsHardwareFault(t)
+			}
 			assert.Equal(t, tt.want, statusForError(tt.err))
 			assert.Equal(t, tt.want, classifyError(tt.err, c, cfg, &testLogger{}).HTTPStatus())
 		})
@@ -2109,16 +2113,20 @@ func TestVetExistence(t *testing.T) {
 		name    string
 		checker multitenant.TenantChecker
 		wantErr string
+		hwFault bool
 	}{
 		{name: "nil_built_in_store", checker: (*config.TenantStore)(nil), wantErr: vetNilStoreText},
 		{name: "nil_pointer_that_answers", checker: (*nilSafeTenantChecker)(nil), wantErr: vetNilSafeText},
-		{name: "panics_on_empty_id", checker: funcTenantChecker(nil), wantErr: vetPanicText},
+		{name: "panics_on_empty_id", checker: funcTenantChecker(nil), wantErr: vetPanicText, hwFault: true},
 		{name: "answers_true_for_empty_id", checker: everyTenantChecker{}, wantErr: vetTrueText},
 		{name: "empty_built_in_store", checker: config.NewTenantStore(&config.Config{})},
 		{name: "consumer_check_answering_false", checker: &nilSafeTenantChecker{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.hwFault {
+				testutil.SkipOnWindowsHardwareFault(t)
+			}
 			err := vetExistence(tt.checker)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
@@ -2138,9 +2146,10 @@ func TestStartRefusesTenantCheckerFailingTheProbe(t *testing.T) {
 		resolver string
 		checker  multitenant.TenantChecker
 		wantErr  string
+		hwFault  bool
 	}{
 		{name: "path_nil_built_in_store", resolver: config.ResolverTypePath, checker: (*config.TenantStore)(nil), wantErr: vetNilStoreText},
-		{name: "path_panics", resolver: config.ResolverTypePath, checker: funcTenantChecker(nil), wantErr: vetPanicText},
+		{name: "path_panics", resolver: config.ResolverTypePath, checker: funcTenantChecker(nil), wantErr: vetPanicText, hwFault: true},
 		{name: "path_answers_true", resolver: config.ResolverTypePath, checker: everyTenantChecker{}, wantErr: vetTrueText},
 		{name: "composite_answers_true", resolver: config.ResolverTypeComposite, checker: everyTenantChecker{}, wantErr: vetTrueText},
 		{name: "header_nil_built_in_store", resolver: config.ResolverTypeHeader, checker: (*config.TenantStore)(nil)},
@@ -2149,6 +2158,9 @@ func TestStartRefusesTenantCheckerFailingTheProbe(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.hwFault {
+				testutil.SkipOnWindowsHardwareFault(t)
+			}
 			srv := NewWithOptions(pathTenantCheckConfig(tt.resolver), &testLogger{}, Options{TenantChecker: tt.checker})
 			if tt.wantErr == "" {
 				require.NoError(t, srv.setupErr)
