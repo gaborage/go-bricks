@@ -154,9 +154,9 @@ func (e *testLogEvent) Dur(key string, _ time.Duration) logger.LogEvent {
 	return e
 }
 
-func (e *testLogEvent) Interface(key string, _ any) logger.LogEvent {
-	e.fields = append(e.fields, key)
-	return e
+// Interface records the value as a structured logger renders it, so a needle scan reads it.
+func (e *testLogEvent) Interface(key string, val any) logger.LogEvent {
+	return e.Str(key, testutil.LogValueText(val))
 }
 
 func (e *testLogEvent) Bytes(key string, val []byte) logger.LogEvent {
