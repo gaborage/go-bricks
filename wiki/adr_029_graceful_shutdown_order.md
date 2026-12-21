@@ -3,6 +3,23 @@
 **Status:** Accepted
 **Date:** 2026-06-10
 
+> **Amended (2026-12-20, the shutdown supersedes a flush in flight):** the first
+> `Provider.Shutdown` call cancels every `Provider.ForceFlush` still in flight before it shuts the
+> signals down, and a `ForceFlush` that starts once `Shutdown` has begun returns at once without
+> reaching a signal; both return an error matching `context.Canceled`, even while the flush's own
+> context is alive, and so does a flush that `Shutdown` cancels after its signals have returned
+> but before it has returned itself. Admitting a flush and starting the shutdown are atomic with respect to each
+> other, so no flush is admitted after the cancel, and concurrent flushes still run concurrently.
+> Before, the pinned SDK's trace and logger providers waited for a flush in flight inside the
+> shutdown bound; a flush that outlasted it made `Shutdown` return `context deadline exceeded`
+> without shutting their processors and exporters down, and a later call could not finish the
+> job, since each SDK provider was already marked shut down. The meter provider never waited.
+> Accepted cost: the batch a canceled flush was exporting can be lost, even when the flush would
+> have finished inside the bound, and it is not retried; telemetry still queued is exported by
+> the shutdown's own final drain. Not breaking: no signature changes, and a flush that finishes
+> before the shutdown starts is unaffected. The App makes no `ForceFlush` call, so phase 4 is
+> unchanged. See [observability.md](observability.md#export-timeouts) and #2499.
+>
 > **Amended (2026-12-09, the observability phase is bounded — breaking):** phase 4 makes one
 > `Provider.Shutdown` call; the separate `ForceFlush` is gone, because `Shutdown` exports what is
 > pending. `Provider.Shutdown` bounds itself by `observability.shutdown.timeout` (5s by default):

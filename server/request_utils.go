@@ -33,7 +33,7 @@ func validateTraceState(ts string) string {
 }
 
 // RequestIDMiddleware reads the inbound X-Request-ID header, validates it
-// against requestIDPattern, and sets the response header to either the
+// with trace.ValidateRequestID, and sets the response header to either the
 // validated value or a freshly generated UUID. It MUST replace Echo's
 // stock middleware.RequestID() because that middleware echoes the inbound
 // header verbatim with no validation, which:

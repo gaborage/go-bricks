@@ -24,6 +24,7 @@ import (
 	"github.com/gaborage/go-bricks/config"
 	"github.com/gaborage/go-bricks/internal/actionline"
 	"github.com/gaborage/go-bricks/internal/racedetect"
+	"github.com/gaborage/go-bricks/internal/testutil"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/multitenant"
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
@@ -1749,6 +1750,7 @@ func TestAccessLogStatusMatchesTheWire(t *testing.T) {
 		wantLevel string
 		wantPanic bool
 		gzip      bool
+		hwFault   bool
 	}{
 		{name: "raw_panic", path: "/raw/panic", wantCode: 500, wantLevel: logger.LevelError, wantPanic: true},
 		{name: "typed_panic", path: "/typed/panic", wantCode: 500, wantLevel: logger.LevelError, wantPanic: true},
@@ -1774,13 +1776,16 @@ func TestAccessLogStatusMatchesTheWire(t *testing.T) {
 		{name: "iapierror_status_0", path: "/raw/iapierror-status-0", wantCode: 500, wantLevel: logger.LevelError},
 		{name: "iapierror_status_42", path: "/raw/iapierror-status-42", wantCode: 500, wantLevel: logger.LevelError},
 		{name: "iapierror_status_1000", path: "/raw/iapierror-status-1000", wantCode: 500, wantLevel: logger.LevelError},
-		{name: "typed_nil_iapierror", path: "/raw/typed-nil-iapierror", wantCode: 500, wantLevel: logger.LevelError},
+		{name: "typed_nil_iapierror", path: "/raw/typed-nil-iapierror", wantCode: 500, wantLevel: logger.LevelError, hwFault: true},
 	}
 
 	for _, observability := range []bool{false, true} {
 		t.Run("observability_"+strconv.FormatBool(observability), func(t *testing.T) {
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					if tt.hwFault {
+						testutil.SkipOnWindowsHardwareFault(t)
+					}
 					log := &testLogger{}
 					srv := newAccessLogServer(t, log, observability)
 

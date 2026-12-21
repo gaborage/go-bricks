@@ -243,21 +243,31 @@ The handler and the consumer log the same `correlation_id`, unless the event's o
 `Headers` pre-set a valid `traceparent`, which brings its own id
 ([ADR-189](adr_189_published_messages_keep_the_request_id.md)).
 
-This requires capture at two points, because the relay runs as a *detached*
-scheduled job whose context carries no inbound trace:
+This requires capture at two points, because the relay runs as a separate
+scheduled job whose context carries only its own run's id:
 
 1. **`Publish` captures** the trace context from the publish `ctx` into the row's
-   `headers` column — the only point where the originating request context is
-   still live. Untraced publishes (background jobs with no trace in context) are
-   left untouched and persist no synthetic trace headers.
+   `headers` column — the only point where the originating context is still
+   live. A context with neither an id nor a `traceparent` adds no trace headers:
+   the row stores only what the event's own `Headers` supply, a `traceparent` or
+   `X-Request-ID` among them included. Supply those as strings: the column is JSON,
+   so a `[]byte` value is stored as base64 and the relay does not read it back as
+   the id. A scheduled job's context carries its run's id
+   ([scheduler.md](scheduler.md#correlation-id)), so an event a job publishes
+   stores that id and a generated `traceparent`.
 2. **The relay rehydrates** that trace context from the persisted headers into the
    context it republishes with, so the AMQP `CorrelationId` (surfaced by the
    consumer's failure-path log and the consume span) carries the originating id
    and the re-injected `traceparent` the originating trace, rather than freshly
-   generated ones.
+   generated ones. The relay never lends its own run's id to a row: a row stored
+   without trace headers ships with a fresh id of its own, on both lanes, as
+   before.
 
 No application code is required — capture/rehydration is automatic. Custom
-`Headers` you set on the event are preserved alongside the trace keys.
+`Headers` you set on the event are preserved alongside the trace keys, except an
+`X-Request-ID` set without a valid `traceparent` beside it: a publish context
+that carries an id (a request's, or a scheduled job's run) replaces it with that
+id, as a direct publish does. Set a valid `traceparent` beside it to keep it.
 
 ## Retry & Dead-Lettering
 

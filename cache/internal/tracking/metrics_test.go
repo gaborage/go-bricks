@@ -13,6 +13,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/gaborage/go-bricks/internal/otelbind/bindtest"
 	"github.com/gaborage/go-bricks/multitenant"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
@@ -23,7 +24,6 @@ const (
 
 func setupTestMeterProvider(t *testing.T) *sdkmetric.ManualReader {
 	t.Helper()
-	ResetForTesting()
 
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -44,7 +44,6 @@ func setupTestMeterProvider(t *testing.T) *sdkmetric.ManualReader {
 		// Leaving it running costs nothing: a ManualReader has no exporter and no
 		// background goroutine, so an unread provider is inert rather than leaky.
 		otel.SetMeterProvider(prev)
-		ResetForTesting()
 	})
 
 	return reader
@@ -242,20 +241,6 @@ func TestRegisterManagerMetrics(t *testing.T) {
 	assert.Equal(t, int64(1), foundMetrics[metricCacheManagerErrors])
 }
 
-func TestEnsureCacheMeterInitializedMarksMetricsInited(t *testing.T) {
-	inited := func() bool {
-		meterInitMu.Lock()
-		defer meterInitMu.Unlock()
-		return metricsInited
-	}
-
-	ResetForTesting()
-	assert.False(t, inited(), "should not be initialized after reset")
-
-	ensureCacheMeterInitialized()
-	assert.True(t, inited(), "should be initialized after ensureCacheMeterInitialized")
-}
-
 func TestNonGetOperationsDoNotRecordHitMiss(t *testing.T) {
 	reader := setupTestMeterProvider(t)
 
@@ -360,4 +345,58 @@ func TestRecordCacheFill(t *testing.T) {
 			t.Fatalf("unexpected role %q", role.AsString())
 		}
 	}
+}
+
+func TestRecordCacheOperationFollowsProviderSwap(t *testing.T) {
+	sw := bindtest.NewMeterSwap(t)
+	record := func() {
+		RecordCacheOperation(context.Background(), OpGet, time.Millisecond, true, nil, "")
+		RecordCacheFill(context.Background(), FillLeader, time.Millisecond, nil)
+	}
+
+	record()
+	assertCacheRecorded(t, sw.First.Collect(t))
+
+	sw.Swap(t)
+	record()
+	assertCacheRecorded(t, sw.Second.Collect(t))
+}
+
+func assertCacheRecorded(t *testing.T, rm metricdata.ResourceMetrics) {
+	t.Helper()
+	assert.Equal(t, int64(1), sumCounterValue(t, rm, metricCacheHit))
+	for _, name := range []string{metricCacheOperationDuration, metricCacheFillDuration} {
+		count, err := obtest.GetMetricHistogramCount(rm, name)
+		require.NoError(t, err, name)
+		assert.Equal(t, uint64(1), count, name)
+	}
+}
+
+// A manager registered after the swap reports to the second provider; one
+// registered before it stays with the first, so the second sees only the later
+// manager.
+func TestRegisterManagerMetricsBindsAtRegistration(t *testing.T) {
+	sw := bindtest.NewMeterSwap(t)
+	stats := func() ManagerMetricsStats { return ManagerMetricsStats{ActiveCaches: 1} }
+
+	t.Cleanup(RegisterManagerMetrics(stats, "first-pool"))
+	assert.Equal(t, []string{"first-pool"}, activeCachePools(t, sw.First.Collect(t)))
+
+	sw.Swap(t)
+	t.Cleanup(RegisterManagerMetrics(stats, "second-pool"))
+	assert.Equal(t, []string{"second-pool"}, activeCachePools(t, sw.Second.Collect(t)))
+}
+
+func activeCachePools(t *testing.T, rm metricdata.ResourceMetrics) []string {
+	t.Helper()
+	m := obtest.FindMetric(rm, metricCacheManagerActiveCaches)
+	require.NotNil(t, m)
+	sum, ok := m.Data.(metricdata.Sum[int64])
+	require.True(t, ok)
+	pools := make([]string, 0, len(sum.DataPoints))
+	for _, dp := range sum.DataPoints {
+		pool, _ := dp.Attributes.Value(attrPoolName)
+		pools = append(pools, pool.AsString())
+	}
+	return pools
 }

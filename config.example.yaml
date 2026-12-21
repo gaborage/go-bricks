@@ -83,6 +83,11 @@ database:
       # exported with the logs when OTLP log export is on — on cardholder
       # tables that is the PAN. Values are positional, so
       # log.sensitivefields cannot mask them. Enable only in development.
+      # Outside development startup WARNs for the root database, each
+      # databases.<name> and (one line) the static multitenant.tenants
+      # entries served by the built-in store; any
+      # Options.ResourceSource, even config.NewTenantStore, is not
+      # covered (wiki/database.md).
       parameters: false
       max: 1000
 
