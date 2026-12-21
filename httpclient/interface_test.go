@@ -3,8 +3,10 @@ package httpclient
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -223,4 +225,52 @@ func TestTraceIDInterceptorIntegration(t *testing.T) {
 		// Should use the trace ID from context
 		assert.Equal(t, "w3c-trace-123", req.Header.Get("X-W3C-Trace"))
 	})
+}
+
+func TestTraceIDInterceptorsRefuseWhatTheHeaderCannotCarry(t *testing.T) {
+	interceptors := []struct {
+		name        string
+		header      string
+		interceptor RequestInterceptor
+	}{
+		{name: "default", header: gobrickstrace.HeaderXRequestID, interceptor: NewTraceIDInterceptor()},
+		{name: "for_lowercase_request_id", header: "x-request-id", interceptor: NewTraceIDInterceptorFor("x-request-id")},
+		{name: "for_custom", header: "X-Amzn-Trace-Id", interceptor: NewTraceIDInterceptorFor("X-Amzn-Trace-Id")},
+	}
+	ids := []struct {
+		name         string
+		id           string
+		keptByCustom bool
+		keptByReqID  bool
+	}{
+		{name: "valid", id: "ctx-ok", keptByCustom: true, keptByReqID: true},
+		{name: "vendor", id: "Root=1-67891233-abcdef012345678912345678", keptByCustom: true},
+		{name: "too_long", id: strings.Repeat("a", 129), keptByCustom: true},
+		{name: "outside_charset", id: "bad id.x", keptByCustom: true},
+		{name: "crlf", id: "rid\r\nX-Evil: 1"},
+	}
+
+	for _, ic := range interceptors {
+		for _, tt := range ids {
+			t.Run(ic.name+"_"+tt.name, func(t *testing.T) {
+				req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, testExampleURL, http.NoBody)
+				require.NoError(t, err)
+
+				require.NoError(t, ic.interceptor(gobrickstrace.WithTraceID(context.Background(), tt.id), req))
+
+				got := req.Header.Get(ic.header)
+				kept := tt.keptByReqID
+				if ic.name == "for_custom" {
+					kept = tt.keptByCustom
+				}
+				if kept {
+					assert.Equal(t, tt.id, got)
+					return
+				}
+				_, err = uuid.Parse(got)
+				require.NoError(t, err, "a refused id is replaced by a fresh UUID, got %q", got)
+				assert.Len(t, got, 36)
+			})
+		}
+	}
 }

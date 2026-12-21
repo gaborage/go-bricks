@@ -3,6 +3,7 @@ package httpclient
 import (
 	"context"
 	nethttp "net/http"
+	"strings"
 	"time"
 
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
@@ -65,11 +66,16 @@ type Config struct {
 	LogPayloads bool
 	// MaxPayloadLogBytes caps the number of body bytes logged when LogPayloads is enabled
 	MaxPayloadLogBytes int
-	// TraceIDHeader configures the header name used for trace ID propagation (default: X-Request-ID)
+	// TraceIDHeader configures the header name used for trace ID propagation (default: X-Request-ID).
+	// Under X-Request-ID (any case) the client sends only an id trace.ValidateRequestID accepts;
+	// under any other header it sends any id without a control byte, so vendor formats pass.
+	// A value the caller sets through Request.Headers or DefaultHeaders is sent as it is.
 	TraceIDHeader string
-	// NewTraceID generates a new trace ID when none is present (default: uuid)
+	// NewTraceID generates a trace ID when the extractor yields none the header accepts
+	// (default: uuid). A result the header refuses is replaced by a fresh UUID, never truncated.
 	NewTraceID func() string
-	// TraceIDExtractor allows advanced extraction of a trace ID from context; return ok=false to fallback to generator
+	// TraceIDExtractor allows advanced extraction of a trace ID from context; return ok=false,
+	// or an id the header refuses (see TraceIDHeader), to fall back to the generator.
 	TraceIDExtractor func(_ context.Context) (traceID string, ok bool)
 	// EnableW3CTrace enables W3C Trace Context (traceparent/tracestate) propagation and generation
 	EnableW3CTrace bool
@@ -82,24 +88,37 @@ type Config struct {
 // NewTraceIDInterceptor creates a request interceptor that adds trace ID headers
 // This provides an alternative approach for users who want explicit control
 func NewTraceIDInterceptor() RequestInterceptor {
-	return func(ctx context.Context, req *nethttp.Request) error {
-		if req.Header.Get(gobrickstrace.HeaderXRequestID) == "" {
-			traceID := gobrickstrace.EnsureTraceID(ctx)
-			req.Header.Set(gobrickstrace.HeaderXRequestID, traceID)
-		}
-		return nil
-	}
+	return NewTraceIDInterceptorFor(gobrickstrace.HeaderXRequestID)
 }
 
-// NewTraceIDInterceptorFor creates an interceptor that uses a custom header name
+// NewTraceIDInterceptorFor creates an interceptor that uses a custom header name. It sends the
+// context's trace ID when the header accepts it (see Config.TraceIDHeader), otherwise a fresh UUID.
 func NewTraceIDInterceptorFor(header string) RequestInterceptor {
 	if header == "" {
 		header = gobrickstrace.HeaderXRequestID
 	}
 	return func(ctx context.Context, req *nethttp.Request) error {
 		if req.Header.Get(header) == "" {
-			req.Header.Set(header, gobrickstrace.EnsureTraceID(ctx))
+			id, _ := gobrickstrace.IDFromContext(ctx)
+			if id = outboundTraceID(header, id); id == "" {
+				id = gobrickstrace.EnsureTraceID(context.Background())
+			}
+			req.Header.Set(header, id)
 		}
 		return nil
 	}
+}
+
+// outboundTraceID returns id when the client may send it under header, otherwise "".
+// X-Request-ID answers to the one request-id grammar every other door applies (ADR-070);
+// a custom header carries vendor formats that grammar refuses, so only a control byte,
+// which net/http would refuse to send, disqualifies the id there.
+func outboundTraceID(header, id string) string {
+	if strings.EqualFold(header, gobrickstrace.HeaderXRequestID) {
+		return gobrickstrace.ValidateRequestID(id)
+	}
+	if strings.ContainsFunc(id, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return ""
+	}
+	return id
 }
