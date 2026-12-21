@@ -1846,7 +1846,7 @@ func TestIsNilValue(t *testing.T) {
 		{name: "nil_func", value: (func())(nil), want: true},
 		{name: "nil_map", value: map[string]any(nil), want: true},
 		{name: "nil_slice", value: []any(nil), want: true},
-		{name: "nil_chan", value: (chan any)(nil), want: true},
+		{name: "nil_chan", value: chan any(nil), want: true},
 		{name: "untyped_nil", value: nil, want: false},
 		{name: "pointer", value: new(int), want: false},
 		{name: "func", value: func() {}, want: false},
