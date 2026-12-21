@@ -20,7 +20,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/logger"
-	pipeline "github.com/gaborage/go-bricks/messaging/internal/delivery"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
@@ -38,13 +37,11 @@ func setupTestTracing(t *testing.T) (exporter *tracetest.InMemoryExporter, clean
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	pipeline.ResetTracerForTesting() // the delivery pipeline caches its tracer; bind it to tp
 
 	cleanup = func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetTracerProvider(originalTP)
 		otel.SetTextMapPropagator(originalPropagator)
-		pipeline.ResetTracerForTesting()
 	}
 
 	return exporter, cleanup
