@@ -105,6 +105,16 @@ provider shuts down.
 calling `App.Shutdown`, so the provider and managers are released only if the caller shuts the
 App down. That path is out of scope here.
 
+**Amendment (2026-12-20, #2543).** The database, AMQP, cache and HTTP client meters, and the
+messaging receive-span and HTTP client tracers, no longer bind once per process: each re-binds
+when a different global provider is installed, so a retried `app.New` or a second App reports
+through the provider installed last. The database connection-pool and cache-manager metrics
+are the exception: they report through callbacks, gauges and observable counters alike (for
+example `db.client.connection.wait_count` and `cache.manager.evictions`), and each stays on
+the provider installed when it was registered. A published provider is still left running
+after a later abort: the globals reference it until another provider is installed, and otel's
+default delegate forwards to it for the rest of the process when it was the first one installed.
+
 ## References
 
 - `app/bootstrap.go`: `startTelemetry`, `dependencies`, `coreComponents`

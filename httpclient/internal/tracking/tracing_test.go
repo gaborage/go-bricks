@@ -12,21 +12,20 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/gaborage/go-bricks/internal/otelbind/bindtest"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
 // setupTestTraceProvider installs a test trace provider as the global tracer
-// provider, resets the package tracer cache, and returns the provider + a
-// cleanup that restores the previous global and resets the cache again.
+// provider and returns the provider + a cleanup that restores the previous
+// global.
 func setupTestTraceProvider(t *testing.T) (tp *obtest.TestTraceProvider, cleanup func()) {
 	t.Helper()
 	tp = obtest.NewTestTraceProvider()
 	original := otel.GetTracerProvider()
 	otel.SetTracerProvider(tp.TracerProvider)
-	ResetTracerForTesting()
 	return tp, func() {
 		otel.SetTracerProvider(original)
-		ResetTracerForTesting()
 	}
 }
 
@@ -328,10 +327,8 @@ func TestEndHTTPClientSpanResponseBytes(t *testing.T) {
 func TestStartHTTPClientSpanNoopProviderReturnsNonRecording(t *testing.T) {
 	original := otel.GetTracerProvider()
 	otel.SetTracerProvider(tracenoop.NewTracerProvider())
-	ResetTracerForTesting()
 	defer func() {
 		otel.SetTracerProvider(original)
-		ResetTracerForTesting()
 	}()
 
 	u := mustParseURL("https://api.example.com/foo")
@@ -508,4 +505,18 @@ func TestEndHTTPClientSpanFiveHundredRangeBoundaries(t *testing.T) {
 			assert.Equal(t, tt.wantDesc, got.Status.Description)
 		})
 	}
+}
+
+func TestStartHTTPClientSpanFollowsProviderSwap(t *testing.T) {
+	sw := bindtest.NewTracerSwap(t)
+	u := mustParseURL("https://api.example.com/foo")
+
+	_, span := StartHTTPClientSpan(context.Background(), &HTTPSpanInfo{Method: "GET", URL: u})
+	EndHTTPClientSpan(span, 200, "", 0, nil)
+	assert.Len(t, sw.First.Exporter.GetSpans(), 1)
+
+	sw.Swap(t)
+	_, span = StartHTTPClientSpan(context.Background(), &HTTPSpanInfo{Method: "GET", URL: u})
+	EndHTTPClientSpan(span, 200, "", 0, nil)
+	assert.Len(t, sw.Second.Exporter.GetSpans(), 1)
 }

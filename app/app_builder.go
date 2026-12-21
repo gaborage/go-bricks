@@ -599,8 +599,9 @@ func (b *Builder) buildLogger() logger.Logger {
 // The managers close first, while the enhanced logger still exports, the reverse of
 // App.Shutdown (ADR-029), which has no failure to report. A bundle exists only once
 // ResolveDependencies has published the provider, and a published provider is left running, as
-// it always was: the globals and the meters bound through them reference it, so shutting it down
-// would silence them for the rest of the process (ADR-194). An abort before or inside
+// it always was: the globals reference it until another provider is installed, and otel's default
+// delegate forwards to it for the rest of the process when it was the first one, so shutting it
+// down would silence whatever still records through them (ADR-194). An abort before or inside
 // dependencies (which closes its own partial set, closeManagersOnDependencyError) has no bundle
 // and an unpublished provider, which is shut down; before telemetry starts there is neither.
 func (b *Builder) closeStartupResources() {
