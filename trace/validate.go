@@ -12,17 +12,17 @@ import "regexp"
 // (ADR-070).
 const MaxTraceStateBytes = 512
 
-// requestIDPattern matches a safe X-Request-ID value: ASCII alphanumerics,
-// underscores, and hyphens, length 1..128. Caller-supplied values that fail
-// this match are discarded — they flow into log envelopes, AMQP CorrelationId,
-// JOSE failure records, and rate-limit error bodies, so an attacker who can set
-// the header could poison logs or, over 255 bytes, tear down the shared AMQP
-// connection every publisher in the process uses.
+// maxRequestIDBytes bounds a safe X-Request-ID value: 1..128 bytes, each an
+// ASCII alphanumeric, underscore, or hyphen (isRequestIDByte). Caller-supplied
+// values outside that grammar are discarded — they flow into log envelopes,
+// AMQP CorrelationId, JOSE failure records, and rate-limit error bodies, so an
+// attacker who can set the header could poison logs or, over 255 bytes, tear
+// down the shared AMQP connection every publisher in the process uses.
 //
 // The bound is byte-for-byte the one server has always applied to inbound HTTP;
 // this moves it down so every door gets it, including the ones that have no
 // door of their own yet.
-var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+const maxRequestIDBytes = 128
 
 // traceParentPattern is the W3C traceparent grammar: two hex version digits, a
 // 32-hex-digit trace-id, a 16-hex-digit parent-id, two hex flag digits, and — for
@@ -63,10 +63,20 @@ const MaxTraceParentBytes = 255
 // silently forges correlation by mapping distinct upstream ids onto one, which
 // is why W3C, OpenTelemetry and Heroku all independently refuse it.
 func ValidateRequestID(id string) string {
-	if requestIDPattern.MatchString(id) {
-		return id
+	// Length first: an oversized id is refused before any byte is read.
+	if len(id) > maxRequestIDBytes {
+		return ""
 	}
-	return ""
+	for i := range len(id) {
+		if !isRequestIDByte(id[i]) {
+			return ""
+		}
+	}
+	return id
+}
+
+func isRequestIDByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || c == '-'
 }
 
 // traceStatePattern is printable ASCII, nothing more. It is NOT the tracestate

@@ -104,7 +104,7 @@ func setupTestServerWithTracing(t *testing.T) (*echo.Echo, *tracetest.InMemoryEx
 
 // installTestTracerProvider installs a synchronous in-memory tracer provider and the W3C
 // propagator globally for the test, restoring the originals on cleanup.
-func installTestTracerProvider(t *testing.T) *tracetest.InMemoryExporter {
+func installTestTracerProvider(t testing.TB) *tracetest.InMemoryExporter {
 	t.Helper()
 
 	// Save original global state to restore after test

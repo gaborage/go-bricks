@@ -67,7 +67,7 @@ func TestClassifyFetchFailureSortsEveryListedFailure(t *testing.T) {
 		{name: "status_204", err: &jwksStatusError{code: 204}, class: fetchFailureConfiguration, stage: fetchStageStatus},
 		{name: "tls_verification_opaque_cause", err: viaTransport(&tls.CertificateVerificationError{Err: errors.New("x509: certificate has expired")}), class: fetchFailureConfiguration, stage: fetchStageTLS},
 		{name: "tls_unknown_authority", err: viaTransport(x509.UnknownAuthorityError{}), class: fetchFailureConfiguration, stage: fetchStageTLS},
-		{name: "tls_hostname_mismatch", err: viaTransport(x509.HostnameError{Host: "idp.test"}), class: fetchFailureConfiguration, stage: fetchStageTLS},
+		{name: "tls_hostname_mismatch", err: viaTransport(x509.HostnameError{Certificate: &x509.Certificate{}, Host: "idp.test"}), class: fetchFailureConfiguration, stage: fetchStageTLS},
 		{name: "tls_certificate_invalid", err: viaTransport(x509.CertificateInvalidError{Reason: x509.Expired}), class: fetchFailureConfiguration, stage: fetchStageTLS},
 		{name: "redirect_refused", err: viaTransport(fmt.Errorf("%w: host does not match the configured endpoint", errJWKSRedirectRefused)), class: fetchFailureConfiguration, stage: fetchStageRedirect},
 		{name: "oversized_body", err: errBodyTooLarge, class: fetchFailureConfiguration, stage: fetchStageOversized},
