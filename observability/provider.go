@@ -650,17 +650,17 @@ func (p *provider) shutdownTimeout() time.Duration {
 // signal and returns at once. Either returns an error matching
 // context.Canceled, even while ctx is alive, and so does a flush that Shutdown
 // cancels after its signals have returned but before it has returned itself.
-func (p *provider) ForceFlush(ctx context.Context) error {
+func (p *provider) ForceFlush(ctx context.Context) (err error) {
 	flushCtx, release, err := p.admitFlush(ctx)
 	if err != nil {
 		return err
 	}
-	defer release()
-	err = runConcurrently(flushCtx, "flush", p.signals(), signalProvider.ForceFlush)
-	if errors.Is(context.Cause(flushCtx), errFlushSuperseded) {
-		return errors.Join(errFlushSuperseded, err)
-	}
-	return err
+	defer func() {
+		if release() {
+			err = errors.Join(errFlushSuperseded, err)
+		}
+	}()
+	return runConcurrently(flushCtx, "flush", p.signals(), signalProvider.ForceFlush)
 }
 
 // errFlushSuperseded is the cause Shutdown cancels a flush in flight with, and
@@ -668,8 +668,10 @@ func (p *provider) ForceFlush(ctx context.Context) error {
 var errFlushSuperseded = fmt.Errorf("observability: flush superseded by shutdown: %w", context.Canceled)
 
 // admitFlush registers a flush that the first Shutdown can cancel, or refuses it
-// once Shutdown has begun. release unregisters the flush and ends its context.
-func (p *provider) admitFlush(ctx context.Context) (flushCtx context.Context, release func(), err error) {
+// once Shutdown has begun. release unregisters the flush and ends its context; it
+// reports whether Shutdown canceled the flush first, read in the same hold as the
+// unregistering, so a cancel cannot land after the answer.
+func (p *provider) admitFlush(ctx context.Context) (flushCtx context.Context, release func() (superseded bool), err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.shutdownDone != nil {
@@ -680,11 +682,13 @@ func (p *provider) admitFlush(ctx context.Context) (flushCtx context.Context, re
 	}
 	flushCtx, cancel := context.WithCancelCause(ctx)
 	p.flushes[flushCtx] = cancel
-	return flushCtx, func() {
+	return flushCtx, func() bool {
 		p.mu.Lock()
 		delete(p.flushes, flushCtx)
+		superseded := errors.Is(context.Cause(flushCtx), errFlushSuperseded)
 		p.mu.Unlock()
 		cancel(nil)
+		return superseded
 	}, nil
 }
 

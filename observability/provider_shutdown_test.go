@@ -493,3 +493,36 @@ func TestProviderForceFlushBeforeShutdownIsUnaffected(t *testing.T) {
 
 	require.NoError(t, p.Shutdown(context.Background()))
 }
+
+// TestProviderForceFlushCanceledAfterItsSignalsReturnedIsSuperseded lands the first
+// Shutdown's cancel after the flush's signals have returned and before the flush has
+// released its registration: the test holds p.mu across that window and cancels the
+// registered flushes as Shutdown does in its hold. The flush still reports
+// errFlushSuperseded.
+func TestProviderForceFlushCanceledAfterItsSignalsReturnedIsSuperseded(t *testing.T) {
+	entered := make(chan struct{})
+	locked := make(chan struct{})
+	var opts signalOptions
+	opts.addFake(t, "trace", func(context.Context) error {
+		close(entered)
+		<-locked
+		return nil
+	})
+	p := opts.provider()
+
+	flushed := startFlush(context.Background(), p)
+	awaitEntry(t, entered, "the flush never reached the signal")
+	p.mu.Lock()
+	close(locked)
+	// Let the flush return from its signals and reach its release, which waits for p.mu.
+	time.Sleep(20 * time.Millisecond)
+	for _, cancelFlush := range p.flushes {
+		cancelFlush(errFlushSuperseded)
+	}
+	p.mu.Unlock()
+
+	err := resultWithinGuard(t, flushed, "ForceFlush")
+
+	require.ErrorIs(t, err, errFlushSuperseded)
+	require.ErrorIs(t, err, context.Canceled)
+}
