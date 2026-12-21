@@ -15,7 +15,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/gaborage/go-bricks/cache"
-	"github.com/gaborage/go-bricks/cache/internal/tracking"
 	"github.com/gaborage/go-bricks/internal/testutil"
 	"github.com/gaborage/go-bricks/logger"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
@@ -1425,19 +1424,16 @@ const (
 	metricManagerErrors       = "cache.manager.errors"
 )
 
-// setupManagerMetricsProvider installs a manual-reader MeterProvider globally and
-// clears the cache tracking package's memoized meter so the next
-// RegisterManagerMetrics call binds to it. Mirrors httpclient/client_test.go:1134.
+// setupManagerMetricsProvider installs a manual-reader MeterProvider globally, so
+// the next RegisterManagerMetrics call binds to it.
 func setupManagerMetricsProvider(t *testing.T) *obtest.TestMeterProvider {
 	t.Helper()
 	prev := otel.GetMeterProvider()
 	mp := obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
-	tracking.ResetForTesting()
 	t.Cleanup(func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetMeterProvider(prev)
-		tracking.ResetForTesting()
 	})
 	return mp
 }

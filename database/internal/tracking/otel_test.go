@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -435,11 +434,6 @@ func setupTestObservabilityProviders(t *testing.T) (
 	meterProvider = obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(meterProvider)
 
-	// Reset meter initialization to pick up test provider
-	meterOnce = sync.Once{}
-	dbMeter = nil
-	dbDurationHistogram = nil
-
 	// Enable the DB-tracking gate so TrackDBOperation emits spans/metrics for the
 	// duration of the test (the package default is off — see SetObservabilityEnabled).
 	SetObservabilityEnabled(true)
@@ -450,10 +444,6 @@ func setupTestObservabilityProviders(t *testing.T) (
 		otel.SetTracerProvider(originalTP)
 		otel.SetMeterProvider(originalMP)
 		otel.SetTextMapPropagator(originalPropagator)
-		// Reset state for other tests
-		meterOnce = sync.Once{}
-		dbMeter = nil
-		dbDurationHistogram = nil
 		SetObservabilityEnabled(false)
 	}
 

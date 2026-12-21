@@ -3,7 +3,6 @@ package tracking
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/gaborage/go-bricks/internal/otelbind/bindtest"
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
@@ -27,19 +27,10 @@ func setupTestMeterProvider(t *testing.T) (mp *obtest.TestMeterProvider, cleanup
 	mp = obtest.NewTestMeterProvider()
 	otel.SetMeterProvider(mp)
 
-	// Reset meter initialization to pick up test provider
-	meterOnce = sync.Once{}
-	dbMeter = nil
-	dbDurationHistogram = nil
-
 	// Return cleanup function
 	cleanup = func() {
 		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
 		otel.SetMeterProvider(originalMP)
-		// Reset state for other tests
-		meterOnce = sync.Once{}
-		dbMeter = nil
-		dbDurationHistogram = nil
 	}
 
 	return mp, cleanup
@@ -217,19 +208,6 @@ func TestRecordDBMetricsMultipleOperations(t *testing.T) {
 
 	// Duration histogram should exist with multiple data points
 	obtest.AssertMetricExists(t, rm, metricDBDuration)
-}
-
-func TestGetDBMeterInitialization(t *testing.T) {
-	_, cleanup := setupTestMeterProvider(t)
-	defer cleanup()
-
-	// First call should initialize
-	meter1 := getDBMeter()
-	require.NotNil(t, meter1, "Meter should be initialized")
-
-	// Second call should return same instance
-	meter2 := getDBMeter()
-	assert.Equal(t, meter1, meter2, "Should return same meter instance")
 }
 
 func TestRecordDBMetricsNilContext(t *testing.T) {
@@ -920,4 +898,49 @@ func BenchmarkExtractTableName(b *testing.B) {
 	for b.Loop() {
 		extractTableName(q)
 	}
+}
+
+func TestRecordDBMetricsFollowsProviderSwap(t *testing.T) {
+	sw := bindtest.NewMeterSwap(t)
+	tc := &Context{Logger: newDisabledTestLogger(), Vendor: "postgresql", Settings: NewSettings(nil)}
+
+	recordDBMetrics(context.Background(), tc, TestQuerySelectUsersParams, time.Millisecond, 0, nil)
+	count, err := obtest.GetMetricHistogramCount(sw.First.Collect(t), metricDBDuration)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), count)
+
+	sw.Swap(t)
+	recordDBMetrics(context.Background(), tc, TestQuerySelectUsersParams, time.Millisecond, 0, nil)
+	count, err = obtest.GetMetricHistogramCount(sw.Second.Collect(t), metricDBDuration)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), count)
+}
+
+// A pool registered after the swap reports to the second provider; one
+// registered before it stays with the first, so the second sees only the later
+// connection.
+func TestRegisterConnectionPoolMetricsBindsAtRegistration(t *testing.T) {
+	sw := bindtest.NewMeterSwap(t)
+	conn := &mockStatsConnection{stats: map[string]any{"max_open_connections": int(25)}}
+
+	defer RegisterConnectionPoolMetrics(conn, "postgresql", "first-host", 5432, "")()
+	assert.Equal(t, []string{"first-host"}, poolMaxHosts(t, sw.First.Collect(t)))
+
+	sw.Swap(t)
+	defer RegisterConnectionPoolMetrics(conn, "postgresql", "second-host", 5432, "")()
+	assert.Equal(t, []string{"second-host"}, poolMaxHosts(t, sw.Second.Collect(t)))
+}
+
+func poolMaxHosts(t *testing.T, rm metricdata.ResourceMetrics) []string {
+	t.Helper()
+	m := obtest.FindMetric(rm, metricDBConnectionMax)
+	require.NotNil(t, m)
+	sum, ok := m.Data.(metricdata.Sum[int64])
+	require.True(t, ok)
+	hosts := make([]string, 0, len(sum.DataPoints))
+	for _, dp := range sum.DataPoints {
+		host, _ := dp.Attributes.Value("server.address")
+		hosts = append(hosts, host.AsString())
+	}
+	return hosts
 }
