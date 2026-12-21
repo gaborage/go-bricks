@@ -29,6 +29,9 @@ type Binding[P, V any] struct {
 	bound atomic.Pointer[bound[P, V]]
 }
 
+// bound pairs a value with the provider it was built from. Holding the provider
+// keeps it reachable, so its address cannot be reused by a later provider while
+// sameProvider still compares against it.
 type bound[P, V any] struct {
 	provider P
 	value    V
