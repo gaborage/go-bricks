@@ -70,7 +70,8 @@ not: Oracle enforces uniqueness on a partly-null key, where a PostgreSQL partial
    predicate beside a composite key, a `Raw` spelling of the same test, and a predicate written by
    another `Filter` implementation. Adding the predicate to the `MERGE` `ON` clause was rejected:
    it changes which rows match, not which index arbitrates.
-4. **Misuse is an error.** A nil option, a nil predicate, the predicate given twice, a predicate
+4. **Misuse is an error.** A nil option, a nil predicate (a typed nil included, refused by
+   `types.ResolveUpsertOptions` for every implementation), the predicate given twice, a predicate
    whose own rendering fails and one that renders no SQL are refused with
    `types.ErrUpsertInvalidOption`; a rendering failure also wraps its own error. Errors are
    returned from `BuildUpsert` and match with `errors.Is`. The refusal text the framework writes

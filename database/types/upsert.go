@@ -1,7 +1,10 @@
 //revive:disable-next-line:var-naming // Package name "types" avoids circular imports.
 package types
 
-import "fmt"
+import (
+	"fmt"
+	"reflect"
+)
 
 // UpsertOption configures one BuildUpsert call. Build one with
 // WithConflictPredicate; a BuildUpsert implementation reads the set through
@@ -28,8 +31,8 @@ func WithConflictPredicate(predicate Filter) UpsertOption {
 }
 
 // ResolveUpsertOptions applies opts and returns the resolved set. A nil option,
-// a nil conflict predicate, or the conflict predicate given more than once is
-// refused with ErrUpsertInvalidOption.
+// a nil conflict predicate (a typed nil included), or the conflict predicate
+// given more than once is refused with ErrUpsertInvalidOption.
 func ResolveUpsertOptions(opts ...UpsertOption) (UpsertOptions, error) {
 	var resolved UpsertOptions
 	for i, opt := range opts {
@@ -44,10 +47,25 @@ func ResolveUpsertOptions(opts ...UpsertOption) (UpsertOptions, error) {
 	if resolved.conflictPredicateSets == 1 && resolved.conflictPredicate == nil {
 		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate is nil", ErrUpsertInvalidOption)
 	}
+	if isNilValue(resolved.conflictPredicate) {
+		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate is a nil %T", ErrUpsertInvalidOption, resolved.conflictPredicate)
+	}
 	return resolved, nil
 }
 
 // ConflictPredicate returns the conflict-target predicate, or nil when none was given.
 func (o UpsertOptions) ConflictPredicate() Filter {
 	return o.conflictPredicate
+}
+
+// isNilValue reports a typed nil of any nil-capable kind, whose own methods
+// may dereference or call it.
+func isNilValue(v any) bool {
+	r := reflect.ValueOf(v)
+	switch r.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan:
+		return r.IsNil()
+	default:
+		return false
+	}
 }
