@@ -531,3 +531,55 @@ func TestPostgresStoreLeadProbeReportsDeadTransaction(t *testing.T) {
 	dbtesting.AssertRolledBack(t, tx)
 	require.ErrorIs(t, probeErr, wantErr)
 }
+
+// --- keyed insert -----------------------------------------------------------
+
+func TestPostgresStoreInsertIfAbsentSkipsADuplicateID(t *testing.T) {
+	store := newPostgresTestStore(t)
+	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
+	tx := db.ExpectTransaction()
+	tx.ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnRowsAffected(0)
+
+	begun, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	require.NoError(t, store.insertIfAbsent(t.Context(), begun, sampleRecord()))
+
+	log := tx.ExecLog()
+	require.Len(t, log, 1)
+	assert.Contains(t, log[0].SQL, `ON CONFLICT ("id") DO NOTHING`)
+	assert.Contains(t, log[0].Args, "evt-1")
+	assert.Contains(t, log[0].Args, LaneAMQP, "the lane default applies to the keyed insert too")
+	assert.Len(t, log[0].Args, len(insertColumns))
+}
+
+func TestPostgresStoreInsertIfAbsentExecError(t *testing.T) {
+	store := newPostgresTestStore(t)
+	wantErr := errors.New("connection reset")
+	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
+	db.ExpectTransaction().ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnError(wantErr)
+
+	begun, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	err = store.insertIfAbsent(t.Context(), begun, sampleRecord())
+	require.ErrorIs(t, err, wantErr)
+	assert.Contains(t, err.Error(), "insert failed")
+}
+
+// TestPostgresStoreInsertHasNoConflictClause pins that an unkeyed event keeps the plain
+// insert: a duplicate random id is a fault to surface, not one to skip.
+func TestPostgresStoreInsertHasNoConflictClause(t *testing.T) {
+	store := newPostgresTestStore(t)
+	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
+	tx := db.ExpectTransaction()
+	tx.ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnRowsAffected(1)
+
+	begun, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	require.NoError(t, store.Insert(t.Context(), begun, sampleRecord()))
+	log := tx.ExecLog()
+	require.Len(t, log, 1)
+	assert.NotContains(t, log[0].SQL, "ON CONFLICT")
+}

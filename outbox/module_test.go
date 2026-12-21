@@ -1089,6 +1089,24 @@ func TestLazyStoreInsertDelegatesAfterInit(t *testing.T) {
 	assert.True(t, ok)
 }
 
+// TestLazyStoreInsertIfAbsentDelegatesAfterInit proves the publisher's only route to the
+// vendor store forwards the keyed insert, rather than refusing it.
+func TestLazyStoreInsertIfAbsentDelegatesAfterInit(t *testing.T) {
+	m, db := initEnabledModule(t, "postgresql", 0)
+	ls := &lazyStore{module: m}
+
+	expect := db.ExpectTransaction()
+	expect.ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnRowsAffected(0)
+	tx, err := db.Begin(context.Background())
+	require.NoError(t, err)
+
+	rec := &Record{ID: "evt", EventType: "x", Payload: []byte("{}"), Exchange: "ex", RoutingKey: "rk"}
+	require.NoError(t, ls.insertIfAbsent(context.Background(), tx, rec))
+	log := expect.ExecLog()
+	require.Len(t, log, 1)
+	assert.Contains(t, log[0].SQL, `ON CONFLICT ("id") DO NOTHING`)
+}
+
 func TestLazyStoreMarkPublishedDelegatesAfterInit(t *testing.T) {
 	m, db := initEnabledModule(t, "postgresql", 0)
 	ls := &lazyStore{module: m}

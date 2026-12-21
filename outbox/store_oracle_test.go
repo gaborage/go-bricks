@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gaborage/go-bricks/database"
 	dbtesting "github.com/gaborage/go-bricks/database/testing"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
 )
@@ -523,4 +524,50 @@ func TestOracleStoreLeadNotLeader(t *testing.T) {
 	assert.Nil(t, lead)
 	dbtesting.AssertRolledBack(t, tx)
 	assert.ErrorIs(t, err, ErrNotLeader)
+}
+
+// --- keyed insert -----------------------------------------------------------
+
+func TestOracleStoreInsertIfAbsentSwallowsAUniqueViolation(t *testing.T) {
+	store := newOracleTestStore(t)
+	db := dbtesting.NewTestDB(dbtypes.Oracle)
+	db.ExpectTransaction().
+		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
+		WillReturnError(&oranet.OracleError{ErrCode: 1})
+
+	tx, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	require.NoError(t, store.insertIfAbsent(t.Context(), tx, sampleRecord()))
+}
+
+func TestOracleStoreInsertIfAbsentSurfacesOtherErrors(t *testing.T) {
+	store := newOracleTestStore(t)
+	wantErr := &oranet.OracleError{ErrCode: 1400}
+	db := dbtesting.NewTestDB(dbtypes.Oracle)
+	db.ExpectTransaction().ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).WillReturnError(wantErr)
+
+	tx, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	err = store.insertIfAbsent(t.Context(), tx, sampleRecord())
+	require.ErrorIs(t, err, wantErr)
+	assert.Contains(t, err.Error(), "insert failed")
+}
+
+// TestOracleStoreInsertSurfacesAUniqueViolation pins that an unkeyed event keeps the
+// plain insert: only the keyed insert treats ORA-00001 as "already written".
+func TestOracleStoreInsertSurfacesAUniqueViolation(t *testing.T) {
+	store := newOracleTestStore(t)
+	db := dbtesting.NewTestDB(dbtypes.Oracle)
+	db.ExpectTransaction().
+		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
+		WillReturnError(&oranet.OracleError{ErrCode: 1})
+
+	tx, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	err = store.Insert(t.Context(), tx, sampleRecord())
+	require.Error(t, err)
+	assert.True(t, database.IsUniqueViolation(err))
 }
