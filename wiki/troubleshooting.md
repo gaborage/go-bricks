@@ -412,21 +412,14 @@ Services are exposed too: a service on an affected Windows host that recovers a
 nil-pointer fault, including through the framework's own panic recovery, can crash the
 whole process. `recover()` cannot catch this runtime error.
 
-In this repository, a test or table case that recovers a real hardware fault calls
-`testutil.SkipOnWindowsHardwareFault(t)` (`internal/testutil`), which skips it on Windows
-only. Where the fault is incidental, fix the fixture instead (a closable `*sql.Rows`, an
-x509 error that carries its certificate). Remove the helper with the Go bump whose
-toolchain contains the fix (the 1.27 backport is tracked in
-[golang/go#82978](https://github.com/golang/go/issues/82978)).
+The framework's own tests that recover such a fault skip on Windows through
+`testutil.SkipOnWindowsHardwareFault`. Remove it with the Go bump whose toolchain contains
+the fix (the 1.27 backport is [golang/go#82978](https://github.com/golang/go/issues/82978)).
 
-To find every test that takes a hardware fault, run the suite on any Unix host against a
-runtime that reports each one. Copy `src/runtime/signal_unix.go` from the resolved GOROOT
-(`cd "$(go env GOROOT)" && pwd -P`), add a `print("GBFAULT ...")` (with the `callers`
-stack) at the top of `sigpanic`, and map the original's resolved path to the copy in an
-overlay file. Then run `go test -overlay ov.json -vet=off -count=1 -v ./...` and grep the
-output for `GBFAULT`. Use `-v`: without it, `go test` drops a passing package's stderr.
-The guarded tests still fault off Windows, so a run with no `GBFAULT` line means the
-overlay did not apply.
+To list the tests that take a hardware fault, run `go test -overlay ov.json -vet=off -v ./...`
+on a Unix host, with an overlay that maps the resolved GOROOT's `src/runtime/signal_unix.go`
+to a copy that prints a marker and the `callers` stack at the top of `sigpanic`. Keep `-v`:
+without it, `go test` drops a passing package's output.
 
 ## Multi-Tenant Issues
 
