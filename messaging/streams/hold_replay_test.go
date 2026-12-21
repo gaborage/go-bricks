@@ -159,6 +159,7 @@ func TestManagerReplayDoesNotLendTheCallersIDToTheHandler(t *testing.T) {
 
 	require.Len(t, seen, 4)
 	for _, id := range seen[:2] {
+		assert.NotEmpty(t, id)
 		assert.NotEqual(t, drainRunID, id, "a held message without an id must not replay under the drain run's")
 		assert.Equal(t, id, gobrickstrace.ValidateRequestID(id))
 	}

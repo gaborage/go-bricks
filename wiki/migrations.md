@@ -19076,8 +19076,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `correlation_id` (a UUID), and the consumer of a message the job published logs that id as its
   `correlation_id`; a second run carries a different one.
 - apply: add `correlation_id` to a strict schema for job lines; where a peer or consumer keyed
-  anything per call or per message on `X-Request-ID` or `CorrelationId`, key it on a per-request id
-  of your own, the message's `Metadata.DedupKey()` or its `traceparent` instead; repoint a query
+  anything per call or per message on `X-Request-ID` or `CorrelationId`, key a message on its
+  `Metadata.DedupKey()` and a call on a per-request id of your own instead; repoint a query
   that expects a job-published message's id to be a trace-id; where a tenant sweep's tenants must
   not share one id, plant a fresh one per tenant inside the `ForEachTenant` callback with
   `trace.WithTraceID`; to keep a per-event `X-Request-ID`

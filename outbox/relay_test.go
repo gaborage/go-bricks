@@ -302,6 +302,7 @@ func TestRelayDoesNotLendTheRunIDToRowsWithoutTraceHeaders(t *testing.T) {
 			require.Len(t, ids, 2)
 
 			for _, id := range ids {
+				assert.NotEmpty(t, id)
 				assert.NotEqual(t, relayRunID, id, "a header-less row must not ship under the relay run's id")
 				assert.Equal(t, id, gobrickstrace.ValidateRequestID(id))
 			}
@@ -340,6 +341,7 @@ func TestRelayKeepsARowsOwnTraceIdentityUnderARunID(t *testing.T) {
 				assert.Equal(t, tt.want, ids[0])
 				return
 			}
+			assert.NotEmpty(t, ids[0])
 			assert.NotEqual(t, relayRunID, ids[0])
 			assert.Equal(t, ids[0], gobrickstrace.ValidateRequestID(ids[0]))
 		})
