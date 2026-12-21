@@ -28,13 +28,11 @@ import (
 // transaction's uncommitted row before that transaction ends.
 const dedupBlockWindow = 500 * time.Millisecond
 
-// newOracleIT starts an Oracle container and returns a live connection plus a store whose
-// table exists. StartOracleContainer skips the test when Docker is unavailable.
+// newOracleIT starts an Oracle container and returns a live connection plus a store, the
+// Oracle twin of newPostgresIT. The container helper skips the test without Docker.
 func newOracleIT(ctx context.Context, t *testing.T) (dbtypes.Interface, Store) {
 	t.Helper()
-	c, err := containers.StartOracleContainer(ctx, t, nil)
-	require.NoError(t, err)
-	c.WithCleanup(t)
+	c := containers.MustStartOracleContainer(ctx, t, nil).WithCleanup(t)
 
 	conn, err := database.NewConnection(&config.DatabaseConfig{
 		Type:     database.Oracle,
@@ -51,7 +49,6 @@ func newOracleIT(ctx context.Context, t *testing.T) (dbtypes.Interface, Store) {
 
 	store, err := NewOracleStore(itTable)
 	require.NoError(t, err)
-	require.NoError(t, store.CreateTable(ctx, conn))
 	return conn, store
 }
 
@@ -66,6 +63,7 @@ func TestOutboxDedupOracleIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
 	conn, store := newOracleIT(ctx, t)
+	require.NoError(t, store.CreateTable(ctx, conn))
 	runDedupScenarios(ctx, t, conn, store, dbtypes.Oracle)
 }
 
@@ -99,6 +97,20 @@ func runDedupScenarios(ctx context.Context, t *testing.T, conn dbtypes.Interface
 		return tx
 	}
 
+	publishCommitted := func(t *testing.T, event *app.OutboxEvent) string {
+		t.Helper()
+		tx := begin(t)
+		id := publish(t, tx, event)
+		require.NoError(t, tx.Commit(ctx))
+		return id
+	}
+	onlyRow := func(t *testing.T, id string) dedupRow {
+		t.Helper()
+		rows := dedupRowsByID(ctx, t, conn, vendor, id)
+		require.Len(t, rows, 1)
+		return rows[0]
+	}
+
 	t.Run("duplicate_in_one_transaction", func(t *testing.T) {
 		tx := begin(t)
 		first := publish(t, tx, keyed("same-tx", `{"n":1}`))
@@ -107,71 +119,58 @@ func runDedupScenarios(ctx context.Context, t *testing.T, conn dbtypes.Interface
 		require.NoError(t, tx.Commit(ctx), "the duplicate left the transaction usable")
 
 		assert.Equal(t, first, again)
-		rows := dedupRowsByID(ctx, t, conn, vendor, first)
-		require.Len(t, rows, 1)
-		assert.JSONEq(t, `{"n":1}`, string(rows[0].payload), "the first payload wins")
-		assert.Len(t, dedupRowsByID(ctx, t, conn, vendor, other), 1, "the write after the duplicate committed")
+		assert.JSONEq(t, `{"n":1}`, string(onlyRow(t, first).payload), "the first payload wins")
+		onlyRow(t, other) // the write after the duplicate committed
 	})
 
 	t.Run("duplicate_in_two_transactions", func(t *testing.T) {
-		tx := begin(t)
-		first := publish(t, tx, keyed("two-tx", `{"n":1}`))
-		require.NoError(t, tx.Commit(ctx))
+		first := publishCommitted(t, keyed("two-tx", `{"n":1}`))
 
-		tx = begin(t)
+		tx := begin(t)
 		again := publish(t, tx, keyed("two-tx", `{"n":2}`))
 		other := publish(t, tx, unkeyed)
 		require.NoError(t, tx.Commit(ctx))
 
 		assert.Equal(t, first, again)
-		assert.Len(t, dedupRowsByID(ctx, t, conn, vendor, first), 1)
-		assert.Len(t, dedupRowsByID(ctx, t, conn, vendor, other), 1)
+		onlyRow(t, first)
+		onlyRow(t, other)
 	})
 
-	t.Run("concurrent_duplicate_after_commit", func(t *testing.T) {
-		tx1 := begin(t)
-		first := publish(t, tx1, keyed("concurrent-commit", `{"n":1}`))
-		second := publishConcurrently(ctx, t, begin(t), pub, keyed("concurrent-commit", `{"n":2}`))
-		require.NoError(t, tx1.Commit(ctx))
+	// A concurrent duplicate waits behind the first transaction's uncommitted row: it is
+	// skipped when that transaction commits and written when it rolls back.
+	concurrent := []struct {
+		name        string
+		end         func(tx dbtypes.Tx) error
+		wantPayload string
+	}{
+		{name: "concurrent_duplicate_after_commit", end: func(tx dbtypes.Tx) error { return tx.Commit(ctx) }, wantPayload: `{"n":1}`},
+		{name: "concurrent_duplicate_after_rollback", end: func(tx dbtypes.Tx) error { return tx.Rollback(ctx) }, wantPayload: `{"n":2}`},
+	}
+	for _, tt := range concurrent {
+		t.Run(tt.name, func(t *testing.T) {
+			tx1 := begin(t)
+			first := publish(t, tx1, keyed(tt.name, `{"n":1}`))
+			second := publishConcurrently(ctx, t, begin(t), pub, keyed(tt.name, `{"n":2}`))
+			require.NoError(t, tt.end(tx1))
 
-		got := <-second
-		require.NoError(t, got.err)
-		assert.Equal(t, first, got.id)
-		rows := dedupRowsByID(ctx, t, conn, vendor, first)
-		require.Len(t, rows, 1)
-		assert.JSONEq(t, `{"n":1}`, string(rows[0].payload))
-	})
-
-	t.Run("concurrent_duplicate_after_rollback", func(t *testing.T) {
-		tx1 := begin(t)
-		first := publish(t, tx1, keyed("concurrent-rollback", `{"n":1}`))
-		second := publishConcurrently(ctx, t, begin(t), pub, keyed("concurrent-rollback", `{"n":2}`))
-		require.NoError(t, tx1.Rollback(ctx))
-
-		got := <-second
-		require.NoError(t, got.err)
-		assert.Equal(t, first, got.id)
-		rows := dedupRowsByID(ctx, t, conn, vendor, first)
-		require.Len(t, rows, 1, "the second publish wrote the row the first rolled back")
-		assert.JSONEq(t, `{"n":2}`, string(rows[0].payload))
-	})
+			got := <-second
+			require.NoError(t, got.err)
+			assert.Equal(t, first, got.id)
+			assert.JSONEq(t, tt.wantPayload, string(onlyRow(t, first).payload))
+		})
+	}
 
 	t.Run("dead_lettered_row_stays_dead_lettered", func(t *testing.T) {
-		tx := begin(t)
-		first := publish(t, tx, keyed("dead-lettered", `{"n":1}`))
-		require.NoError(t, tx.Commit(ctx))
+		first := publishCommitted(t, keyed("dead-lettered", `{"n":1}`))
 		require.NoError(t, store.MarkDeadLettered(ctx, conn, first, "poison"))
 
-		tx = begin(t)
-		again := publish(t, tx, keyed("dead-lettered", `{"n":2}`))
-		require.NoError(t, tx.Commit(ctx))
+		again := publishCommitted(t, keyed("dead-lettered", `{"n":2}`))
 
 		assert.Equal(t, first, again)
-		rows := dedupRowsByID(ctx, t, conn, vendor, first)
-		require.Len(t, rows, 1)
-		assert.Equal(t, StatusFailed, rows[0].status)
-		assert.Equal(t, 1, rows[0].retryCount)
-		assert.JSONEq(t, `{"n":1}`, string(rows[0].payload))
+		row := onlyRow(t, first)
+		assert.Equal(t, StatusFailed, row.status)
+		assert.Equal(t, 1, row.retryCount)
+		assert.JSONEq(t, `{"n":1}`, string(row.payload))
 	})
 }
 
