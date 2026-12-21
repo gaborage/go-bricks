@@ -77,8 +77,8 @@ func logMetricError(metricName string, err error) {
 
 // newHTTPInstruments creates the HTTP client instruments on meter. A creation
 // error is logged and leaves that instrument nil.
-func newHTTPInstruments(meter metric.Meter) httpInstruments {
-	var inst httpInstruments
+func newHTTPInstruments(meter metric.Meter) *httpInstruments {
+	inst := &httpInstruments{}
 	var err error
 
 	// Duration histogram — explicit buckets per OTel HTTP client semconv recommendation.

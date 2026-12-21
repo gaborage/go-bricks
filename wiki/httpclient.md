@@ -1011,14 +1011,10 @@ Requests that carry no body are not sealed at all, whatever the method — see [
 import (
     "github.com/gaborage/go-bricks/httpclient"
     obtest "github.com/gaborage/go-bricks/observability/testing"
-    "go.opentelemetry.io/otel"
 )
 
 func TestMyService(t *testing.T) {
-    mp := obtest.NewTestMeterProvider()
-    prev := otel.GetMeterProvider()
-    otel.SetMeterProvider(mp)
-    t.Cleanup(func() { otel.SetMeterProvider(prev) })
+    mp := obtest.InstallTestMeterProvider(t) // restores the previous provider on cleanup
 
     // ... exercise code that uses httpclient ...
 
@@ -1117,14 +1113,10 @@ Use `observability/testing` helpers — they're exactly the same shape as the me
 ```go
 import (
     obtest "github.com/gaborage/go-bricks/observability/testing"
-    "go.opentelemetry.io/otel"
 )
 
 func TestModuleEmitsHTTPSpans(t *testing.T) {
-    tp := obtest.NewTestTraceProvider()
-    original := otel.GetTracerProvider()
-    otel.SetTracerProvider(tp.TracerProvider)
-    defer otel.SetTracerProvider(original)
+    tp := obtest.InstallTestTraceProvider(t) // restores the previous provider on cleanup
 
     // ... exercise code that performs an outbound HTTP call ...
 

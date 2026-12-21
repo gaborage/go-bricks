@@ -1761,8 +1761,7 @@ func TestClientDoInjectsRealTraceparentWhenSpanActive(t *testing.T) {
 // TestClientDoSyntheticTraceparentWhenNoTracerActive exercises the legacy
 // synthetic-traceparent fallback in ensureTraceContextHeaders — the path
 // installNoopTracer installs a no-op TracerProvider and the W3C propagator for
-// the duration of t, restoring both afterwards and resetting the package's
-// cached tracer on the way in and out.
+// the duration of t, restoring both afterwards.
 //
 // It exists because otel's global delegate is bound permanently to the FIRST
 // provider installed in a binary (internal/global/state.go sync.Once, #1093):
