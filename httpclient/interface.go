@@ -4,6 +4,7 @@ import (
 	"context"
 	nethttp "net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,7 +75,8 @@ type Config struct {
 	// A value the caller sets through Request.Headers or DefaultHeaders is sent as it is.
 	TraceIDHeader string
 	// NewTraceID generates a trace ID when the extractor yields none the header accepts
-	// (default: uuid). A result the header refuses is replaced by a fresh UUID, never truncated.
+	// (default: uuid). It runs at most once per call: every attempt sends the same id. A
+	// result the header refuses is replaced by a fresh UUID, never truncated.
 	NewTraceID func() string
 	// TraceIDExtractor allows advanced extraction of a trace ID from context; return ok=false,
 	// or an id the header refuses (see TraceIDHeader), to fall back to the generator.
@@ -94,7 +96,8 @@ func NewTraceIDInterceptor() RequestInterceptor {
 }
 
 // NewTraceIDInterceptorFor creates an interceptor that uses a custom header name. It sends the
-// context's trace ID when the header accepts it (see Config.TraceIDHeader), otherwise a fresh UUID.
+// context's trace ID when the header accepts it (see Config.TraceIDHeader), otherwise the id the
+// client mints for the call, the same on every attempt.
 func NewTraceIDInterceptorFor(header string) RequestInterceptor {
 	if header == "" {
 		header = gobrickstrace.HeaderXRequestID
@@ -103,7 +106,7 @@ func NewTraceIDInterceptorFor(header string) RequestInterceptor {
 		if req.Header.Get(header) == "" {
 			id, _ := gobrickstrace.IDFromContext(ctx)
 			if id = outboundTraceID(header, id); id == "" {
-				id = freshTraceID()
+				id = mintedTraceID(ctx, header)
 			}
 			req.Header.Set(header, id)
 		}
@@ -128,4 +131,34 @@ func outboundTraceID(header, id string) string {
 // freshTraceID mints the id sent when no source yields one the header accepts.
 func freshTraceID() string {
 	return uuid.New().String()
+}
+
+type callTraceIDsKey struct{}
+
+// callTraceIDs holds the ids one Do call mints, each on first use, so every attempt, and
+// every header filled on it, sends the same one.
+type callTraceIDs struct {
+	generated func() string // the generator's id
+	fresh     func() string // the UUID a header takes when it refuses generated
+}
+
+// withCallTraceIDs starts a call's minted ids.
+func withCallTraceIDs(ctx context.Context, generator func() string) context.Context {
+	return context.WithValue(ctx, callTraceIDsKey{}, &callTraceIDs{
+		generated: sync.OnceValue(generator),
+		fresh:     sync.OnceValue(freshTraceID),
+	})
+}
+
+// mintedTraceID returns the id the call behind ctx mints for header. An interceptor run
+// outside a client's call has no such call, and gets a fresh UUID each time.
+func mintedTraceID(ctx context.Context, header string) string {
+	ids, ok := ctx.Value(callTraceIDsKey{}).(*callTraceIDs)
+	if !ok {
+		return freshTraceID()
+	}
+	if id := outboundTraceID(header, ids.generated()); id != "" {
+		return id
+	}
+	return ids.fresh()
 }
