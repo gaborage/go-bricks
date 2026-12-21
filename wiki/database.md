@@ -786,6 +786,14 @@ These keys are set under the primary `database:` section only, but they govern t
 
 Every tracked operation attaches its statement, truncated, to the `query` log field and the `db.query.text` span attribute. Values passed as bind parameters stay out of both (they travel in `args`, gated behind `database.query.log.parameters`), but a literal embedded in the statement itself is logged verbatim — the sensitive-data filter masks by field name and cannot read SQL. Two clause shapes are scrubbed for you: a PostgreSQL `PASSWORD '<literal>'` (in any of that grammar's quotings) and an Oracle `IDENTIFIED BY <password>`. `database/sqlredact` truncates the statement at that keyword, substitutes `[REDACTED]`, and drops everything after it, so the log line names the failing statement without carrying the credential or the clauses that trail it. Nothing else is: a password inside a connection-string literal — `CREATE SUBSCRIPTION … CONNECTION 'host=h password=x'`, a `dblink` argument — is not recognized, because qualifying on `password=` would truncate ordinary DML.
 
+With `query.log.parameters: true` every tracked line also carries the bind values in `args`, verbatim: they are positional under that one key, so no field-name needle in `log.sensitivefields` can mask them, and they leave the process with the logs when OTLP log export is on. Outside development, startup WARNs (it never fails) for each database it can see enabling the flag:
+
+- the root `database`: one WARN;
+- each named database (`databases.<name>`): one WARN naming it;
+- the static tenants (`multitenant.tenants.<id>.database`): ONE WARN giving the count and the sorted tenant ids, written only when `multitenant.enabled` is true, `source.type` is static and the built-in tenant store serves those entries.
+
+A custom `Options.ResourceSource`, static or dynamic, is not covered: the framework cannot enumerate its tenants' settings at startup, and nothing warns when such a store loads a tenant at runtime. Check that store's database configs yourself.
+
 ## Repository Method Attribution
 
 The `db.client.operation.duration` metric carries `db.operation.name` (the SQL verb:

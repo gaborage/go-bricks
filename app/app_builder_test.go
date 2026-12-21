@@ -1106,6 +1106,115 @@ func TestAppBuilderWarnsOnQueryParameterLogging(t *testing.T) {
 	}
 }
 
+// tenantWithParamLogging returns a static tenant entry whose database has query
+// parameter logging set to params.
+func tenantWithParamLogging(params bool) config.TenantEntry {
+	return config.TenantEntry{Database: config.DatabaseConfig{Query: config.QueryConfig{Log: config.QueryLogConfig{Parameters: params}}}}
+}
+
+// TestAppBuilderWarnsOnTenantQueryParameterLogging pins the one tenant WARN: it names every
+// static tenant database that logs bind values, sorted, and is written only when the
+// built-in store serves those static entries outside development.
+func TestAppBuilderWarnsOnTenantQueryParameterLogging(t *testing.T) {
+	const tenantMarker = " tenant database(s) "
+	const tail = ": bound parameter values (possible PII/PAN) will be logged verbatim, " +
+		"and exported with the logs when OTLP log export is on"
+	const rootMsg = "database.query.log.parameters is enabled" + tail
+
+	mixed := map[string]config.TenantEntry{
+		"tenant-q": tenantWithParamLogging(true),
+		"tenant-c": tenantWithParamLogging(true),
+		"tenant-x": tenantWithParamLogging(false),
+		"tenant-m": tenantWithParamLogging(true),
+		"tenant-a": tenantWithParamLogging(true),
+		"tenant-b": tenantWithParamLogging(false),
+		"tenant-z": tenantWithParamLogging(true),
+		"tenant-f": tenantWithParamLogging(true),
+	}
+	one := map[string]config.TenantEntry{"acme": tenantWithParamLogging(true)}
+
+	tests := []struct {
+		name      string
+		env       string
+		enabled   bool
+		source    string
+		store     TenantStore
+		rootParam bool
+		tenants   map[string]config.TenantEntry
+		wantMsg   string
+		wantRoot  bool
+	}{
+		{
+			name: "one_static_tenant_warns", env: "prod", enabled: true, source: config.SourceTypeStatic, tenants: one,
+			wantMsg: `database.query.log.parameters is enabled for 1 tenant database(s) ["acme"]` + tail,
+		},
+		{
+			name: "mixed_tenants_warn_once_sorted", env: "prod", enabled: true, source: config.SourceTypeStatic, tenants: mixed,
+			wantMsg: `database.query.log.parameters is enabled for 6 tenant database(s) ` +
+				`["tenant-a" "tenant-c" "tenant-f" "tenant-m" "tenant-q" "tenant-z"]` + tail,
+		},
+		{
+			name: "root_and_tenant_both_warn", env: "prod", enabled: true, source: config.SourceTypeStatic, tenants: one,
+			rootParam: true, wantRoot: true,
+			wantMsg: `database.query.log.parameters is enabled for 1 tenant database(s) ["acme"]` + tail,
+		},
+		{
+			name: "no_tenant_enabled_is_silent", env: "prod", enabled: true, source: config.SourceTypeStatic,
+			tenants: map[string]config.TenantEntry{"acme": tenantWithParamLogging(false)},
+		},
+		{name: "development_is_silent", env: config.EnvDevelopment, enabled: true, source: config.SourceTypeStatic, tenants: one},
+		{name: "multitenant_disabled_is_silent", env: "prod", enabled: false, source: config.SourceTypeStatic, tenants: one},
+		{name: "dynamic_source_is_silent", env: "prod", enabled: true, source: config.SourceTypeDynamic, tenants: one},
+		{
+			name: "custom_static_store_is_silent", env: "prod", enabled: true, source: config.SourceTypeStatic, tenants: one,
+			store: &dynamicResourceSource{dynamic: false},
+		},
+		{
+			name: "custom_dynamic_store_is_silent", env: "prod", enabled: true, source: config.SourceTypeDynamic, tenants: one,
+			store: &dynamicResourceSource{dynamic: true},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.App.Env = tc.env
+			cfg.Database.Query.Log.Parameters = tc.rootParam
+			cfg.Multitenant.Enabled = tc.enabled
+			cfg.Multitenant.Tenants = tc.tenants
+			cfg.Source.Type = tc.source
+
+			rec := &recLogger{}
+			app := &App{cfg: cfg}
+			// CreateApp installs the slots CreateHealthProbes walks; this builder skips it.
+			app.installSlots(fixturePlan(app.cfg))
+			builder := &Builder{logger: rec, app: app}
+			if tc.store != nil {
+				builder.opts = &Options{ResourceSource: tc.store}
+			}
+			require.NoError(t, builder.CreateHealthProbes().err)
+
+			wantTotal := 0
+			if tc.wantMsg != "" {
+				wantTotal++
+				require.Equal(t, 1, loggedCount(rec, tenantMarker), "tenant WARN count")
+				event, _ := loggedEvent(rec, tenantMarker)
+				assert.Equal(t, "warn", event.level)
+				assert.Equal(t, tc.wantMsg, event.msg)
+			} else {
+				assert.Zero(t, loggedCount(rec, tenantMarker), "no tenant WARN expected")
+			}
+			if tc.wantRoot {
+				wantTotal++
+				event, logged := loggedEvent(rec, rootMsg)
+				require.True(t, logged, "root WARN expected")
+				assert.Equal(t, rootMsg, event.msg)
+			}
+			assert.Len(t, rec.events, wantTotal, "unexpected WARN count")
+		})
+	}
+}
+
 func TestAppBuilderRegisterClosersErrors(t *testing.T) {
 	t.Run(missingAppInstanceErrorMsg, func(t *testing.T) {
 		builder := NewAppBuilder()

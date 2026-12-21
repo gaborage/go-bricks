@@ -463,8 +463,9 @@ func (b *Builder) CreateHealthProbes() *Builder {
 }
 
 // warnIfQueryParameterLogging WARNs (never fails) when database.query.log.parameters is
-// enabled outside development, for the root database or any named database
-// (cfg.Databases — multi-DB single-tenant, see wiki/database.md). Bound parameter
+// enabled outside development, for the root database, any named database
+// (cfg.Databases — multi-DB single-tenant, see wiki/database.md) or any static tenant
+// database (see warnIfTenantQueryParameterLogging). Bound parameter
 // VALUES — on cardholder tables, the PAN — are then logged verbatim, and they bypass
 // SensitiveDataFilter: it masks by field name, but parameters arrive as a positional
 // []any under one "args" key, so no field-name needle can match. See config.example.yaml.
@@ -491,6 +492,34 @@ func (b *Builder) warnIfQueryParameterLogging() {
 				"and exported with the logs when OTLP log export is on", name)
 		}
 	}
+
+	b.warnIfTenantQueryParameterLogging(cfg)
+}
+
+// warnIfTenantQueryParameterLogging writes ONE WARN naming every multitenant.tenants entry
+// whose database enables query parameter logging, sorted (a deployment can hold up to 1000
+// tenants). It speaks only when those static entries are the ones served: multitenant on, a
+// static source, and the built-in store. A custom Options.ResourceSource cannot be enumerated
+// at startup, so its tenants are not covered.
+func (b *Builder) warnIfTenantQueryParameterLogging(cfg *config.Config) {
+	if !cfg.Multitenant.Enabled || cfg.Source.Type != config.SourceTypeStatic ||
+		(b.opts != nil && b.opts.ResourceSource != nil) {
+		return
+	}
+
+	var ids []string
+	for id := range cfg.Multitenant.Tenants {
+		if cfg.Multitenant.Tenants[id].Database.Query.Log.Parameters {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	slices.Sort(ids)
+	b.logger.Warn().Msgf("database.query.log.parameters is enabled for %d tenant database(s) %q: "+
+		"bound parameter values (possible PII/PAN) will be logged verbatim, "+
+		"and exported with the logs when OTLP log export is on", len(ids), ids)
 }
 
 // RegisterClosers registers all components that need cleanup on shutdown.
