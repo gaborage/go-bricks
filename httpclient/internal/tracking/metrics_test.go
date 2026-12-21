@@ -609,19 +609,23 @@ func assertHTTPRecorded(t *testing.T, rm metricdata.ResourceMetrics) {
 }
 
 // A request that starts under one provider and ends under another decrements
-// the counter it incremented, so the second provider never sees it go negative.
+// the counter it incremented: both providers read zero once both requests end,
+// and neither ever goes negative. Neither provider is shut down, so both can be
+// collected after the swap.
 func TestActiveRequestSpanningProviderSwapStaysBalanced(t *testing.T) {
-	sw := bindtest.NewMeterSwap(t)
+	first := obtest.InstallTestMeterProvider(t)
 	ctx := context.Background()
 
 	spanning := IncActiveRequests(ctx, "svc", "GET", "api.example.com")
-	sw.Swap(t)
+	second := obtest.InstallTestMeterProvider(t)
 	later := IncActiveRequests(ctx, "svc", "GET", "api.example.com")
-	assert.Equal(t, int64(1), activeRequestsValue(t, sw.Second.Collect(t)), "the later request is in flight on the second provider")
+	assert.Equal(t, int64(1), activeRequestsValue(t, first.Collect(t)), "the spanning request is in flight on the first provider")
+	assert.Equal(t, int64(1), activeRequestsValue(t, second.Collect(t)), "the later request is in flight on the second provider")
 
 	DecActiveRequests(ctx, spanning, "svc", "GET", "api.example.com")
 	DecActiveRequests(ctx, later, "svc", "GET", "api.example.com")
-	assert.Zero(t, activeRequestsValue(t, sw.Second.Collect(t)))
+	assert.Zero(t, activeRequestsValue(t, first.Collect(t)))
+	assert.Zero(t, activeRequestsValue(t, second.Collect(t)))
 }
 
 func activeRequestsValue(t *testing.T, rm metricdata.ResourceMetrics) int64 {
