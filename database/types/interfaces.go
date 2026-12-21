@@ -680,9 +680,11 @@ type QueryBuilderInterface interface {
 	// (an argument, an unescaped `?` or a `$N`) is refused with
 	// ErrUpsertConflictPredicateBindsValue, because PostgreSQL
 	// stops matching it to its index once the prepared statement runs on a
-	// generic plan. Oracle accepts only NotNull on the single conflict column and
-	// renders nothing for it; every other predicate there is refused with
-	// ErrUpsertConflictPredicateUnsupported. Option misuse is ErrUpsertInvalidOption.
+	// generic plan. The `$N` scan is lexical, so a quoted identifier holding one,
+	// such as "price $1", is refused too. Oracle accepts only NotNull on the
+	// single conflict column and renders nothing for it; every other predicate
+	// there is refused with ErrUpsertConflictPredicateUnsupported. Option misuse
+	// is ErrUpsertInvalidOption.
 	// Without an option the statement is unchanged.
 	//
 	// Precondition failures match the ErrUpsert* sentinels in this package via errors.Is.
