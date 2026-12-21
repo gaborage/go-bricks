@@ -506,8 +506,8 @@ jobs:
           # Pin the SHA256 and verify before extracting (fail-closed) so a
           # tampered or swapped tarball aborts the job — never pipe curl|tar.
           # Keep in sync with .github/workflows/ci-v2.yml (source of truth for these pins).
-          FLYWAY_VERSION=13.13.0
-          FLYWAY_SHA256=0695a34868114c25e44bc4159d461c2173f8bfe383ce987bb9301a8562f7c056
+          FLYWAY_VERSION=13.15.0
+          FLYWAY_SHA256=6ffdf06dbc60f882a3dada2fc52df9d2a6d51f6978a1df4b41dff29c0624f564
           url="https://download.red-gate.com/maven/release/com/redgate/flyway/flyway-commandline/${FLYWAY_VERSION}/flyway-commandline-${FLYWAY_VERSION}-linux-x64.tar.gz"
           curl -fsSL "$url" -o flyway.tar.gz
           echo "${FLYWAY_SHA256}  flyway.tar.gz" | sha256sum -c -
