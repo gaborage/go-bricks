@@ -82,13 +82,16 @@ func NewOracleStore(tableName string) (Store, error) {
 //
 // ORA-00001 does not say which constraint fired (the primary key's name is
 // system-generated), so the duplicate is confirmed by reading the id back. No row under the
-// id means either another unique index fired or the row was deleted (the cleanup job)
-// after the insert failed; the plain insert then runs once more, undeclared, so the first
-// case fails loudly with its own violation and the second writes the row, as PostgreSQL's
-// ON CONFLICT would. Under SERIALIZABLE a row committed by a
-// concurrent transaction after this one began is not visible to the read, so that race
-// returns the violation instead of skipping, as PostgreSQL's ON CONFLICT raises a
-// serialization failure there; a retry in a new transaction skips the row.
+// id means either another unique index fired or the cleanup job deleted the row after
+// the insert failed; the plain insert then runs once more, undeclared, so the first case
+// fails loudly with its own violation and the second writes the row again. That is the
+// retention limit keyed events already have on both vendors (a key published after its
+// row is cleaned up is a new row), met a few milliseconds early.
+//
+// Under SERIALIZABLE a row committed by a concurrent transaction after this one began is
+// not visible to the read, so that race returns the violation instead of skipping, as
+// PostgreSQL's ON CONFLICT raises a serialization failure there; a retry in a new
+// transaction skips the row.
 func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error {
 	err := s.Insert(database.WithExpectedError(ctx, database.IsUniqueViolation), tx, record)
 	if !database.IsUniqueViolation(err) {
