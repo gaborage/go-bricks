@@ -77,9 +77,10 @@ func closableRows() (*sql.Rows, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
 	mock.ExpectQuery(selectOne).WillReturnRows(sqlmock.NewRows([]string{"n"}))
-	return db.QueryContext(context.Background(), selectOne)
+	rows, err := db.QueryContext(context.Background(), selectOne)
+	_ = db.Close() // the open result set keeps its connection until rows.Close
+	return rows, err
 }
 
 func (s *stubConnection) Query(_ context.Context, query string, args ...any) (*sql.Rows, error) {
