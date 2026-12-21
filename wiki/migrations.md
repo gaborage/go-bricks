@@ -19132,8 +19132,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - apply: make an extractor or generator that feeds `X-Request-ID` yield ids inside the grammar
   where a peer or join needs that exact value. Repoint a query that read `request_id` on a client
   line carrying a vendor or explicit out-of-grammar value at the peer's own record of the header,
-  or at the trace through `traceparent`. To tell attempts apart, read the `traceparent`
-  (`WithW3CTrace`): each attempt has its own span id.
+  or at the trace through `traceparent`. To tell attempts apart with tracing on,
+  read the `traceparent`: each attempt sends its own span id, unless the request already carries
+  one or `WithW3CTrace(false)` turns it off.
 - verify: `go build ./... && go test ./...`, then send one request from a context whose id is
   `bad id.x` and expect the peer to receive a UUID under `X-Request-ID` and the
   `REST client request` line to log that UUID as `request_id`.
