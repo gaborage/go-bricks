@@ -73,15 +73,15 @@ func (p *outboxPublisher) Publish(ctx context.Context, tx dbtypes.Tx, event *app
 
 	// Capture trace context (traceparent / X-Request-ID / tracestate) from the
 	// publish context into the persisted headers. The relay runs later as a
-	// detached scheduled job whose context carries no trace, so Publish — the
+	// detached scheduled job that never lends its own run's id to a row, so Publish — the
 	// only point where the originating request context is still live — must
 	// snapshot it. Persisting it here lets the relay replay the SAME trace to
 	// the broker (messaging.preparePublishing honors an existing traceparent
 	// header), so the consumer's message-scoped logger reports the originating
 	// trace id instead of a freshly generated one. Mirrors the injection the
 	// direct AMQP fast-path performs, keeping outbox + direct publishes
-	// trace-equivalent. Untraced publishes (no trace in context) are left as-is
-	// so background events don't accrue synthetic trace headers.
+	// trace-equivalent. Untraced publishes (no trace in context) are left as-is;
+	// a scheduled job's context carries its run's id, so its rows are traced.
 	headers, err := marshalHeaders(ctx, event.Headers, stamp, contentType)
 	if err != nil {
 		return "", fmt.Errorf("outbox: failed to marshal headers: %w", err)

@@ -617,11 +617,10 @@ func (c *relayCycle) fail(ctx context.Context, record *Record, lane, key string,
 func (c *relayCycle) ship(ctx context.Context, laneShipper shipper, lane string, remainder []Record) bool {
 	ship := &c.cur
 	// Rehydrate the originating trace context (persisted by Publish) into the publish
-	// context. The relay job runs detached with no ambient trace, so without this the
-	// downstream preparePublishing would stamp a freshly generated CorrelationId — which
-	// the consumer's failure-path logger and consume span surface — breaking trace
-	// continuity on the error path.
-	pubCtx := gobrickstrace.ExtractFromHeaders(ctx, &mapHeaderAccessor{headers: ship.Headers})
+	// context, so the shipment carries the publisher's id and trace rather than freshly
+	// generated ones. The relay run's own id is shadowed first, or every row without
+	// trace headers, across tenants, would ship under it instead of a fresh id.
+	pubCtx := gobrickstrace.ExtractFromHeaders(gobrickstrace.WithTraceID(ctx, ""), &mapHeaderAccessor{headers: ship.Headers})
 	// Move the row's tenant onto the publish context. The framework is the stamp's ONLY
 	// writer (ADR-087), and a stamp replayed out of storage is caller-supplied from a
 	// publisher's point of view — so it must travel by context, never as a header.
