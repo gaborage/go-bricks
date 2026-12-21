@@ -613,8 +613,9 @@ func openableLater(cause error) bool {
   the framework acks. The delivery is still reported as a failure, on an ERROR line
   `Message refused before its handler - settled by the refusal handler`.
 - **Return an error, or panic**, and it is nacked without requeue, as with no refusal handler.
-  Returning `cause` itself, or an error that wraps it, reports that error as it is, so the
-  refusal keeps its error type on the consume metric.
+  Returning `cause` itself keeps its error type on the consume metric. An error that wraps
+  `cause` is reported as it is: it still matches `cause` with `errors.Is`, but the metric names
+  the wrapper's type.
 - **`cause`** matches `messaging.ErrTenantStampUnusable` for a stamp refusal and is the
   `*messaging.PayloadError` for a typed or sealed one (`errors.As`, or `errors.Is` against
   `ErrPayloadUndecodable`, `ErrPayloadInvalid`, `ErrPayloadOpenRefused`).
