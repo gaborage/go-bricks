@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -231,11 +230,12 @@ func TestTraceIDInterceptorsRefuseWhatTheHeaderCannotCarry(t *testing.T) {
 	interceptors := []struct {
 		name        string
 		header      string
+		custom      bool
 		interceptor RequestInterceptor
 	}{
 		{name: "default", header: gobrickstrace.HeaderXRequestID, interceptor: NewTraceIDInterceptor()},
 		{name: "for_lowercase_request_id", header: "x-request-id", interceptor: NewTraceIDInterceptorFor("x-request-id")},
-		{name: "for_custom", header: "X-Amzn-Trace-Id", interceptor: NewTraceIDInterceptorFor("X-Amzn-Trace-Id")},
+		{name: "for_custom", header: testAmznTraceHeader, custom: true, interceptor: NewTraceIDInterceptorFor(testAmznTraceHeader)},
 	}
 	ids := []struct {
 		name         string
@@ -244,7 +244,7 @@ func TestTraceIDInterceptorsRefuseWhatTheHeaderCannotCarry(t *testing.T) {
 		keptByReqID  bool
 	}{
 		{name: "valid", id: "ctx-ok", keptByCustom: true, keptByReqID: true},
-		{name: "vendor", id: "Root=1-67891233-abcdef012345678912345678", keptByCustom: true},
+		{name: "vendor", id: testVendorTraceID, keptByCustom: true},
 		{name: "too_long", id: strings.Repeat("a", 129), keptByCustom: true},
 		{name: "outside_charset", id: "bad id.x", keptByCustom: true},
 		{name: "crlf", id: "rid\r\nX-Evil: 1"},
@@ -260,16 +260,14 @@ func TestTraceIDInterceptorsRefuseWhatTheHeaderCannotCarry(t *testing.T) {
 
 				got := req.Header.Get(ic.header)
 				kept := tt.keptByReqID
-				if ic.name == "for_custom" {
+				if ic.custom {
 					kept = tt.keptByCustom
 				}
 				if kept {
 					assert.Equal(t, tt.id, got)
 					return
 				}
-				_, err = uuid.Parse(got)
-				require.NoError(t, err, "a refused id is replaced by a fresh UUID, got %q", got)
-				assert.Len(t, got, 36)
+				assertFreshTraceID(t, got, tt.id)
 			})
 		}
 	}

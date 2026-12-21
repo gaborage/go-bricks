@@ -3215,11 +3215,19 @@ func TestClientTraceIDFillRefusesWhatTheHeaderCannotCarry(t *testing.T) {
 // Every byte value, under a custom header, reaches the server: a control byte
 // sends a fresh id instead of failing the request.
 func TestClientTraceIDFillUnderACustomHeaderNeverFailsTheRequest(t *testing.T) {
+	var got string
+	server := newIPv4TestServer(t, nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		got = r.Header.Get(testAmznTraceHeader)
+		w.WriteHeader(nethttp.StatusOK)
+	}))
+	defer server.Close()
+	built, err := NewBuilder(createTestLogger()).WithTraceIDHeader(testAmznTraceHeader).Build()
+	require.NoError(t, err)
+
 	for c := range 256 {
 		id := "a" + string([]byte{byte(c)}) + "z"
-		ctx := gobrickstrace.WithTraceID(context.Background(), id)
-
-		got := traceIDProbe(ctx, t, NewBuilder(createTestLogger()).WithTraceIDHeader(testAmznTraceHeader), testAmznTraceHeader, &Request{})
+		_, err := built.Get(gobrickstrace.WithTraceID(context.Background(), id), &Request{URL: server.URL})
+		require.NoError(t, err, "byte 0x%02x", c)
 
 		if c < 0x20 || c == 0x7f {
 			assertFreshTraceID(t, got, id)
@@ -3231,15 +3239,15 @@ func TestClientTraceIDFillUnderACustomHeaderNeverFailsTheRequest(t *testing.T) {
 
 func TestClientLogsRequestIDOnlyWhenTheGrammarAcceptsIt(t *testing.T) {
 	tests := []struct {
-		name     string
-		header   string
-		ctxID    string
-		explicit map[string]string // Request.Headers
-		defaults map[string]string // DefaultHeaders
-		wantSent string
-		wantLog  bool
+		name       string
+		header     string
+		ctxID      string
+		explicit   map[string]string // Request.Headers
+		defaults   map[string]string // DefaultHeaders
+		wantSent   string
+		wantLogged string // "" means no request_id on any line
 	}{
-		{name: "valid_context_id", ctxID: "ctx-ok", wantSent: "ctx-ok", wantLog: true},
+		{name: "valid_context_id", ctxID: "ctx-ok", wantSent: "ctx-ok", wantLogged: "ctx-ok"},
 		{
 			name: "explicit_request_header_outside_charset", ctxID: "ctx-ok",
 			explicit: map[string]string{gobrickstrace.HeaderXRequestID: "bad id.x"}, wantSent: "bad id.x",
@@ -3263,11 +3271,7 @@ func TestClientLogsRequestIDOnlyWhenTheGrammarAcceptsIt(t *testing.T) {
 			got := traceIDProbe(ctx, t, b, traceHeaderOrDefault(tt.header), &Request{Headers: tt.explicit})
 
 			assert.Equal(t, tt.wantSent, got, "an explicit or vendor value is sent unchanged")
-			want := ""
-			if tt.wantLog {
-				want = tt.wantSent
-			}
-			assertClientLinesRequestID(t, fakeLog.events, want)
+			assertClientLinesRequestID(t, fakeLog.events, tt.wantLogged)
 		})
 	}
 }
