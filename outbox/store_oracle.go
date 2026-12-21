@@ -4,6 +4,7 @@ package outbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/gaborage/go-bricks/database"
@@ -78,12 +79,28 @@ func NewOracleStore(tableName string) (Store, error) {
 // id treated as "already written", the inbox ledger's pattern. Oracle has no ON
 // CONFLICT, but ORA-00001 rolls back only the statement, so the caller's transaction
 // stays usable. The violation is declared expected so it is not logged as a failure.
+//
+// ORA-00001 does not say which constraint fired (the primary key's name is
+// system-generated), so the duplicate is confirmed by reading the id back: a violation of
+// any other unique index leaves no row under this id and is returned as the failure it is.
 func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error {
 	err := s.Insert(database.WithExpectedError(ctx, database.IsUniqueViolation), tx, record)
-	if database.IsUniqueViolation(err) {
-		return nil
+	if !database.IsUniqueViolation(err) {
+		return err
 	}
-	return err
+	f := s.qb.Filter()
+	var id string
+	probeErr := database.ExecuteQuerySingle(ctx, tx,
+		s.qb.Select("id").From(s.tableName).Where(f.Eq("id", record.ID)),
+		s.op("confirm duplicate id"), &id)
+	switch {
+	case probeErr == nil:
+		return nil
+	case errors.Is(probeErr, database.ErrNoRows):
+		return err
+	default:
+		return errors.Join(err, probeErr)
+	}
 }
 
 // scanOracleRecord reads one FetchPending row. Oracle stores an empty
