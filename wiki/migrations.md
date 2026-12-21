@@ -19101,13 +19101,16 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   a client log line whose value is outside that grammar, a vendor id under a custom header or a
   value set explicitly through `Request.Headers` or `WithDefaultHeader` included; a strict schema or
   test of the three lines' keys; a join on the refusal WARN's `request_id` for a client whose
-  `X-Request-ID` is missing or outside the grammar; or a
+  `X-Request-ID` is missing or outside the grammar; an alert, dashboard or query on the level of
+  access lines, in a service whose handlers call a peer through a client with an inbound JOSE
+  policy; or a
   `NewTraceIDInterceptor`/`NewTraceIDInterceptorFor` whose context id can fail the same rule; or, on
   a client with retries, a generator or a peer that relies on one id per attempt. no-match = every
   source yields ids inside the grammar (the framework's own context ids and the default UUID
   generator always do), no query reads `request_id` for a client line whose header value is outside
-  it, no strict schema or test reads the three lines' keys, and nothing tells the retries of one
-  call apart by this id.
+  it, no strict schema or test reads the three lines' keys, nothing reads the level of access
+  lines whose handler can meet a JOSE plaintext refusal, and nothing tells the retries of one call
+  apart by this id.
 - scope: the trace header the client fills when the request does not carry it, both trace-ID
   interceptors, and the id fields of the client's request and response log lines, info and debug,
   and of the JOSE plaintext-refusal WARN. The client takes the extractor's id, else the generator's,
@@ -19139,12 +19142,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   active span; the WARN no longer writes the context's id as `request_id`, and inside an HTTP
   handler it raises that request's access line to WARN. A minted id is logged as `request_id` only.
 - apply: join a client line to the work that made the call on `correlation_id`, and to the peer's
-  log on `request_id`; add the new keys to a strict schema. Make an extractor or generator that
-  feeds `X-Request-ID` yield ids inside the grammar where a peer or join needs that exact value.
-  Repoint a query that read `request_id` on a client line carrying a vendor or explicit
-  out-of-grammar value at the peer's own record of the header, or at the trace through
-  `traceparent`. To tell attempts apart with tracing on, read the `traceparent`: each attempt sends its
-  own span id, unless the request already carries one or `WithW3CTrace(false)` turns it off.
+  log on `request_id`; add the new keys to a strict schema. Expect a request whose handler met a
+  JOSE plaintext refusal to log its access line at WARN or above, a 200 included, and adjust an alert
+  on them. Make an extractor or generator that feeds `X-Request-ID` yield ids inside the grammar where
+  a peer or join needs that exact value. Repoint a query that read `request_id` on a client line
+  carrying a vendor or explicit out-of-grammar value at the peer's own record of the header, or at
+  the trace through `traceparent`. To tell attempts apart with tracing on, read the `traceparent`:
+  each attempt sends its own span id, unless the request already carries one or
+  `WithW3CTrace(false)` turns it off.
 - verify: `go build ./... && go test ./...`, then send one request from a context whose id is
   `bad id.x` and expect the peer to receive a UUID under `X-Request-ID` and the `REST client request`
   line to log that UUID as `request_id` and `bad id.x` as `correlation_id`.
