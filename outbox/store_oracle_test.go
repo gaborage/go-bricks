@@ -533,7 +533,7 @@ func TestOracleStoreLeadNotLeader(t *testing.T) {
 
 // TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID pins the read-back after ORA-00001:
 // only a row under the id means "already written"; a violation of any other unique index
-// leaves none and is returned, and a failed read returns the violation beside it.
+// leaves none and is returned, and a failed read is returned without the violation.
 func TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID(t *testing.T) {
 	probeErr := errors.New("connection reset")
 	tests := []struct {
@@ -569,10 +569,12 @@ func TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID(t *testing.T) {
 				return
 			}
 			require.Error(t, err)
-			assert.True(t, database.IsUniqueViolation(err))
 			if tt.probeErr != nil {
 				require.ErrorIs(t, err, tt.probeErr)
+				assert.False(t, database.IsUniqueViolation(err), "an unconfirmed violation must not read as a duplicate")
+				return
 			}
+			assert.True(t, database.IsUniqueViolation(err))
 		})
 	}
 }

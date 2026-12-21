@@ -515,16 +515,6 @@ func (s *lazyStore) Insert(ctx context.Context, tx dbtypes.Tx, record *Record) e
 	return store.Insert(ctx, tx, record)
 }
 
-// insertIfAbsent forwards a keyed insert to the tenant's store, which the publisher
-// reaches only through this wrapper.
-func (s *lazyStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error {
-	store, err := s.module.ensureStoreInitialized(ctx)
-	if err != nil {
-		return err
-	}
-	return insertKeyed(ctx, store, tx, record)
-}
-
 func (s *lazyStore) FetchPending(ctx context.Context, db dbtypes.Interface, batchSize int) ([]Record, error) {
 	store, err := s.module.ensureStoreInitialized(ctx)
 	if err != nil {
