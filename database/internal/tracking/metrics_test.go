@@ -923,11 +923,11 @@ func TestRegisterConnectionPoolMetricsBindsAtRegistration(t *testing.T) {
 	sw := bindtest.NewMeterSwap(t)
 	conn := &mockStatsConnection{stats: map[string]any{"max_open_connections": int(25)}}
 
-	defer RegisterConnectionPoolMetrics(conn, "postgresql", "first-host", 5432, "")()
+	t.Cleanup(RegisterConnectionPoolMetrics(conn, "postgresql", "first-host", 5432, ""))
 	assert.Equal(t, []string{"first-host"}, poolMaxHosts(t, sw.First.Collect(t)))
 
 	sw.Swap(t)
-	defer RegisterConnectionPoolMetrics(conn, "postgresql", "second-host", 5432, "")()
+	t.Cleanup(RegisterConnectionPoolMetrics(conn, "postgresql", "second-host", 5432, ""))
 	assert.Equal(t, []string{"second-host"}, poolMaxHosts(t, sw.Second.Collect(t)))
 }
 

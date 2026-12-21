@@ -379,11 +379,11 @@ func TestRegisterManagerMetricsBindsAtRegistration(t *testing.T) {
 	sw := bindtest.NewMeterSwap(t)
 	stats := func() ManagerMetricsStats { return ManagerMetricsStats{ActiveCaches: 1} }
 
-	defer RegisterManagerMetrics(stats, "first-pool")()
+	t.Cleanup(RegisterManagerMetrics(stats, "first-pool"))
 	assert.Equal(t, []string{"first-pool"}, activeCachePools(t, sw.First.Collect(t)))
 
 	sw.Swap(t)
-	defer RegisterManagerMetrics(stats, "second-pool")()
+	t.Cleanup(RegisterManagerMetrics(stats, "second-pool"))
 	assert.Equal(t, []string{"second-pool"}, activeCachePools(t, sw.Second.Collect(t)))
 }
 
