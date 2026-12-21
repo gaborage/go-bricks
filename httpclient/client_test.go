@@ -3094,9 +3094,9 @@ const (
 	testVendorTraceID   = "Root=1-67891233-abcdef012345678912345678"
 )
 
-// traceIDProbe sends one request through a client built by configure and returns
+// traceIDProbe sends one request through a client built from b and returns
 // the value the server received under header.
-func traceIDProbe(t *testing.T, b *Builder, ctx context.Context, header string, req *Request) string {
+func traceIDProbe(ctx context.Context, t *testing.T, b *Builder, header string, req *Request) string {
 	t.Helper()
 	var got string
 	server := newIPv4TestServer(t, nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
@@ -3110,6 +3110,33 @@ func traceIDProbe(t *testing.T, b *Builder, ctx context.Context, header string, 
 	_, err = built.Get(ctx, req)
 	require.NoError(t, err)
 	return got
+}
+
+func traceHeaderOrDefault(header string) string {
+	if header == "" {
+		return gobrickstrace.HeaderXRequestID
+	}
+	return header
+}
+
+// assertClientLinesRequestID asserts the four client lines (request and response, info
+// and debug) carry want as request_id, or no request_id at all when want is "".
+func assertClientLinesRequestID(t *testing.T, events []loggedEvent, want string) {
+	t.Helper()
+	var logged int
+	for _, ev := range events {
+		if ev.message != testRestClientRequest && ev.message != testRestClientResponse {
+			continue
+		}
+		logged++
+		id, ok := ev.fields["request_id"]
+		if want == "" {
+			assert.False(t, ok, "%s %s carries request_id %v", ev.level, ev.message, id)
+			continue
+		}
+		assert.Equal(t, want, id, "%s %s", ev.level, ev.message)
+	}
+	assert.Equal(t, 4, logged, "info and debug, request and response")
 }
 
 // assertFreshTraceID asserts got is a UUID and none of the refused candidates.
@@ -3140,7 +3167,8 @@ func TestClientTraceIDFillRefusesWhatTheHeaderCannotCarry(t *testing.T) {
 		generator func() string
 		want      string // "" means a fresh UUID
 	}
-	tests := []tc{
+	tests := make([]tc, 0, 10+3*len(invalid))
+	tests = append(tests, []tc{
 		{name: "valid_context_id", ctxID: "ctx-ok", want: "ctx-ok"},
 		{name: "valid_extractor_id", extractor: fixed("ext-ok"), want: "ext-ok"},
 		{name: "valid_generator_id", generator: gen("gen-ok"), want: "gen-ok"},
@@ -3151,7 +3179,7 @@ func TestClientTraceIDFillRefusesWhatTheHeaderCannotCarry(t *testing.T) {
 		{name: "custom_header_context_id_crlf", header: testAmznTraceHeader, ctxID: invalid["crlf"]},
 		{name: "custom_header_extractor_crlf_falls_to_generator", header: testAmznTraceHeader, extractor: fixed(invalid["crlf"]), generator: gen("gen-ok"), want: "gen-ok"},
 		{name: "custom_header_generator_crlf", header: testAmznTraceHeader, generator: gen(invalid["crlf"])},
-	}
+	}...)
 	for kind, id := range invalid {
 		tests = append(tests,
 			tc{name: "context_id_" + kind, ctxID: id},
@@ -3168,12 +3196,8 @@ func TestClientTraceIDFillRefusesWhatTheHeaderCannotCarry(t *testing.T) {
 			if tt.ctxID != "" {
 				ctx = gobrickstrace.WithTraceID(ctx, tt.ctxID)
 			}
-			header := tt.header
-			if header == "" {
-				header = gobrickstrace.HeaderXRequestID
-			}
 
-			got := traceIDProbe(t, b, ctx, header, &Request{})
+			got := traceIDProbe(ctx, t, b, traceHeaderOrDefault(tt.header), &Request{})
 
 			if tt.want != "" {
 				assert.Equal(t, tt.want, got)
@@ -3195,7 +3219,7 @@ func TestClientTraceIDFillUnderACustomHeaderNeverFailsTheRequest(t *testing.T) {
 		id := "a" + string([]byte{byte(c)}) + "z"
 		ctx := gobrickstrace.WithTraceID(context.Background(), id)
 
-		got := traceIDProbe(t, NewBuilder(createTestLogger()).WithTraceIDHeader(testAmznTraceHeader), ctx, testAmznTraceHeader, &Request{})
+		got := traceIDProbe(ctx, t, NewBuilder(createTestLogger()).WithTraceIDHeader(testAmznTraceHeader), testAmznTraceHeader, &Request{})
 
 		if c < 0x20 || c == 0x7f {
 			assertFreshTraceID(t, got, id)
@@ -3234,29 +3258,16 @@ func TestClientLogsRequestIDOnlyWhenTheGrammarAcceptsIt(t *testing.T) {
 			for k, v := range tt.defaults {
 				b = b.WithDefaultHeader(k, v)
 			}
-			header := tt.header
-			if header == "" {
-				header = gobrickstrace.HeaderXRequestID
-			}
 			ctx := gobrickstrace.WithTraceID(context.Background(), tt.ctxID)
 
-			got := traceIDProbe(t, b, ctx, header, &Request{Headers: tt.explicit})
+			got := traceIDProbe(ctx, t, b, traceHeaderOrDefault(tt.header), &Request{Headers: tt.explicit})
 
 			assert.Equal(t, tt.wantSent, got, "an explicit or vendor value is sent unchanged")
-			var logged int
-			for _, ev := range fakeLog.events {
-				if ev.message != testRestClientRequest && ev.message != testRestClientResponse {
-					continue
-				}
-				logged++
-				id, ok := ev.fields["request_id"]
-				if tt.wantLog {
-					assert.Equal(t, tt.wantSent, id, "%s %s", ev.level, ev.message)
-				} else {
-					assert.False(t, ok, "%s %s carries request_id %v", ev.level, ev.message, id)
-				}
+			want := ""
+			if tt.wantLog {
+				want = tt.wantSent
 			}
-			assert.Equal(t, 4, logged, "info and debug, request and response")
+			assertClientLinesRequestID(t, fakeLog.events, want)
 		})
 	}
 }
