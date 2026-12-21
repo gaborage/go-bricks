@@ -76,9 +76,9 @@ func NewOracleStore(tableName string) (Store, error) {
 }
 
 // insertIfAbsent is the keyed insert: the plain insert with a unique violation on the
-// id treated as "already written", the inbox ledger's pattern. Oracle has no ON
-// CONFLICT, but ORA-00001 rolls back only the statement, so the caller's transaction
-// stays usable. The violation is declared expected so it is not logged as a failure.
+// id treated as "already written". Oracle has no ON CONFLICT, but ORA-00001 rolls back
+// only the statement, so the caller's transaction stays usable. The violation is
+// declared expected, the inbox ledger's seam, so it is not logged as a failure.
 //
 // ORA-00001 does not say which constraint fired (the primary key's name is
 // system-generated), so the duplicate is confirmed by reading the id back: a violation of
