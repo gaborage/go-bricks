@@ -651,8 +651,9 @@ func (p *provider) shutdownTimeout() time.Duration {
 // other: the lock is held only to admit and release one. The first Shutdown
 // supersedes every flush: one in flight is canceled, and the batch it was
 // exporting can be lost; one that starts once Shutdown has begun reaches no
-// signal. Either returns an error matching context.Canceled, even while ctx is
-// alive.
+// signal and returns at once. Either returns an error matching
+// context.Canceled, even while ctx is alive, and so does a flush that Shutdown
+// cancels after its signals have returned but before it has returned itself.
 func (p *provider) ForceFlush(ctx context.Context) error {
 	flushCtx, release, err := p.admitFlush(ctx)
 	if err != nil {

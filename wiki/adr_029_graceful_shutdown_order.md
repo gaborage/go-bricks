@@ -7,7 +7,8 @@
 > `Provider.Shutdown` call cancels every `Provider.ForceFlush` still in flight before it shuts the
 > signals down, and a `ForceFlush` that starts once `Shutdown` has begun returns at once without
 > reaching a signal; both return an error matching `context.Canceled`, even while the flush's own
-> context is alive. Admitting a flush and starting the shutdown are atomic with respect to each
+> context is alive, and so does a flush that `Shutdown` cancels after its signals have returned
+> but before it has returned itself. Admitting a flush and starting the shutdown are atomic with respect to each
 > other, so no flush is admitted after the cancel, and concurrent flushes still run concurrently.
 > Before, the pinned SDK's trace and logger providers waited for a flush in flight inside the
 > shutdown bound; a flush that outlasted it made `Shutdown` return `context deadline exceeded`
