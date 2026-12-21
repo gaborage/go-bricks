@@ -95,7 +95,7 @@ func setsOf[P any](points []P, attrs func(P) attribute.Set) []attribute.Set {
 
 func appendAttrs(out []string, kvs []attribute.KeyValue) []string {
 	for _, kv := range kvs {
-		out = append(out, string(kv.Key)+"="+kv.Value.Emit())
+		out = append(out, string(kv.Key)+"="+kv.Value.String())
 	}
 	return out
 }

@@ -136,13 +136,13 @@ func TestFrameworkRoutesKeepValuesOutOfEverySink(t *testing.T) {
 	for _, r := range frameworkRouteScanRequests {
 		for _, sp := range testutil.ScanSpellings {
 			target := base + strings.ReplaceAll(r.path, "{v}", sp.Value) + "?q=" + testutil.ScanQuery
-			req, err := http.NewRequestWithContext(t.Context(), r.method, target, http.NoBody)
-			require.NoError(t, err)
+			req, reqErr := http.NewRequestWithContext(t.Context(), r.method, target, http.NoBody)
+			require.NoError(t, reqErr)
 			if r.authorized {
 				req.Header.Set("Authorization", "Bearer "+scanDebugToken)
 			}
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
+			resp, doErr := http.DefaultClient.Do(req)
+			require.NoError(t, doErr)
 			_, _ = io.Copy(io.Discard, resp.Body)
 			require.NoError(t, resp.Body.Close())
 			sent++

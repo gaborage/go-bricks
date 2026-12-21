@@ -35,7 +35,7 @@ func TestMetricPointTextsWalksEveryAggregation(t *testing.T) {
 		metricdata.Histogram[int64]{DataPoints: []metricdata.HistogramDataPoint[int64]{{Attributes: set}}},
 		metricdata.Histogram[float64]{DataPoints: []metricdata.HistogramDataPoint[float64]{{Attributes: set}}},
 	}
-	var metrics []metricdata.Metrics
+	metrics := make([]metricdata.Metrics, 0, len(aggs))
 	for _, agg := range aggs {
 		metrics = append(metrics, metricdata.Metrics{Name: "m", Data: agg})
 	}
