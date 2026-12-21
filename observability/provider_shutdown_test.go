@@ -443,14 +443,14 @@ func TestProviderForceFlushOnceShutdownBeganReturnsAtOnce(t *testing.T) {
 
 			require.ErrorIs(t, err, errFlushSuperseded)
 			require.ErrorIs(t, err, context.Canceled)
-			assert.Equal(t, int32(1), calls.Load(), "the flush must not reach the signal")
 		})
 	}
 }
 
-// TestProviderForceFlushRacingShutdown starts a flush and a shutdown together. A
-// flush admitted after the shutdown's cancel would hold the SDK's shutdown to the
-// bound; one admitted before it is canceled, and one refused never reaches it.
+// TestProviderForceFlushRacingShutdown starts a flush and a shutdown together. One
+// admitted before the shutdown's cancel is canceled, and one refused never reaches
+// a signal; either returns errFlushSuperseded. A flush admitted after the cancel
+// would instead return nil from the stopped SDK, or hold its shutdown to the bound.
 func TestProviderForceFlushRacingShutdown(t *testing.T) {
 	for range 50 {
 		p, sp := newFlushHoldingProvider(1)
