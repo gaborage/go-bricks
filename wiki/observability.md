@@ -300,7 +300,7 @@ four different identifiers, and they hold **different values by design**:
 
 | field | what it is | when it appears |
 | --- | --- | --- |
-| `correlation_id` | the framework's cross-service id — what travels as `X-Request-ID`, what both messaging lanes stamp on every outcome line, and what the scheduler stamps on every job summary line | always |
+| `correlation_id` | the framework's cross-service id — what travels as `X-Request-ID`, what both messaging lanes stamp on every outcome line, and what the scheduler stamps on every job summary line and plants in the job's context | always |
 | `action_id` | the unit of work the line belongs to: one HTTP request, one consumed message or one scheduled job run. It is the unit's span id when a local span exists (the server, consume or `job.execute` span), otherwise a random id of the same shape drawn on first use, so a request and the message it caused share `correlation_id` but not `action_id` | on every line bound with `log.WithContext` inside a unit |
 | `trace_id` | the OpenTelemetry trace id of the span the line was written under | only when a tracer provider is registered |
 | `span_id` | the OpenTelemetry span id | only when a tracer provider is registered |
@@ -321,7 +321,9 @@ and the lines of a message it published and the same service consumed, on `corre
 with tracing on or off; `action_id` tells the request's lines from the consumer's. A publish
 whose own headers pre-set a valid `traceparent` is the exception: it brings its own id (the
 `X-Request-ID` preset beside it when valid, else its trace-id), so the consumer's lines carry
-that id instead. A key the
+that id instead. A scheduled job's context carries its run's id, the summary line's
+`correlation_id`, so the job's own context-bound lines, its `httpclient` calls and its publishes
+share it ([scheduler.md](scheduler.md#correlation-id)). A key the
 line sets itself, through any setter or a `WithFields` binding, keeps the line's value and is
 not written again. `correlation_id` and `action_id` pass the same name masking as any other
 field, so a `log.sensitivefields` needle naming one masks it; `trace_id` and `span_id` are

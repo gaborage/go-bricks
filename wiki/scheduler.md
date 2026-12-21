@@ -247,6 +247,28 @@ The active zone appears in the
 [ADR-016](adr_016_database_session_timezone.md) and
 [ADR-023](adr_023_scheduler_timezone.md).
 
+## Correlation id
+
+Each run has one framework correlation id: the `correlation_id` its summary line reports. The
+scheduler plants it in the job's context before `Execute` runs, on scheduled and manual triggers,
+with tracing on or off, and on the panic path, so `trace.IDFromContext(ctx)` returns it inside the
+job. A line the job writes through `ctx.Logger().WithContext(ctx)` carries it, an `httpclient`
+call sends it as `X-Request-ID`, a publish carries it as `X-Request-ID` (and, on the classic lane,
+`CorrelationId`), and an outbox event the job publishes stores it and is relayed with it, unless the
+message's own headers pre-set a valid `traceparent`, which brings its own id. Each run gets its own
+id; an id the run's context already carries is kept. A job that sweeps tenants with
+`multitenant.ForEachTenant` shares the run's id across them; where tenants must not share one,
+plant a fresh id inside the callback with `trace.WithTraceID(ctx, uuid.NewString())`.
+
+The id is not a trace parent: no `traceparent` is planted, so a publish emits one its publisher
+generates, and its `X-Request-ID` is the run's id rather than that traceparent's trace-id.
+
+The framework's own jobs that forward stored messages do not lend their run's id to what they
+forward. The outbox relay ships a row stored without trace
+headers with a fresh id of its own, and the inbox hold drain replays a held message without an id
+of its own under a fresh one; a row or message that carries a valid `X-Request-ID` or
+`traceparent` keeps that identity.
+
 ## Deadlines
 
 Job contexts are cancel-only: they are cancelled on graceful shutdown
