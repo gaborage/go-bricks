@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -41,6 +42,77 @@ func TestValidateRequestIDRejectsWhatCannotBeCorrelated(t *testing.T) {
 			assert.Equal(t, tt.want, ValidateRequestID(tt.id))
 		})
 	}
+}
+
+// Each accepted range is pinned at both ends, and each byte just outside it is
+// refused.
+func TestValidateRequestIDCharsetAndLengthBoundaries(t *testing.T) {
+	tests := []struct {
+		name   string
+		id     string
+		accept bool
+	}{
+		{name: "length_0", id: ""},
+		{name: "length_1", id: "a", accept: true},
+		{name: "length_128", id: strings.Repeat("Z", 128), accept: true},
+		{name: "length_129", id: strings.Repeat("Z", 129)},
+		{name: "digit_0", id: "0", accept: true},
+		{name: "digit_9", id: "9", accept: true},
+		{name: "upper_a", id: "A", accept: true},
+		{name: "upper_z", id: "Z", accept: true},
+		{name: "lower_a", id: "a", accept: true},
+		{name: "lower_z", id: "z", accept: true},
+		{name: "underscore", id: "_", accept: true},
+		{name: "hyphen", id: "-", accept: true},
+		{name: "slash_below_0", id: "/"},
+		{name: "colon_above_9", id: ":"},
+		{name: "at_below_upper_a", id: "@"},
+		{name: "bracket_above_upper_z", id: "["},
+		{name: "backtick_below_lower_a", id: "`"},
+		{name: "brace_above_lower_z", id: "{"},
+		{name: "comma_below_hyphen", id: ","},
+		{name: "dot_above_hyphen", id: "."},
+		{name: "caret_below_underscore", id: "^"},
+		{name: "refused_byte_after_valid_ones", id: "abc/"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := ""
+			if tt.accept {
+				want = tt.id
+			}
+			assert.Equal(t, want, ValidateRequestID(tt.id))
+		})
+	}
+}
+
+// requestIDOracle is the reference grammar ValidateRequestID must agree with.
+var requestIDOracle = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func FuzzValidateRequestID(f *testing.F) {
+	for _, seed := range []string{
+		"",
+		strings.Repeat("a", 128),
+		strings.Repeat("a", 129),
+		"rid-123\n",
+		"\n",
+		"rid-ünïcode",
+		"rid-\xff\xfe",
+		"\x80",
+		"0b3e1d2c-4f5a-6789-abcd-ef0123456789",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, id string) {
+		want := ""
+		if requestIDOracle.MatchString(id) {
+			want = id
+		}
+		if got := ValidateRequestID(id); got != want {
+			t.Fatalf("ValidateRequestID(%q) = %q, oracle wants %q", id, got, want)
+		}
+	})
 }
 
 func TestValidateTraceParentIsSpecExact(t *testing.T) {
@@ -289,6 +361,24 @@ func TestValidateTraceState(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, ValidateTraceState(tt.state))
+		})
+	}
+}
+
+func BenchmarkValidateRequestID(b *testing.B) {
+	for _, bc := range []struct {
+		name string
+		id   string
+	}{
+		{name: "uuid", id: "0b3e1d2c-4f5a-6789-abcd-ef0123456789"},
+		{name: "at_the_limit", id: strings.Repeat("a", 128)},
+		{name: "oversized_refused", id: strings.Repeat("a", 5000)},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				ValidateRequestID(bc.id)
+			}
 		})
 	}
 }
