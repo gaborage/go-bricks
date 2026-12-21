@@ -274,9 +274,6 @@ func (qb *QueryBuilder) judgeConflictPredicate(predicate dbtypes.Filter, conflic
 	if predicate == nil {
 		return "", nil
 	}
-	if isNilValue(predicate) {
-		return "", fmt.Errorf("%w: conflict predicate is a nil %T", dbtypes.ErrUpsertInvalidOption, predicate)
-	}
 	sql, args, err := predicate.ToSQL()
 	if err != nil {
 		return "", fmt.Errorf("%w: conflict predicate: %w", dbtypes.ErrUpsertInvalidOption, err)
@@ -309,7 +306,7 @@ func (qb *QueryBuilder) isConflictNullExclusion(predicate dbtypes.Filter, confli
 	if len(conflicts) != 1 {
 		return false
 	}
-	// judgeConflictPredicate has already refused a nil *Filter.
+	// ResolveUpsertOptions has already refused a nil *Filter.
 	if pointer, ok := predicate.(*Filter); ok {
 		predicate = *pointer
 	}
@@ -327,18 +324,6 @@ func (qb *QueryBuilder) isConflictNullExclusion(predicate dbtypes.Filter, confli
 		}
 	}
 	return false
-}
-
-// isNilValue reports a typed nil of any nil-capable kind, whose own methods
-// may dereference or call it.
-func isNilValue(v any) bool {
-	r := reflect.ValueOf(v)
-	switch r.Kind() {
-	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan:
-		return r.IsNil()
-	default:
-		return false
-	}
 }
 
 // dollarPlaceholder spots a PostgreSQL positional parameter written into a

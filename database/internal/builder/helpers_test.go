@@ -1836,31 +1836,6 @@ func TestOperandJudgeAtTheUpsertCells(t *testing.T) {
 	}
 }
 
-func TestIsNilValue(t *testing.T) {
-	tests := []struct {
-		name  string
-		value any
-		want  bool
-	}{
-		{name: "nil_pointer", value: (*int)(nil), want: true},
-		{name: "nil_func", value: (func())(nil), want: true},
-		{name: "nil_map", value: map[string]any(nil), want: true},
-		{name: "nil_slice", value: []any(nil), want: true},
-		{name: "nil_chan", value: chan any(nil), want: true},
-		{name: "untyped_nil", value: nil, want: false},
-		{name: "pointer", value: new(int), want: false},
-		{name: "func", value: func() {}, want: false},
-		{name: "empty_map", value: map[string]any{}, want: false},
-		{name: "empty_slice", value: []any{}, want: false},
-		{name: "struct", value: struct{}{}, want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, isNilValue(tt.value))
-		})
-	}
-}
-
 func TestBuildUpsertRefusesConflictPredicateMisuseOnEveryVendor(t *testing.T) {
 	for _, vendor := range []string{dbtypes.PostgreSQL, dbtypes.Oracle} {
 		qb := NewQueryBuilder(vendor)
