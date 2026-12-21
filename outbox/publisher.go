@@ -73,22 +73,21 @@ func (p *outboxPublisher) Publish(ctx context.Context, tx dbtypes.Tx, event *app
 
 	// Capture trace context (traceparent / X-Request-ID / tracestate) from the
 	// publish context into the persisted headers. The relay runs later as a
-	// detached scheduled job whose context carries no trace, so Publish — the
+	// detached scheduled job that never lends its own run's id to a row, so Publish — the
 	// only point where the originating request context is still live — must
 	// snapshot it. Persisting it here lets the relay replay the SAME trace to
 	// the broker (messaging.preparePublishing honors an existing traceparent
 	// header), so the consumer's message-scoped logger reports the originating
 	// trace id instead of a freshly generated one. Mirrors the injection the
 	// direct AMQP fast-path performs, keeping outbox + direct publishes
-	// trace-equivalent. Untraced publishes (no trace in context) are left as-is
-	// so background events don't accrue synthetic trace headers.
+	// trace-equivalent. Untraced publishes (no trace in context) are left as-is;
+	// a scheduled job's context carries its run's id, so its rows are traced.
 	headers, err := marshalHeaders(ctx, event.Headers, stamp, contentType)
 	if err != nil {
 		return "", fmt.Errorf("outbox: failed to marshal headers: %w", err)
 	}
 
 	record := &Record{
-		ID:          uuid.New().String(),
 		EventType:   event.EventType,
 		AggregateID: event.AggregateID,
 		Payload:     payload,
@@ -107,11 +106,23 @@ func (p *outboxPublisher) Publish(ctx context.Context, tx dbtypes.Tx, event *app
 		record.RoutingKey = routingKey
 	}
 
-	if err := p.store.Insert(ctx, tx, record); err != nil {
+	if err := p.insert(ctx, tx, stamp, record, event.DedupKey); err != nil {
 		return "", err
 	}
 
 	return record.ID, nil
+}
+
+// insert assigns the record's ID and writes it. An unkeyed event keeps a random ID and
+// the plain insert; a keyed one takes the ID derived from its resolved destination and
+// the idempotent insert, so a duplicate writes nothing and returns the same ID.
+func (p *outboxPublisher) insert(ctx context.Context, tx dbtypes.Tx, stamp string, record *Record, key string) error {
+	if key == "" {
+		record.ID = uuid.New().String()
+		return p.store.Insert(ctx, tx, record)
+	}
+	record.ID = dedupEventID(stamp, record, key)
+	return insertKeyed(ctx, p.store, tx, record)
 }
 
 // validateEvent judges what the caller supplied, before anything is resolved and

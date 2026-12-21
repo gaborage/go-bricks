@@ -799,8 +799,11 @@ func (m *Module) executeJob(entry *jobEntry, ctx *jobContextImpl) {
 	ctx = ctx.withContext(action.Start(ctx.Context))
 
 	// The run's framework correlation id, minted before the recovery defer so
-	// both summary calls report the same value.
+	// both summary calls report the same value. EnsureTraceID mints without
+	// storing, so the id is planted here: the job's context-bound lines, outbound
+	// calls and publishes then reuse it instead of each minting their own.
 	correlationID := gobrickstrace.EnsureTraceID(ctx)
+	ctx = ctx.withContext(gobrickstrace.WithTraceID(ctx.Context, correlationID))
 
 	window := entry.windowFor(ctx.TriggerType())
 	rec := entry.newRecorder(ctx, window)

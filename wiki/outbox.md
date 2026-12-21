@@ -119,6 +119,62 @@ outbox:
 | `Exchange` | string | No | Target AMQP exchange (falls back to `defaultexchange` config) |
 | `RoutingKey` | string | No | AMQP routing key (falls back to `EventType`) |
 | `Stream` | string | No | Selects the native super-stream lane instead of an exchange. Must be listed in `outbox.superstreams`, requires a tenant in context (it becomes the partition key), and is mutually exclusive with `Exchange` and `RoutingKey`. See [Lanes and Ordering](#lanes-and-ordering). |
+| `DedupKey` | string | No | Makes publishing idempotent: the event id is derived from the tenant, `EventType`, the resolved destination and this key, and publishing the same event again writes nothing and returns the first id. Empty keeps a random id. See [Idempotent Publishing (DedupKey)](#idempotent-publishing-dedupkey). |
+
+## Idempotent Publishing (DedupKey)
+
+A producer whose own input arrives at least once (a webhook its sender retries, a redelivered
+message) sets `DedupKey` to something stable for that input, so each retry publishes the same
+event instead of a new one:
+
+```go
+id, err := s.outbox.Publish(ctx, tx, &app.OutboxEvent{
+    EventType:   "payment.settled",
+    AggregateID: paymentID,
+    Payload:     settlement,
+    Exchange:    "payments.events",
+    DedupKey:    webhookDeliveryID, // stable across the sender's retries
+})
+```
+
+- **The id is derived, not the key.** The row id, which the relay sends as `x-outbox-event-id` on
+  both lanes, is a version-5 UUID over the lane, the tenant stamp, `EventType`, the exchange and
+  routing key after `defaultexchange` and the `EventType` fallback are applied (or the stream)
+  and the key, each length-prefixed (ADR-195). Two events are the same when all of these match:
+  two tenants, two event types or two destinations with the same key are different events, and
+  an event relying on the defaults matches one stating the same values. The key itself is never
+  stored, sent, logged or put in an error.
+- **A duplicate is a success.** If the row already exists, `Publish` writes nothing, returns the
+  same id with a nil error and leaves the transaction usable, so later writes in it commit. The
+  first payload and headers win, and a dead-lettered row stays dead-lettered. PostgreSQL skips
+  the row with `ON CONFLICT DO NOTHING`; Oracle catches ORA-00001, which rolls back only the
+  statement, and reads the id back so a violation of any other unique index still fails. Under
+  READ COMMITTED (the default), a concurrent duplicate waits for the first transaction: skipped
+  if it commits, written if it rolls back. Under SERIALIZABLE that race returns an error on both
+  vendors, and a retry in a new transaction skips the row. Deduplication needs the `id` primary
+  key the framework's DDL creates: on a hand-made table without it, a keyed publish fails on
+  PostgreSQL (42P10) and writes duplicates on Oracle.
+- **Limits.**
+  - The aggregate id and the producing service are not part of the identity. One input that
+    yields several events of a type to one destination needs a key per event, and services
+    sharing an event type and destination must keep their keys apart (prefix the service name),
+    or an inbox drops the second service's event as a duplicate.
+  - Once the cleanup job removes the published row (`outbox.retentionperiod`, 72h by default),
+    the same key writes a new row with the same id. An inbox still recognizes that id within
+    `inbox.retentionperiod` (168h by default), so keep that window at least as long as the
+    producer can retry.
+  - A sealed event is deduplicated by its consumer on the seal's own `<sign family>:<jti>` key,
+    not the event id, and a payload sealed again carries a new `jti`. So once the outbox row is
+    gone, the inbox's recognition of the id does not cover a sealed event published again.
+  - Changing `outbox.defaultexchange` between retries changes the id, so a retry after that
+    change is a new event.
+  - The id is a hash of fields a reader of the message can mostly guess, so a low-entropy key
+    can be recovered from it by trying candidates. Never put a secret or a card number in a key.
+- **`MockOutbox`** (`outbox/testing`) records a keyed event once per tenant, event type,
+  exchange, routing key, stream and key, as written, and returns the first id. It applies no
+  default exchange and no `EventType` routing-key fallback, so an event relying on a default and
+  one stating the same value are two events in the mock; they are one event only on the real
+  publisher.
 
 ## Sealed Payloads
 
@@ -187,21 +243,31 @@ The handler and the consumer log the same `correlation_id`, unless the event's o
 `Headers` pre-set a valid `traceparent`, which brings its own id
 ([ADR-189](adr_189_published_messages_keep_the_request_id.md)).
 
-This requires capture at two points, because the relay runs as a *detached*
-scheduled job whose context carries no inbound trace:
+This requires capture at two points, because the relay runs as a separate
+scheduled job whose context carries only its own run's id:
 
 1. **`Publish` captures** the trace context from the publish `ctx` into the row's
-   `headers` column — the only point where the originating request context is
-   still live. Untraced publishes (background jobs with no trace in context) are
-   left untouched and persist no synthetic trace headers.
+   `headers` column — the only point where the originating context is still
+   live. A context with neither an id nor a `traceparent` adds no trace headers:
+   the row stores only what the event's own `Headers` supply, a `traceparent` or
+   `X-Request-ID` among them included. Supply those as strings: the column is JSON,
+   so a `[]byte` value is stored as base64 and the relay does not read it back as
+   the id. A scheduled job's context carries its run's id
+   ([scheduler.md](scheduler.md#correlation-id)), so an event a job publishes
+   stores that id and a generated `traceparent`.
 2. **The relay rehydrates** that trace context from the persisted headers into the
    context it republishes with, so the AMQP `CorrelationId` (surfaced by the
    consumer's failure-path log and the consume span) carries the originating id
    and the re-injected `traceparent` the originating trace, rather than freshly
-   generated ones.
+   generated ones. The relay never lends its own run's id to a row: a row stored
+   without trace headers ships with a fresh id of its own, on both lanes, as
+   before.
 
 No application code is required — capture/rehydration is automatic. Custom
-`Headers` you set on the event are preserved alongside the trace keys.
+`Headers` you set on the event are preserved alongside the trace keys, except an
+`X-Request-ID` set without a valid `traceparent` beside it: a publish context
+that carries an id (a request's, or a scheduled job's run) replaces it with that
+id, as a direct publish does. Set a valid `traceparent` beside it to keep it.
 
 ## Retry & Dead-Lettering
 

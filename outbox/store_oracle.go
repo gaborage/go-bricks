@@ -4,8 +4,10 @@ package outbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
+	"github.com/gaborage/go-bricks/database"
 	dbtypes "github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/internal/sqlid"
 )
@@ -71,6 +73,51 @@ func NewOracleStore(tableName string) (Store, error) {
 		return nil, err
 	}
 	return &oracleStore{sqlStore: newSQLStore(dbtypes.Oracle, "oracle", tableName, "error_msg", scanOracleRecord)}, nil
+}
+
+// insertIfAbsent is the keyed insert: the plain insert with a unique violation on the
+// id treated as "already written". Oracle has no ON CONFLICT, but ORA-00001 rolls back
+// only the statement, so the caller's transaction stays usable. The violation is
+// declared expected, the inbox ledger's seam, so it is not logged as a failure.
+//
+// ORA-00001 does not say which constraint fired (the primary key's name is
+// system-generated), so the duplicate is confirmed by reading the id back. No row under the
+// id means either another unique index fired or the cleanup job deleted the row after
+// the insert failed; the plain insert then runs once more, undeclared, so the first case
+// fails loudly with its own violation and the second writes the row again. That is the
+// retention limit keyed events already have on both vendors (a key published after its
+// row is cleaned up is a new row), met a few milliseconds early.
+//
+// Under SERIALIZABLE a row committed by a concurrent transaction after this one began is
+// not visible to the read, so that race returns the violation instead of skipping, as
+// PostgreSQL's ON CONFLICT raises a serialization failure there. Under READ COMMITTED the
+// re-run insert can meet the same id committed by another publish after the read; that
+// double race (the row deleted, then written again, between two statements) also returns
+// the violation. Either way no duplicate is written, the transaction stays usable, and a
+// retry in a new transaction skips the row.
+func (s *oracleStore) insertIfAbsent(ctx context.Context, tx dbtypes.Tx, record *Record) error {
+	err := s.Insert(database.WithExpectedError(ctx, database.IsUniqueViolation), tx, record)
+	if !database.IsUniqueViolation(err) {
+		return err
+	}
+	f := s.qb.Filter()
+	var id string
+	probeErr := database.ExecuteQuerySingle(ctx, tx,
+		s.qb.Select("id").From(s.tableName).Where(f.Eq("id", record.ID)),
+		s.op("confirm duplicate id"), &id)
+	switch {
+	case probeErr == nil:
+		return nil
+	case errors.Is(probeErr, database.ErrNoRows):
+		// The id is absent, so a violation here is another unique index's and is returned
+		// as the real unique violation it is, as PostgreSQL returns 23505 under ON CONFLICT
+		// ("id") for the same case. The keyed caller treats only a nil return as a skip.
+		return s.Insert(ctx, tx, record)
+	default:
+		// The read failed, so whether the id is a duplicate is unknown: the violation stays
+		// out of the chain, so a caller cannot take it for one.
+		return fmt.Errorf("outbox: unique violation (%s) not confirmed as a duplicate id: %w", err.Error(), probeErr)
+	}
 }
 
 // scanOracleRecord reads one FetchPending row. Oracle stores an empty

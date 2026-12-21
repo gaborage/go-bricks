@@ -3387,6 +3387,27 @@ the framework, and a failed startup no longer leaks a provider.
 
 ---
 
+### [ADR-195: A Keyed Outbox Event Takes a Derived, Idempotent ID](adr_195_outbox_caller_dedup_key.md)
+
+**Date:** 2026-12-20 | **Status:** Accepted | **Breaking:** compile-time only; `app.OutboxEvent` gains `DedupKey`, so an unkeyed `app.OutboxEvent{...}` literal stops compiling
+
+`Publish` gave every row a random UUID, so a producer whose input is retried wrote a second row
+under a new id each time and every consumer saw two events. `app.OutboxEvent` gains `DedupKey`:
+any string, which the framework turns into a version-5 UUID over the lane, the tenant stamp, the
+event type, the resolved destination and the key, each length-prefixed, under a fixed namespace.
+A keyed row is written by an insert that skips an id already in the ledger and leaves the
+caller's transaction usable (`ON CONFLICT DO NOTHING` on PostgreSQL, ORA-00001 caught on
+Oracle), so a duplicate writes nothing and returns the same id with a nil error, whatever the
+existing row's status; under SERIALIZABLE a concurrent duplicate returns an error and a retry in
+a new transaction skips it. The id leaves out the aggregate and the producing service, so a key
+names one event. `outbox.Store` and `outbox.Record` do not change. An unkeyed event keeps
+the random id and the plain insert. See [migrations.md](migrations.md) `[C76.4]`.
+
+**Key Benefits:** a retried producer publishes once per key, and consumers deduplicate the retry
+on the event id they already use.
+
+---
+
 ### [ADR-196: An Upsert Conflict Target Can Carry a Predicate That Binds No Value](adr_196_upsert_conflict_predicate.md)
 
 **Date:** 2026-12-20 | **Status:** Accepted | **Breaking:** for implementers only; `QueryBuilderInterface.BuildUpsert` gains a trailing `opts ...UpsertOption`, and every call compiles and renders unchanged

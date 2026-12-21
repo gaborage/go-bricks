@@ -4049,6 +4049,30 @@ _, err = s.outbox.Publish(ctx, tx, &app.OutboxEvent{
 })
 ```
 
+### Idempotent Event (DedupKey)
+
+```go
+// A producer whose input is retried (a webhook, a redelivered message) sets DedupKey to
+// something stable for that input. The event id becomes a UUID derived from the tenant,
+// EventType, the resolved destination and the key; publishing the same event again writes
+// nothing and returns the first id with a nil error, and tx stays usable. The first payload
+// wins and a dead-lettered row stays dead-lettered. The id leaves out the aggregate and the
+// producing service: key each event one input yields, and prefix the key with the service
+// name when services share an event type and destination. Never put a secret, a card number
+// or other personal data in the key: a guessable key can be recovered from the id.
+// Limits: under SERIALIZABLE a concurrent duplicate returns an error (retry in a new
+// transaction); after outbox.retentionperiod removes the row, the same key writes it again
+// (an inbox still dedups the id within inbox.retentionperiod); a re-sealed payload carries a
+// new seal jti, which sealed consumers dedup on; changing outbox.defaultexchange changes the id.
+id, err := s.outbox.Publish(ctx, tx, &app.OutboxEvent{
+    EventType:   "payment.settled",
+    AggregateID: paymentID,
+    Payload:     settlement,
+    Exchange:    "payments.events",
+    DedupKey:    webhookDeliveryID,
+})
+```
+
 ### Event with Custom Headers
 
 ```go
