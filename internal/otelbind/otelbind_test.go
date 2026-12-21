@@ -58,18 +58,6 @@ func newCountingBinding() countingBinding {
 
 func (b countingBinding) record() { b.Get().Add(context.Background(), 1) }
 
-func restoreMeterProvider(t *testing.T) {
-	t.Helper()
-	prev := otel.GetMeterProvider()
-	t.Cleanup(func() { otel.SetMeterProvider(prev) })
-}
-
-func restoreTracerProvider(t *testing.T) {
-	t.Helper()
-	prev := otel.GetTracerProvider()
-	t.Cleanup(func() { otel.SetTracerProvider(prev) })
-}
-
 func recorded(t *testing.T, mp *obtest.TestMeterProvider) int64 {
 	t.Helper()
 	v, err := obtest.GetMetricSumValue(mp.Collect(t), testCounter)
@@ -132,7 +120,7 @@ func TestMeterBindingFirstUsedBeforeAnyProviderFollowsEachInstall(t *testing.T) 
 }
 
 func TestMeterBindingFollowsUncomparableProviders(t *testing.T) {
-	restoreMeterProvider(t)
+	obtest.InstallTestMeterProvider(t)
 	b := newCountingBinding()
 	first, second, third := obtest.NewTestMeterProvider(), obtest.NewTestMeterProvider(), obtest.NewTestMeterProvider()
 
@@ -152,7 +140,7 @@ func TestMeterBindingFollowsUncomparableProviders(t *testing.T) {
 }
 
 func TestTracerBindingFollowsUncomparableProviders(t *testing.T) {
-	restoreTracerProvider(t)
+	obtest.InstallTestTraceProvider(t)
 	b := NewTracer(testScope)
 	first, second := obtest.NewTestTraceProvider(), obtest.NewTestTraceProvider()
 
@@ -168,7 +156,7 @@ func TestTracerBindingFollowsUncomparableProviders(t *testing.T) {
 }
 
 func TestBindingBoundNeverBinds(t *testing.T) {
-	restoreMeterProvider(t)
+	obtest.InstallTestMeterProvider(t)
 	b := newCountingBinding()
 
 	_, ok := b.Bound()
@@ -188,7 +176,7 @@ func TestBindingBoundNeverBinds(t *testing.T) {
 }
 
 func TestBindingConcurrentRecordAndSwap(t *testing.T) {
-	restoreMeterProvider(t)
+	obtest.InstallTestMeterProvider(t)
 	b := newCountingBinding()
 
 	var wg sync.WaitGroup
@@ -225,8 +213,8 @@ func TestBindingGetAllocsStable(t *testing.T) {
 	if racedetect.Enabled {
 		t.Skip("testing.AllocsPerRun is unreliable under -race; alloc baseline enforced by make test-alloc")
 	}
-	restoreMeterProvider(t)
-	restoreTracerProvider(t)
+	obtest.InstallTestMeterProvider(t)
+	obtest.InstallTestTraceProvider(t)
 	meters := newCountingBinding()
 	tracers := NewTracer(testScope)
 

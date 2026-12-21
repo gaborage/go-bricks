@@ -23,14 +23,13 @@ type MeterSwap struct {
 }
 
 // NewMeterSwap installs First and restores the previous provider on cleanup.
-// It installs a keep-alive provider before First, so otel's default delegating
-// provider, which latches onto the first provider installed in the binary,
-// never latches onto First, which Swap shuts down.
+// It installs a keep-alive provider before First (obtest's install helper,
+// which never shuts its provider down), so otel's default delegating provider,
+// which latches onto the first provider installed in the binary, never latches
+// onto First, which Swap shuts down.
 func NewMeterSwap(t *testing.T) *MeterSwap {
 	t.Helper()
-	prev := otel.GetMeterProvider()
-	t.Cleanup(func() { otel.SetMeterProvider(prev) })
-	otel.SetMeterProvider(obtest.NewTestMeterProvider())
+	obtest.InstallTestMeterProvider(t)
 
 	s := &MeterSwap{First: obtest.NewTestMeterProvider(), Second: obtest.NewTestMeterProvider()}
 	otel.SetMeterProvider(s.First)
@@ -55,9 +54,7 @@ type TracerSwap struct {
 // with the same keep-alive guard as NewMeterSwap.
 func NewTracerSwap(t *testing.T) *TracerSwap {
 	t.Helper()
-	prev := otel.GetTracerProvider()
-	t.Cleanup(func() { otel.SetTracerProvider(prev) })
-	otel.SetTracerProvider(obtest.NewTestTraceProvider())
+	obtest.InstallTestTraceProvider(t)
 
 	s := &TracerSwap{First: obtest.NewTestTraceProvider(), Second: obtest.NewTestTraceProvider()}
 	otel.SetTracerProvider(s.First)

@@ -20,7 +20,8 @@ import (
 
 // Binding holds a value built from a provider P, rebuilt when the installed P
 // changes. The value must be safe to read concurrently once built: a recorder
-// reads one snapshot and uses only it.
+// reads one snapshot and uses only it. P is always an interface type: NewMeter
+// and NewTracer are the only way to build a usable Binding.
 type Binding[P, V any] struct {
 	installed func() P
 	build     func(P) V
@@ -69,7 +70,8 @@ func (b *Binding[P, V]) Get() V {
 }
 
 // Bound returns the value bound last, without checking the installed provider,
-// and false when nothing has been bound yet.
+// and false when nothing has been bound yet. Recorders use Get; Bound is for one
+// that must never bind itself and relies on another call to keep it current.
 func (b *Binding[P, V]) Bound() (V, bool) {
 	if cur := b.bound.Load(); cur != nil {
 		return cur.value, true
@@ -78,14 +80,15 @@ func (b *Binding[P, V]) Bound() (V, bool) {
 	return zero, false
 }
 
-// rebind serializes binds so the last one stored reads the provider installed
-// last. Concurrent callers that saw the same change each build once; building
-// from an unchanged provider returns equivalent instruments, so that is waste,
-// not a fault, and it happens only right after a swap.
+// rebind builds once per provider change: callers that saw the same change
+// queue on the mutex, and all but the first find the new binding already stored.
 func (b *Binding[P, V]) rebind() V {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.installed()
+	if cur := b.bound.Load(); cur != nil && sameProvider(cur.provider, p) {
+		return cur.value
+	}
 	v := b.build(p)
 	b.bound.Store(&bound[P, V]{provider: p, value: v})
 	return v
