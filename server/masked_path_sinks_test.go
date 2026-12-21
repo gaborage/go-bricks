@@ -162,12 +162,18 @@ var scanShapes = []scanShape{
 // resolution at the seat; a well-formed one no checker holds reaches the handler adapter's
 // refusal; a composite resolver's header wins before the path is read.
 var (
-	malformedTenantShape = scanShape{name: "malformed_path_tenant", method: http.MethodGet, path: "/t/{v}/items/{v}",
-		status: http.StatusBadRequest, warn: `reason="resolver error"`}
-	unheldTenantShape = scanShape{name: "unheld_path_tenant", method: http.MethodGet, path: "/t/" + testutil.ScanTenant + "/items/{v}",
-		status: http.StatusBadRequest, warn: `reason="unknown tenant"`}
-	headerWonShape = scanShape{name: "header_won_tenant", method: http.MethodGet, path: "/t/" + testutil.ScanTenant + "/items/{v}",
-		status: http.StatusOK, header: http.Header{HeaderXTenantID: {observedKnownPathTenant}}}
+	malformedTenantShape = scanShape{
+		name: "malformed_path_tenant", method: http.MethodGet, path: "/t/{v}/items/{v}",
+		status: http.StatusBadRequest, warn: `reason="resolver error"`,
+	}
+	unheldTenantShape = scanShape{
+		name: "unheld_path_tenant", method: http.MethodGet, path: "/t/" + testutil.ScanTenant + "/items/{v}",
+		status: http.StatusBadRequest, warn: `reason="unknown tenant"`,
+	}
+	headerWonShape = scanShape{
+		name: "header_won_tenant", method: http.MethodGet, path: "/t/" + testutil.ScanTenant + "/items/{v}",
+		status: http.StatusOK, header: http.Header{HeaderXTenantID: {observedKnownPathTenant}},
+	}
 )
 
 type scanBindReq struct {
@@ -283,8 +289,8 @@ func (r *scanRig) serve(method, target string, header http.Header) (status int, 
 			kind = "access line"
 		}
 		texts[kind+" message"] = append(texts[kind+" message"], e.msg)
-		for k, v := range e.values {
-			texts[kind+" field "+k] = append(texts[kind+" field "+k], k+"="+v)
+		for _, k := range e.fields {
+			texts[kind+" field "+k] = append(texts[kind+" field "+k], k+"="+e.values[k])
 		}
 	}
 	texts["logger fields"] = r.log.boundFields()
@@ -292,7 +298,7 @@ func (r *scanRig) serve(method, target string, header http.Header) (status int, 
 }
 
 func findScanNeedles(texts map[string][]string, needles []string) []string {
-	var hits []string
+	hits := make([]string, 0, len(texts))
 	for _, label := range slices.Sorted(maps.Keys(texts)) {
 		hits = append(hits, testutil.FindNeedles(label, texts[label], needles)...)
 	}
