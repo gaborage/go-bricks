@@ -367,6 +367,7 @@ func TestBuildPostgreSQLUpsertRendersAnArgumentFreeConflictPredicate(t *testing.
 		{name: "or", predicate: f.Or(f.NotNull("k"), f.Null("note")), where: `(k IS NOT NULL OR note IS NULL)`},
 		{name: "not", predicate: f.Not(f.Null("k")), where: `NOT (k IS NULL)`},
 		{name: "dollar_inside_identifier", predicate: f.NotNull("note$1"), where: `note$1 IS NOT NULL`},
+		{name: "non_nil_pointer_filter", predicate: &otherFilter{sql: "k IS NOT NULL"}, where: `k IS NOT NULL`},
 		// SECURITY: Manual SQL review completed - constant identifier, no value, no caller input
 		{name: "raw_without_arguments", predicate: f.Raw(`"k" IS NOT NULL`), where: `"k" IS NOT NULL`},
 		// SECURITY: Manual SQL review completed - constant jsonb key test, `??` is squirrel's escaped literal `?`, no caller input

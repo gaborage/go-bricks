@@ -1836,6 +1836,28 @@ func TestOperandJudgeAtTheUpsertCells(t *testing.T) {
 	}
 }
 
+// Filters of each nil-capable kind besides a pointer. A nil func panics when
+// rendered; the others render a predicate a nil value must not get to.
+type funcFilter func() (string, []any, error)
+
+func (f funcFilter) ToSql() (sql string, args []any, err error) { return f() }
+func (f funcFilter) ToSQL() (sql string, args []any, err error) { return f() }
+
+type mapFilter map[string]any
+
+func (mapFilter) ToSql() (sql string, args []any, err error)   { return "k IS NOT NULL", nil, nil }
+func (m mapFilter) ToSQL() (sql string, args []any, err error) { return m.ToSql() }
+
+type sliceFilter []any
+
+func (sliceFilter) ToSql() (sql string, args []any, err error)   { return "k IS NOT NULL", nil, nil }
+func (s sliceFilter) ToSQL() (sql string, args []any, err error) { return s.ToSql() }
+
+type chanFilter chan any
+
+func (chanFilter) ToSql() (sql string, args []any, err error)   { return "k IS NOT NULL", nil, nil }
+func (c chanFilter) ToSQL() (sql string, args []any, err error) { return c.ToSql() }
+
 func TestBuildUpsertRefusesConflictPredicateMisuseOnEveryVendor(t *testing.T) {
 	for _, vendor := range []string{dbtypes.PostgreSQL, dbtypes.Oracle} {
 		qb := NewQueryBuilder(vendor)
@@ -1847,6 +1869,10 @@ func TestBuildUpsertRefusesConflictPredicateMisuseOnEveryVendor(t *testing.T) {
 		}{
 			{name: "nil_option", opts: []dbtypes.UpsertOption{nil}},
 			{name: "typed_nil_predicate", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate((*otherFilter)(nil))}},
+			{name: "typed_nil_func_predicate", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(funcFilter(nil))}},
+			{name: "typed_nil_map_predicate", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(mapFilter(nil))}},
+			{name: "typed_nil_slice_predicate", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(sliceFilter(nil))}},
+			{name: "typed_nil_chan_predicate", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(chanFilter(nil))}},
 			// SECURITY: Manual SQL review completed - constant function call, no caller input
 			{name: "predicate_fails_to_render", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(f.Eq("k", qb.MustExpr("UPPER('x')")))}, cause: dbtypes.ErrExpressionInFilter},
 			{name: "predicate_renders_no_sql", opts: []dbtypes.UpsertOption{dbtypes.WithConflictPredicate(otherFilter{sql: " "})}},
