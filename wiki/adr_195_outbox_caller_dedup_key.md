@@ -46,6 +46,9 @@ The implementation follows from them:
   inbox ledger's pattern per vendor. PostgreSQL uses `INSERT … ON CONFLICT ("id") DO NOTHING`,
   because a plain duplicate insert raises 23505 and aborts the transaction. Oracle runs the plain
   insert and treats ORA-00001 as already written, because Oracle rolls back only the statement.
+  ORA-00001 does not name its constraint, so Oracle confirms the duplicate by reading the id
+  back in the same transaction: a violation of any other unique index is returned, not
+  swallowed. The swallowed violation is declared expected, so it logs at DEBUG.
   On both, a concurrent duplicate waits for the first transaction: it is skipped if that commits
   and written if it rolls back. The first payload and headers win, and a dead-lettered row stays
   dead-lettered. An unkeyed event keeps the plain insert.
@@ -54,7 +57,8 @@ The implementation follows from them:
   a store without the capability refuses a keyed event rather than falling back to the plain
   insert.
 - **`MockOutbox`** records a keyed event once per tenant, event type, exchange, routing key,
-  stream and key, as stated (it knows no default exchange), and returns the first id.
+  stream and key, as written, and returns the first id. It applies no default exchange and no
+  routing-key fallback, so default-vs-explicit equivalence holds only on the real publisher.
 
 Out of scope, as settled: any change to the outbox table, sending a caller's own id in the
 event-id header, telling the caller an event was a duplicate, reviving a dead-lettered row, and

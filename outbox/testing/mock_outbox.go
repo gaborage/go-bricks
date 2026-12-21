@@ -31,6 +31,12 @@ type PublishedEvent struct {
 // MockOutbox implements app.OutboxPublisher for unit testing.
 // It records all published events and supports configurable failures.
 //
+// A keyed event (DedupKey set) is recorded once and a duplicate returns the first
+// id. The mock applies no default exchange and no EventType routing-key fallback:
+// it compares the fields as written, so an event relying on a default and one
+// stating the same value are two events here. Their equivalence holds only on the
+// real publisher, which derives the id after applying both defaults.
+//
 // Thread-safe: all operations use sync.Mutex for concurrent test scenarios.
 type MockOutbox struct {
 	mu     sync.Mutex
@@ -57,8 +63,7 @@ func (m *MockOutbox) WithError(err error) *MockOutbox {
 }
 
 // dedupIdentity is what makes two keyed events the same to the mock: the context
-// tenant and the event's stated destination fields. The mock knows no default
-// exchange, so an event relying on it and one stating it are different here.
+// tenant and the event's destination fields as written, with no default applied.
 type dedupIdentity struct {
 	tenant, eventType, exchange, routingKey, stream, key string
 }
