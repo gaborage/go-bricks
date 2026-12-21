@@ -253,7 +253,8 @@ Each run has one framework correlation id: the `correlation_id` its summary line
 scheduler plants it in the job's context before `Execute` runs, on scheduled and manual triggers,
 with tracing on or off, and on the panic path, so `trace.IDFromContext(ctx)` returns it inside the
 job. A line the job writes through `ctx.Logger().WithContext(ctx)` carries it, an `httpclient`
-call sends it as `X-Request-ID`, a publish carries it as `X-Request-ID` (and, on the classic lane,
+call sends it as `X-Request-ID` where the client fills that header from the context
+([httpclient.md](httpclient.md#trace-id-header-x-request-id)), a publish carries it as `X-Request-ID` (and, on the classic lane,
 `CorrelationId`), and an outbox event the job publishes stores it and is relayed with it, unless the
 message's own headers pre-set a valid `traceparent`, which brings its own id. Each run gets its own
 id; an id the run's context already carries is kept. A job that sweeps tenants with

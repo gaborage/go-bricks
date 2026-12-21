@@ -194,7 +194,9 @@ scheduled job whose context carries only its own run's id:
    `headers` column — the only point where the originating context is still
    live. A context with neither an id nor a `traceparent` adds no trace headers:
    the row stores only what the event's own `Headers` supply, a `traceparent` or
-   `X-Request-ID` among them kept as given. A scheduled job's context carries its run's id
+   `X-Request-ID` among them included. Supply those as strings: the column is JSON,
+   so a `[]byte` value is stored as base64 and the relay does not read it back as
+   the id. A scheduled job's context carries its run's id
    ([scheduler.md](scheduler.md#correlation-id)), so an event a job publishes
    stores that id and a generated `traceparent`.
 2. **The relay rehydrates** that trace context from the persisted headers into the
