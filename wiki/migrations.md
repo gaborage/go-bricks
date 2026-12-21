@@ -19063,7 +19063,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   id carrying CR/LF under a custom header is replaced the same way, and the request is sent. The
   vendor id is still sent under its custom header, but the client lines omit `request_id`, as
   they do for an explicit `X-Request-ID` outside the grammar, which is still sent as given. The
-  interceptors send the context's id when the header accepts it, otherwise a fresh UUID.
+  interceptors send the context's id when the header accepts it, otherwise a fresh UUID. A
+  replaced id is minted per attempt, so retries of one call carry different ids, as they always
+  did for a context with no id.
 - apply: make an extractor or generator that feeds `X-Request-ID` yield ids inside the grammar
   where a peer or join needs that exact value. Repoint a query that read `request_id` on a client
   line carrying a vendor or explicit out-of-grammar value at the peer's own record of the header,

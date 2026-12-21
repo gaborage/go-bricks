@@ -1102,6 +1102,9 @@ Every request carries one trace-id header: `X-Request-ID`, unless `WithTraceIDHe
 another. When the request does not already carry it, the client fills it from
 `WithTraceIDExtractor` (default: the context's id), else `WithTraceIDGenerator` (default: a
 UUID), else a fresh UUID, taking the first value the header accepts. Nothing is truncated.
+The header is filled per attempt, so when the id is minted rather than taken from the
+context, each retry of one call carries a different id, as it always has for a context with
+no id.
 
 - **`X-Request-ID`**, compared case-insensitively: only an id `trace.ValidateRequestID` accepts,
   1 to 128 bytes of `A-Z a-z 0-9 _ -`, the bound every other door applies
