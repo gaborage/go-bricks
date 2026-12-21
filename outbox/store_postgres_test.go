@@ -43,17 +43,21 @@ func sampleRecord() *Record {
 
 // --- Insert -----------------------------------------------------------------
 
+// TestPostgresStoreInsertSuccess also pins that the plain insert, used by an unkeyed
+// event, has no conflict clause: a duplicate random id is a fault to surface, not skip.
 func TestPostgresStoreInsertSuccess(t *testing.T) {
 	store := newPostgresTestStore(t)
 	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
-	db.ExpectTransaction().
-		ExpectExec(`INSERT INTO gobricks_outbox`).
-		WillReturnRowsAffected(1)
+	tx := db.ExpectTransaction()
+	tx.ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnRowsAffected(1)
 
-	tx, err := db.Begin(t.Context())
+	begun, err := db.Begin(t.Context())
 	require.NoError(t, err)
 
-	require.NoError(t, store.Insert(t.Context(), tx, sampleRecord()))
+	require.NoError(t, store.Insert(t.Context(), begun, sampleRecord()))
+	log := tx.ExecLog()
+	require.Len(t, log, 1)
+	assert.NotContains(t, log[0].SQL, "ON CONFLICT")
 }
 
 func TestPostgresStoreInsertExecError(t *testing.T) {
@@ -530,4 +534,39 @@ func TestPostgresStoreLeadProbeReportsDeadTransaction(t *testing.T) {
 	require.NoError(t, lead.Release(t.Context()))
 	dbtesting.AssertRolledBack(t, tx)
 	require.ErrorIs(t, probeErr, wantErr)
+}
+
+// --- keyed insert -----------------------------------------------------------
+
+func TestPostgresStoreInsertIfAbsentSkipsADuplicateID(t *testing.T) {
+	store := newPostgresTestStore(t)
+	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
+	tx := db.ExpectTransaction()
+	tx.ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnRowsAffected(0)
+
+	begun, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	require.NoError(t, store.insertIfAbsent(t.Context(), begun, sampleRecord()))
+
+	log := tx.ExecLog()
+	require.Len(t, log, 1)
+	assert.Contains(t, log[0].SQL, `ON CONFLICT ("id") DO NOTHING`)
+	assert.Contains(t, log[0].Args, "evt-1")
+	assert.Contains(t, log[0].Args, LaneAMQP, "the lane default applies to the keyed insert too")
+	assert.Len(t, log[0].Args, len(insertColumns))
+}
+
+func TestPostgresStoreInsertIfAbsentExecError(t *testing.T) {
+	store := newPostgresTestStore(t)
+	wantErr := errors.New("connection reset")
+	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
+	db.ExpectTransaction().ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnError(wantErr)
+
+	begun, err := db.Begin(t.Context())
+	require.NoError(t, err)
+
+	err = store.insertIfAbsent(t.Context(), begun, sampleRecord())
+	require.ErrorIs(t, err, wantErr)
+	assert.Contains(t, err.Error(), "insert failed")
 }
