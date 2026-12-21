@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/gaborage/go-bricks/cache"
@@ -1424,22 +1423,8 @@ const (
 	metricManagerErrors       = "cache.manager.errors"
 )
 
-// setupManagerMetricsProvider installs a manual-reader MeterProvider globally, so
-// the next RegisterManagerMetrics call binds to it.
-func setupManagerMetricsProvider(t *testing.T) *obtest.TestMeterProvider {
-	t.Helper()
-	prev := otel.GetMeterProvider()
-	mp := obtest.NewTestMeterProvider()
-	otel.SetMeterProvider(mp)
-	t.Cleanup(func() {
-		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
-		otel.SetMeterProvider(prev)
-	})
-	return mp
-}
-
 func TestNewCacheManagerRegistersManagerMetrics(t *testing.T) {
-	mp := setupManagerMetricsProvider(t)
+	mp := obtest.InstallTestMeterProvider(t)
 
 	connector := func(_ context.Context, key string) (cache.Cache, error) {
 		return newMockCache(key), nil
@@ -1463,7 +1448,7 @@ func TestNewCacheManagerRegistersManagerMetrics(t *testing.T) {
 }
 
 func TestCacheManagerCloseUnregistersManagerMetrics(t *testing.T) {
-	mp := setupManagerMetricsProvider(t)
+	mp := obtest.InstallTestMeterProvider(t)
 
 	connector := func(_ context.Context, key string) (cache.Cache, error) {
 		return newMockCache(key), nil

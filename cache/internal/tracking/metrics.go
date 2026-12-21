@@ -95,8 +95,8 @@ func logMetricError(metricName string, err error) {
 
 // newCacheInstruments creates the cache instruments on meter. A creation error
 // is logged and leaves that instrument nil.
-func newCacheInstruments(meter metric.Meter) cacheInstruments {
-	inst := cacheInstruments{meter: meter}
+func newCacheInstruments(meter metric.Meter) *cacheInstruments {
+	inst := &cacheInstruments{meter: meter}
 	var err error
 
 	// Histogram for operation duration (in seconds per OTel spec)
@@ -171,7 +171,7 @@ func RecordCacheOperation(ctx context.Context, operation string, duration time.D
 
 	// Record hit/miss counters for lookup operations
 	if isLookupOperation(operation) {
-		recordHitMissCounters(ctx, &inst, hit, attrs)
+		recordHitMissCounters(ctx, inst, hit, attrs)
 	}
 }
 
@@ -218,17 +218,16 @@ func classifyError(err error) string {
 	}
 }
 
-// recordHitMissCounters records cache hit or miss counters for lookup operations.
-// This helper is extracted to reduce cognitive complexity of RecordCacheOperation.
+// recordHitMissCounters records the cache hit or miss counter for a lookup
+// operation. This helper is extracted to reduce cognitive complexity of
+// RecordCacheOperation.
 func recordHitMissCounters(ctx context.Context, inst *cacheInstruments, hit bool, attrs []attribute.KeyValue) {
+	counter := inst.misses
 	if hit {
-		if inst.hits != nil {
-			inst.hits.Add(ctx, 1, metric.WithAttributes(attrs...))
-		}
-	} else {
-		if inst.misses != nil {
-			inst.misses.Add(ctx, 1, metric.WithAttributes(attrs...))
-		}
+		counter = inst.hits
+	}
+	if counter != nil {
+		counter.Add(ctx, 1, metric.WithAttributes(attrs...))
 	}
 }
 

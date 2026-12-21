@@ -903,17 +903,17 @@ func BenchmarkExtractTableName(b *testing.B) {
 func TestRecordDBMetricsFollowsProviderSwap(t *testing.T) {
 	sw := bindtest.NewMeterSwap(t)
 	tc := &Context{Logger: newDisabledTestLogger(), Vendor: "postgresql", Settings: NewSettings(nil)}
+	recordOnce := func(mp *obtest.TestMeterProvider) {
+		t.Helper()
+		recordDBMetrics(context.Background(), tc, TestQuerySelectUsersParams, time.Millisecond, 0, nil)
+		count, err := obtest.GetMetricHistogramCount(mp.Collect(t), metricDBDuration)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), count)
+	}
 
-	recordDBMetrics(context.Background(), tc, TestQuerySelectUsersParams, time.Millisecond, 0, nil)
-	count, err := obtest.GetMetricHistogramCount(sw.First.Collect(t), metricDBDuration)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(1), count)
-
+	recordOnce(sw.First)
 	sw.Swap(t)
-	recordDBMetrics(context.Background(), tc, TestQuerySelectUsersParams, time.Millisecond, 0, nil)
-	count, err = obtest.GetMetricHistogramCount(sw.Second.Collect(t), metricDBDuration)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(1), count)
+	recordOnce(sw.Second)
 }
 
 // A pool registered after the swap reports to the second provider; one
