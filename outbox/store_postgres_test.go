@@ -43,17 +43,21 @@ func sampleRecord() *Record {
 
 // --- Insert -----------------------------------------------------------------
 
+// TestPostgresStoreInsertSuccess also pins that the plain insert, used by an unkeyed
+// event, has no conflict clause: a duplicate random id is a fault to surface, not skip.
 func TestPostgresStoreInsertSuccess(t *testing.T) {
 	store := newPostgresTestStore(t)
 	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
-	db.ExpectTransaction().
-		ExpectExec(`INSERT INTO gobricks_outbox`).
-		WillReturnRowsAffected(1)
+	tx := db.ExpectTransaction()
+	tx.ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnRowsAffected(1)
 
-	tx, err := db.Begin(t.Context())
+	begun, err := db.Begin(t.Context())
 	require.NoError(t, err)
 
-	require.NoError(t, store.Insert(t.Context(), tx, sampleRecord()))
+	require.NoError(t, store.Insert(t.Context(), begun, sampleRecord()))
+	log := tx.ExecLog()
+	require.Len(t, log, 1)
+	assert.NotContains(t, log[0].SQL, "ON CONFLICT")
 }
 
 func TestPostgresStoreInsertExecError(t *testing.T) {
@@ -565,21 +569,4 @@ func TestPostgresStoreInsertIfAbsentExecError(t *testing.T) {
 	err = store.insertIfAbsent(t.Context(), begun, sampleRecord())
 	require.ErrorIs(t, err, wantErr)
 	assert.Contains(t, err.Error(), "insert failed")
-}
-
-// TestPostgresStoreInsertHasNoConflictClause pins that an unkeyed event keeps the plain
-// insert: a duplicate random id is a fault to surface, not one to skip.
-func TestPostgresStoreInsertHasNoConflictClause(t *testing.T) {
-	store := newPostgresTestStore(t)
-	db := dbtesting.NewTestDB(dbtypes.PostgreSQL)
-	tx := db.ExpectTransaction()
-	tx.ExpectExec(`INSERT INTO gobricks_outbox`).WillReturnRowsAffected(1)
-
-	begun, err := db.Begin(t.Context())
-	require.NoError(t, err)
-
-	require.NoError(t, store.Insert(t.Context(), begun, sampleRecord()))
-	log := tx.ExecLog()
-	require.Len(t, log, 1)
-	assert.NotContains(t, log[0].SQL, "ON CONFLICT")
 }

@@ -39,9 +39,11 @@ func TestOracleStoreInsertSuccess(t *testing.T) {
 	require.NoError(t, store.Insert(t.Context(), tx, sampleRecord()))
 }
 
+// TestOracleStoreInsertExecError also pins that the plain insert, used by an unkeyed
+// event, surfaces ORA-00001: only the keyed insert treats it as "already written".
 func TestOracleStoreInsertExecError(t *testing.T) {
 	store := newOracleTestStore(t)
-	wantErr := errors.New("ORA-00001 unique constraint")
+	wantErr := &oranet.OracleError{ErrCode: 1}
 	db := dbtesting.NewTestDB(dbtypes.Oracle)
 	db.ExpectTransaction().
 		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
@@ -54,6 +56,7 @@ func TestOracleStoreInsertExecError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "insert failed")
 	require.ErrorIs(t, err, wantErr)
+	assert.True(t, database.IsUniqueViolation(err))
 }
 
 // TestOracleCreateTableDDLAllowsEmptyExchange guards issue #586: the exchange/routing_key
@@ -528,56 +531,50 @@ func TestOracleStoreLeadNotLeader(t *testing.T) {
 
 // --- keyed insert -----------------------------------------------------------
 
-func TestOracleStoreInsertIfAbsentSwallowsAUniqueViolation(t *testing.T) {
-	store := newOracleTestStore(t)
-	db := dbtesting.NewTestDB(dbtypes.Oracle)
-	db.ExpectTransaction().
-		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
-		WillReturnError(&oranet.OracleError{ErrCode: 1}).
-		ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`).
-		WillReturnRows(dbtesting.NewRowSet("id").AddRow("evt-1"))
-
-	tx, err := db.Begin(t.Context())
-	require.NoError(t, err)
-
-	require.NoError(t, store.insertIfAbsent(t.Context(), tx, sampleRecord()))
-}
-
-// TestOracleStoreInsertIfAbsentSurfacesAnotherUniqueIndex pins that only a duplicate id
-// is "already written": ORA-00001 from any other unique index leaves no row under the id.
-func TestOracleStoreInsertIfAbsentSurfacesAnotherUniqueIndex(t *testing.T) {
-	store := newOracleTestStore(t)
-	db := dbtesting.NewTestDB(dbtypes.Oracle)
-	db.ExpectTransaction().
-		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
-		WillReturnError(&oranet.OracleError{ErrCode: 1}).
-		ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`).
-		WillReturnRows(dbtesting.NewRowSet("id"))
-
-	tx, err := db.Begin(t.Context())
-	require.NoError(t, err)
-
-	err = store.insertIfAbsent(t.Context(), tx, sampleRecord())
-	require.Error(t, err)
-	assert.True(t, database.IsUniqueViolation(err))
-}
-
-func TestOracleStoreInsertIfAbsentSurfacesAFailedProbe(t *testing.T) {
-	store := newOracleTestStore(t)
+// TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID pins the read-back after ORA-00001:
+// only a row under the id means "already written"; a violation of any other unique index
+// leaves none and is returned, and a failed read returns the violation beside it.
+func TestOracleStoreInsertIfAbsentConfirmsTheDuplicateID(t *testing.T) {
 	probeErr := errors.New("connection reset")
-	db := dbtesting.NewTestDB(dbtypes.Oracle)
-	db.ExpectTransaction().
-		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
-		WillReturnError(&oranet.OracleError{ErrCode: 1}).
-		ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`).
-		WillReturnError(probeErr)
+	tests := []struct {
+		name      string
+		probeRows *dbtesting.RowSet
+		probeErr  error
+		wantNil   bool
+	}{
+		{name: "row_under_the_id_is_skipped", probeRows: dbtesting.NewRowSet("id").AddRow("evt-1"), wantNil: true},
+		{name: "another_unique_index_is_returned", probeRows: dbtesting.NewRowSet("id")},
+		{name: "failed_probe_is_returned", probeErr: probeErr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newOracleTestStore(t)
+			db := dbtesting.NewTestDB(dbtypes.Oracle)
+			tx := db.ExpectTransaction().
+				ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
+				WillReturnError(&oranet.OracleError{ErrCode: 1}).
+				ExpectQuery(`SELECT id FROM GOBRICKS_OUTBOX`)
+			if tt.probeErr != nil {
+				tx.WillReturnError(tt.probeErr)
+			} else {
+				tx.WillReturnRows(tt.probeRows)
+			}
 
-	tx, err := db.Begin(t.Context())
-	require.NoError(t, err)
+			begun, err := db.Begin(t.Context())
+			require.NoError(t, err)
 
-	err = store.insertIfAbsent(t.Context(), tx, sampleRecord())
-	require.ErrorIs(t, err, probeErr)
-	assert.True(t, database.IsUniqueViolation(err), "the violation travels beside the probe failure")
+			err = store.insertIfAbsent(t.Context(), begun, sampleRecord())
+			if tt.wantNil {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.True(t, database.IsUniqueViolation(err))
+			if tt.probeErr != nil {
+				require.ErrorIs(t, err, tt.probeErr)
+			}
+		})
+	}
 }
 
 func TestOracleStoreInsertIfAbsentSurfacesOtherErrors(t *testing.T) {
@@ -592,21 +589,4 @@ func TestOracleStoreInsertIfAbsentSurfacesOtherErrors(t *testing.T) {
 	err = store.insertIfAbsent(t.Context(), tx, sampleRecord())
 	require.ErrorIs(t, err, wantErr)
 	assert.Contains(t, err.Error(), "insert failed")
-}
-
-// TestOracleStoreInsertSurfacesAUniqueViolation pins that an unkeyed event keeps the
-// plain insert: only the keyed insert treats ORA-00001 as "already written".
-func TestOracleStoreInsertSurfacesAUniqueViolation(t *testing.T) {
-	store := newOracleTestStore(t)
-	db := dbtesting.NewTestDB(dbtypes.Oracle)
-	db.ExpectTransaction().
-		ExpectExec(`INSERT INTO GOBRICKS_OUTBOX`).
-		WillReturnError(&oranet.OracleError{ErrCode: 1})
-
-	tx, err := db.Begin(t.Context())
-	require.NoError(t, err)
-
-	err = store.Insert(t.Context(), tx, sampleRecord())
-	require.Error(t, err)
-	assert.True(t, database.IsUniqueViolation(err))
 }
