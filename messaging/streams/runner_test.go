@@ -10,7 +10,6 @@ import (
 	"github.com/rabbitmq/rabbitmq-stream-go-client/pkg/amqp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
@@ -650,22 +649,8 @@ func TestStreamsPermanentMarksTheErrorForTheLane(t *testing.T) {
 	assert.Empty(t, storer.offsets())
 }
 
-func setupSettlementMetrics(t *testing.T) *obtest.TestMeterProvider {
-	t.Helper()
-	prev := otel.GetMeterProvider()
-	mp := obtest.NewTestMeterProvider()
-	otel.SetMeterProvider(mp)
-	tracking.ResetMeterForTesting()
-	t.Cleanup(func() {
-		// no Shutdown: the first-installed provider is otel's permanent delegate (internal/global/state.go sync.Once, #1093)
-		otel.SetMeterProvider(prev)
-		tracking.ResetMeterForTesting()
-	})
-	return mp
-}
-
 func TestRunnerDeliverRecordsSettlementCommitted(t *testing.T) {
-	mp := setupSettlementMetrics(t)
+	mp := obtest.InstallTestMeterProvider(t)
 	clock := newFakeClock()
 	runner := newTestRunner(t, func(context.Context, *Message) error { return nil },
 		newOffsetTracker(1, time.Hour, clock.Now))
@@ -676,7 +661,7 @@ func TestRunnerDeliverRecordsSettlementCommitted(t *testing.T) {
 }
 
 func TestRunnerDeliverRecordsSettlementFailedOnStoreError(t *testing.T) {
-	mp := setupSettlementMetrics(t)
+	mp := obtest.InstallTestMeterProvider(t)
 	clock := newFakeClock()
 	runner := newTestRunner(t, func(context.Context, *Message) error { return nil },
 		newOffsetTracker(1, time.Hour, clock.Now))
@@ -687,7 +672,7 @@ func TestRunnerDeliverRecordsSettlementFailedOnStoreError(t *testing.T) {
 }
 
 func TestRunnerDeliverHandlerErrorRecordsNoSettlement(t *testing.T) {
-	mp := setupSettlementMetrics(t)
+	mp := obtest.InstallTestMeterProvider(t)
 	clock := newFakeClock()
 	runner := newTestRunner(t, func(context.Context, *Message) error { return errHandlerFailed },
 		newOffsetTracker(1, time.Hour, clock.Now))
