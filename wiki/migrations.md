@@ -19040,9 +19040,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - scope: the startup WARNs `app.New`, `app.NewWithOptions` and `app.NewWithConfig` write while
   they build the App.
   **Unchanged**: the root and named-database WARNs, their text and their conditions; the WARN
-  never fails startup, and development stays silent; the flag's default and what it logs; a
-  custom `Options.ResourceSource`, static or dynamic, whose tenants cannot be enumerated at
-  startup, is not covered, and nothing warns when such a store loads a tenant at runtime; every
+  never fails startup, and development stays silent; the flag's default and what it logs; an
+  `Options.ResourceSource`, static or dynamic, even a `config.NewTenantStore` passed there, is
+  not covered, since its tenants cannot be enumerated at startup, and nothing warns when such a store loads a tenant at runtime; every
   signature and config key.
 - before: on v0.75.0 a static tenant database with `query.log.parameters: true` produced no
   WARN, although it logged its bind values in `args` like the root database, and with OTLP log
@@ -19055,7 +19055,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   built-in tenant store serves the entries, because the tenant map can be populated in other
   modes, where the warning would be false. Like every WARN, a `log.level` above warn drops it.
 - apply: turn `query.log.parameters` off on every tenant database the WARN names, or accept the
-  bind values in the log backend; for a custom `Options.ResourceSource`, check the database
+  bind values in the log backend; for any `Options.ResourceSource`, check the database
   configs it returns yourself. Where a reader counts the WARN lines or matches them by the
   prefix above, expect the tenant line too.
 - verify: boot the service outside development and expect no

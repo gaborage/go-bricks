@@ -792,7 +792,7 @@ With `query.log.parameters: true` every tracked line also carries the bind value
 - each named database (`databases.<name>`): one WARN naming it;
 - the static tenants (`multitenant.tenants.<id>.database`): ONE WARN giving the count and the sorted tenant ids, written only when `multitenant.enabled` is true, `source.type` is static and the built-in tenant store serves those entries.
 
-A custom `Options.ResourceSource`, static or dynamic, is not covered: the framework cannot enumerate its tenants' settings at startup, and nothing warns when such a store loads a tenant at runtime. Check that store's database configs yourself.
+An `Options.ResourceSource`, static or dynamic, is not covered, even a `config.NewTenantStore` passed there: the framework cannot enumerate its tenants' settings at startup, and nothing warns when such a store loads a tenant at runtime. Check that store's database configs yourself.
 
 ## Repository Method Attribution
 

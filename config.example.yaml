@@ -85,8 +85,9 @@ database:
       # log.sensitivefields cannot mask them. Enable only in development.
       # Outside development startup WARNs for the root database, each
       # databases.<name> and (one line) the static multitenant.tenants
-      # entries served by the built-in store; a custom
-      # Options.ResourceSource is not covered (wiki/database.md).
+      # entries served by the built-in store; any
+      # Options.ResourceSource, even config.NewTenantStore, is not
+      # covered (wiki/database.md).
       parameters: false
       max: 1000
 
