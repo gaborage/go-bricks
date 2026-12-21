@@ -64,7 +64,8 @@ func TestBuildUpsertConflictPredicateSelectsAPartialIndexPostgresIntegration(t *
 				statement++
 				name := fmt.Sprintf("upsert_partial_%d", statement)
 				t.Run(fmt.Sprintf("%s_%s_update_%t", shape.name, mode, update), func(t *testing.T) {
-					upsertThroughPreparedStatement(ctx, t, conn, qb, shape.predicate, mode, name, update)
+					upsertThroughPreparedStatement(ctx, t, conn, qb,
+						preparedUpsert{predicate: shape.predicate, mode: mode, name: name, update: update})
 					assertPartialIndexRows(ctx, t, conn, update)
 				})
 			}
@@ -72,15 +73,22 @@ func TestBuildUpsertConflictPredicateSelectsAPartialIndexPostgresIntegration(t *
 	}
 }
 
-// upsertThroughPreparedStatement empties the table, sets mode, prepares the
-// first row's statement as name and executes it for every row.
-func upsertThroughPreparedStatement(ctx context.Context, t *testing.T, conn *pgx.Conn, qb *QueryBuilder,
-	predicate dbtypes.Filter, mode, name string, update bool,
-) {
+// preparedUpsert is one run of upsertThroughPreparedStatement: the predicate
+// under test, the plan_cache_mode, the prepared statement's name and the arm.
+type preparedUpsert struct {
+	predicate dbtypes.Filter
+	mode      string
+	name      string
+	update    bool
+}
+
+// upsertThroughPreparedStatement empties the table, sets run.mode, prepares the
+// first row's statement as run.name and executes it for every row.
+func upsertThroughPreparedStatement(ctx context.Context, t *testing.T, conn *pgx.Conn, qb *QueryBuilder, run preparedUpsert) {
 	t.Helper()
 	_, err := conn.Exec(ctx, "TRUNCATE upsert_partial")
 	require.NoError(t, err)
-	_, err = conn.Exec(ctx, "SET plan_cache_mode = "+mode)
+	_, err = conn.Exec(ctx, "SET plan_cache_mode = "+run.mode)
 	require.NoError(t, err)
 
 	rows := []map[string]any{
@@ -92,19 +100,19 @@ func upsertThroughPreparedStatement(ctx context.Context, t *testing.T, conn *pgx
 	prepared := ""
 	for _, row := range rows {
 		var updateColumns map[string]any
-		if update {
+		if run.update {
 			updateColumns = map[string]any{"v": row["v"]}
 		}
 		sql, args, err := qb.BuildUpsert("upsert_partial", []string{"k"}, row, updateColumns,
-			dbtypes.WithConflictPredicate(predicate))
+			dbtypes.WithConflictPredicate(run.predicate))
 		require.NoError(t, err)
 		if prepared == "" {
-			_, err = conn.Prepare(ctx, name, sql)
+			_, err = conn.Prepare(ctx, run.name, sql)
 			require.NoError(t, err)
 			prepared = sql
 		}
 		require.Equal(t, prepared, sql)
-		_, err = conn.Exec(ctx, name, args...)
+		_, err = conn.Exec(ctx, run.name, args...)
 		require.NoError(t, err)
 	}
 }
