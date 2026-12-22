@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gaborage/go-bricks/internal/sealruntime"
 	"github.com/gaborage/go-bricks/multitenant"
 )
 
@@ -165,4 +166,124 @@ func TestRefusalHandlerSettlesAStampRefusal(t *testing.T) {
 		assert.Zero(t, refusals.calls)
 		assert.True(t, acker.AckCalled())
 	})
+}
+
+// TestRefusalHandlerSettlesADoorRefusal covers the refusals the typed and sealed
+// doors raise before the consumer's function: they reach the refusal handler as
+// the *PayloadError the door built, and nothing the function itself returns does.
+func TestRefusalHandlerSettlesADoorRefusal(t *testing.T) {
+	errBusiness := errors.New("ledger unavailable")
+
+	typed := func(fnErr error) func(*Declarations, *ConsumerOptions, *int) {
+		return func(decls *Declarations, opts *ConsumerOptions, fnCalls *int) {
+			DeclareTypedConsumer(decls, opts, func(context.Context, orderPayload) error {
+				*fnCalls++
+				return fnErr
+			})
+		}
+	}
+	typedWithMeta := func(decls *Declarations, opts *ConsumerOptions, fnCalls *int) {
+		DeclareTypedConsumerWithMeta(decls, opts, func(context.Context, orderPayload, Metadata) error {
+			*fnCalls++
+			return nil
+		})
+	}
+	sealed := func(decls *Declarations, opts *ConsumerOptions, fnCalls *int) {
+		installConsumerCodec(t, &fakeOpener{err: &sealruntime.OpenRefusedError{Code: "SEAL_SIGNATURE_INVALID"}})
+		sealruntime.Bind(decls, &sealruntime.Runtime{KeyStore: stubKeyStore{}, Tenancy: sealruntime.TenancyDisabled})
+		DeclareTypedConsumerWithMeta(decls, opts, func(context.Context, sealedEvt, Metadata) error {
+			*fnCalls++
+			return nil
+		})
+	}
+
+	tests := []struct {
+		name      string
+		declare   func(*Declarations, *ConsumerOptions, *int)
+		body      string
+		wantStage PayloadStage
+		wantIs    error // non-nil: the door refuses, and the function never runs
+		wantAck   bool
+	}{
+		{
+			name: "typed_decode_failure", declare: typed(nil), body: `not json`,
+			wantStage: PayloadStageDecode, wantIs: ErrPayloadUndecodable, wantAck: true,
+		},
+		{
+			name: "typed_validation_failure", declare: typed(nil), body: `{"amount":0}`,
+			wantStage: PayloadStageValidate, wantIs: ErrPayloadInvalid, wantAck: true,
+		},
+		{
+			name: "typed_with_meta_decode_failure", declare: typedWithMeta, body: `not json`,
+			wantStage: PayloadStageDecode, wantIs: ErrPayloadUndecodable, wantAck: true,
+		},
+		{
+			name: "sealed_open_refusal", declare: sealed, body: `eyJ.eyJ.sig`,
+			wantStage: PayloadStageOpen, wantIs: ErrPayloadOpenRefused, wantAck: true,
+		},
+		{
+			name: "accepted_payload_runs_the_function", declare: typed(nil), body: `{"amount":3}`, wantAck: true,
+		},
+		{
+			name: "function_error_is_not_a_refusal", declare: typed(errBusiness), body: `{"amount":3}`,
+		},
+		{
+			// The error's type does not make a refusal; the door does.
+			name:    "hand_built_payload_error_from_the_function_is_not_a_refusal",
+			declare: typed(&PayloadError{EventType: testEventType, Stage: PayloadStageDecode}),
+			body:    `{"amount":3}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			refusals := &refusalRecorder{}
+			fnCalls := 0
+			registry, consumer := declaredConsumer(t, func(decls *Declarations) {
+				decls.DeclareQueue(testQueueName)
+				opts := &ConsumerOptions{
+					Queue: testQueueName, Consumer: "refusals", EventType: testEventType,
+					OnRefused: refusals.handle,
+				}
+				tt.declare(decls, opts, &fnCalls)
+				require.NoError(t, decls.Validate())
+			})
+			// Shared tenancy, with a stamp the pipeline accepts.
+			registry.tenantStamps = true
+			acker := &mockAcknowledger{}
+
+			registry.processMessage(multitenant.SetTenant(context.Background(), "starter"), consumer, &amqp.Delivery{
+				MessageId: testMessageID, Body: []byte(tt.body), Acknowledger: acker,
+				Headers: amqp.Table{TenantStampHeader: "acme"},
+			}, &stubLogger{})
+
+			assert.Equal(t, tt.wantAck, acker.AckCalled())
+			assert.Equal(t, !tt.wantAck, acker.nackCalled)
+			if tt.wantIs == nil {
+				assert.Equal(t, 1, fnCalls)
+				assert.Zero(t, refusals.calls)
+				return
+			}
+			assert.Zero(t, fnCalls)
+			require.Equal(t, 1, refusals.calls)
+			var payloadErr *PayloadError
+			require.ErrorAs(t, refusals.cause, &payloadErr)
+			assert.Equal(t, tt.wantStage, payloadErr.Stage)
+			require.ErrorIs(t, refusals.cause, tt.wantIs)
+			require.NotErrorIs(t, refusals.cause, ErrTenantStampUnusable)
+			assert.False(t, refusals.hasTenant, "a refusal never runs under the delivery's own stamp")
+		})
+	}
+}
+
+// TestTypedHandleStillReturnsThePayloadErrorItself: the refusal mark lives
+// between the door and the pipeline, so a caller of the exported Handle sees the
+// same *PayloadError value it always has.
+func TestTypedHandleStillReturnsThePayloadErrorItself(t *testing.T) {
+	h := NewTypedHandler(testEventType, func(context.Context, orderPayload) error { return nil })
+
+	err := h.Handle(t.Context(), &amqp.Delivery{Body: []byte(`not json`)})
+
+	_, isPayloadError := err.(*PayloadError) //nolint:errorlint // the claim is the concrete, unwrapped type
+	assert.True(t, isPayloadError)
 }

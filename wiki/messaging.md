@@ -286,7 +286,7 @@ func (m *Module) DeclareMessaging(decls *messaging.Declarations) {
 
 `messaging.NewTypedHandler[T](eventType, fn)` builds the same adapter without registering anything, for a hand-assembled `ConsumerOptions`.
 
-**Failure semantics.** Decode and validation failures return a `*messaging.PayloadError` before `fn` runs, and the worker loop nacks it WITHOUT requeue like any other handler error — which is right, since neither failure gets better on redelivery. Pair the queue with `DeclareQueueWithDLQ` so those messages park instead of being dropped. Discriminate the two with `errors.Is`:
+**Failure semantics.** Decode and validation failures return a `*messaging.PayloadError` before `fn` runs, and the worker loop nacks it WITHOUT requeue like any other handler error — which is right, since neither failure gets better on redelivery. Pair the queue with `DeclareQueueWithDLQ` so those messages park instead of being dropped. On a queue that dead-letters into a retry route instead, the nack repeats with no end, because a cap inside `fn` never runs: declare a refusal handler ([Settling a refused delivery](#settling-a-refused-delivery)). Discriminate the two with `errors.Is`:
 
 ```go
 if errors.Is(err, messaging.ErrPayloadUndecodable) { /* malformed body */ }
@@ -573,10 +573,13 @@ retry topology and enforces no cap — the retry-queue helper is tracked in
 
 ### Settling a refused delivery
 
-A cap read in the handler bounds only the deliveries the handler sees. Under shared tenancy the
-framework refuses a delivery whose tenant stamp is unusable (missing on a consumer that needs
-one, not a string, or off the tenant-ID grammar) before any consumer code runs, and nacks it
-without requeue.
+A cap read in the handler bounds only the deliveries the handler sees. The framework refuses
+some before any consumer code runs, and nacks each without requeue:
+
+- an unusable tenant stamp under shared tenancy (missing on a consumer that needs one, not a
+  string, or off the tenant-ID grammar);
+- a typed consumer's decode or validation failure;
+- a sealed consumer's open refusal.
 
 With `DeclareQueueWithDLQ` that nack parks the message. On a retry route it is one more lap, with
 no end, because the handler and its cap never run. `ConsumerOptions.OnRefused` is the consumer
@@ -589,20 +592,43 @@ decls.DeclareConsumer(&messaging.ConsumerOptions{
     EventType: "order.created",
     Handler:   handler,
     OnRefused: func(ctx context.Context, delivery *amqp.Delivery, cause error) error {
-        // A refusal is never made valid by another lap: park it now.
+        // A sealed delivery this service cannot open YET takes another lap, under
+        // the cap the handler keeps. Every other refusal is final: park it now.
+        if openableLater(cause) {
+            if laps, _ := messaging.DeathCount(delivery.Headers, "orders.work", "rejected"); laps < maxLaps {
+                return cause // nacked without requeue: one more lap
+            }
+        }
         return parkRefused(ctx, delivery, cause) // nil acks; an error nacks without requeue
     },
 }, queue)
+
+func openableLater(cause error) bool {
+    var seal *messaging.SealOpenRefusedError
+    return errors.As(cause, &seal) && (seal.Recoverable || seal.Code == "SEAL_KEY_RESOLUTION")
+}
 ```
 
 - **Return nil** when the consumer disposed of the delivery (parked a copy, or chose to drop it):
   the framework acks. The delivery is still reported as a failure, on an ERROR line
   `Message refused before its handler - settled by the refusal handler`.
 - **Return an error, or panic**, and it is nacked without requeue, as with no refusal handler.
-- **`cause`** matches `messaging.ErrTenantStampUnusable`, and renders the reason and the byte
-  length only.
-- **No tenant.** The context carries none, so `deps.DB(ctx)` and the other
-  per-tenant accessors fail.
+  Returning `cause` itself keeps its error type on the consume metric. An error that wraps
+  `cause` is reported as it is: it still matches `cause` with `errors.Is`, but the metric names
+  the wrapper's type.
+- **`cause`** matches `messaging.ErrTenantStampUnusable` for a stamp refusal and is the
+  `*messaging.PayloadError` for a typed or sealed one (`errors.As`, or `errors.Is` against
+  `ErrPayloadUndecodable`, `ErrPayloadInvalid`, `ErrPayloadOpenRefused`).
+- **No tenant from the delivery.** Where tenant stamps are read, under shared tenancy, the
+  context carries no tenant for any refusal, so `deps.DB(ctx)` and the other per-tenant
+  accessors fail. That holds for a typed or sealed refusal too: the door ran under the stamp
+  and turned the delivery away, so nothing has vouched for that tenant. A per-tenant consumer
+  reads no stamp, and its refusal handler keeps the consumer's own tenant.
+- **Not every sealed refusal is final.** A delivery signed with a key generation this service
+  has not been given yet (`SealOpenRefusedError.Recoverable`, the rotation-lag case) or refused
+  on a key-resolver fault (`Code` `SEAL_KEY_RESOLUTION`) can open on a later lap. Return an error
+  for those, under a `DeathCount` cap as above. Disposing of one drops a message that was about
+  to become readable.
 - **SECURITY:** the delivery still holds the refused `x-tenant-id` value, which is
   producer-written and unauthenticated. Do not log it or put it in an error, and drop the header
   from any copy published onward: the publish doors refuse a caller-supplied stamp. That copy then
@@ -612,8 +638,9 @@ decls.DeclareConsumer(&messaging.ConsumerOptions{
 - It runs once per refused delivery, is never retried, and must be safe for concurrent use. A
   delivery that is nacked and comes back is refused again, so a park must tolerate a repeat. Under
   `AutoAck` it still runs, and its return decides only what is logged.
-- A typed consumer's decode or validation failure and a sealed consumer's open refusal are not
-  handed to it: they are nacked as before.
+- A typed handler wrapped in a `MessageHandler` of your own is your code: an error it returns is
+  not a refusal. Declare the consumer through `DeclareTypedConsumer` or
+  `DeclareTypedConsumerWithMeta` for its payload refusals to reach `OnRefused`.
 
 A consumer that declares no refusal handler is unchanged, so on a retry route it still loops on
 a refused delivery. Classic AMQP lane only: a refused stream delivery leaves its offset

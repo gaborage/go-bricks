@@ -313,7 +313,9 @@ door an open failure (a resolver fault included, counted under its own code) is 
 `*messaging.PayloadError` at payloaderr stage `open` (`messaging.PayloadStageOpen`,
 sentinel `messaging.ErrPayloadOpenRefused` — match with `errors.Is`), so ops can tell a
 signature-invalid spike from JSON garbage; the `*sealruntime.OpenRefusedError` wrapping the
-`*sealed.OpenError` stays in the chain (#1359).
+`*sealed.OpenError` stays in the chain (#1359). A consumer that declares
+`ConsumerOptions.OnRefused` is handed that refusal and decides its settlement
+([Settling a refused delivery](messaging.md#settling-a-refused-delivery), ADR-197).
 
 ### `tid` by tenancy
 

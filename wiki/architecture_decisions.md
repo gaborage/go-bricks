@@ -3432,18 +3432,19 @@ tracing, and a refusal at build time instead of a failure after the plan cache s
 
 **Date:** 2026-12-21 | **Status:** Accepted | **Breaking:** no; `ConsumerOptions` and `ConsumerDeclaration` gain an optional `OnRefused`
 
-Under shared tenancy the classic lane refuses a delivery whose tenant stamp is unusable before
-any consumer code runs, and nacks it without requeue. On a hand-built retry route that nack is
-one more lap, and the cap a handler reads with `DeathCount` never runs, so the delivery cycled
-with no end.
+The classic lane refuses some deliveries before any consumer code runs (an unusable tenant
+stamp, a typed consumer's decode or validation failure, a sealed consumer's open refusal) and
+nacks each without requeue. On a hand-built retry route that nack is one more lap, and the cap a
+handler reads with `DeathCount` never runs, so the delivery cycled with no end.
 `ConsumerOptions.OnRefused` is a `messaging.RefusalHandler` the pipeline calls in the handler's
 place for such a delivery: nil means the consumer disposed of it and the lane acks, an error or a
 panic nacks as before. A disposed refusal is still logged at ERROR and recorded as a failed
-consume. A stamp refusal matches the new `messaging.ErrTenantStampUnusable` and runs with no
-tenant in the context. A consumer that declares no refusal handler behaves as before.
+consume. A stamp refusal matches the new `messaging.ErrTenantStampUnusable`, and with tenant
+stamps on every refusal runs with no tenant in the context. A consumer that declares no refusal
+handler behaves as before.
 
-**Key Benefits:** a consumer on a retry route can end a stamp refusal, which no cap inside its
-handler could.
+**Key Benefits:** every failure of a consumer on a retry route can be bounded by the consumer,
+including the ones its handler never sees.
 
 ---
 

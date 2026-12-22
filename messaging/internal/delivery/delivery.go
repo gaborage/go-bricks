@@ -141,8 +141,9 @@ type Request struct {
 	// NewRoot starts the consume span as a new root linked to the caller's span.
 	NewRoot bool
 
-	// Refused, when set, is handed a delivery refused before Handle ran, in place
-	// of Handle and under the same guard. See refuse.
+	// Refused, when set, is handed a delivery that was refused: by the pipeline
+	// before Handle ran, or by a door inside Handle that marked its error with
+	// Refusal. It runs in Handle's place and under the same guard. See refuse.
 	Refused func(ctx context.Context, cause error) error
 
 	// LogOutcome writes the lane's own line for the finished delivery. It runs
@@ -297,11 +298,12 @@ func Run(ctx context.Context, req *Request) (res *Result) {
 		// this delivery's: it is shed for the refusal handler and the action
 		// record alike, where no handler is affected.
 		msgCtx = multitenant.WithoutTenant(msgCtx)
-		res = refuse(msgCtx, log, traceID, req, err)
+		res = handlerErrorResult(Refusal(err))
 	} else {
 		msgCtx = stampCtx
 		res = runAttempts(msgCtx, log, traceID, req)
 	}
+	res = refuse(msgCtx, log, traceID, req, res)
 	res.Duration = time.Since(start)
 	res.TraceID = traceID
 	res.Log = log
@@ -390,7 +392,7 @@ func runAttempts(ctx context.Context, log logger.Logger, traceID string, req *Re
 		res.Attempts = attempt
 
 		if res.Outcome != HandlerError || req.Retry == nil ||
-			attempt >= req.Retry.MaxAttempts || IsPermanent(res.Err) {
+			attempt >= req.Retry.MaxAttempts || IsPermanent(res.Err) || refusalCause(res.Err) != nil {
 			return res
 		}
 

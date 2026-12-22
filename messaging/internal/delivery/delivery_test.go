@@ -1541,6 +1541,7 @@ func TestRunRetriesAHandlerErrorUpToTheBound(t *testing.T) {
 	first := errors.New("first")
 	second := errors.New("second")
 	third := errors.New("third")
+	refused := errors.New("refused")
 
 	tests := []struct {
 		name          string
@@ -1583,6 +1584,15 @@ func TestRunRetriesAHandlerErrorUpToTheBound(t *testing.T) {
 			wantOutcome:   HandlerError,
 			wantAttempts:  1,
 			wantPermanent: true,
+		},
+		{
+			// A refusal is never made more valid by being tried again.
+			name:         "refusal_short_circuits",
+			retry:        &Retry{MaxAttempts: 3},
+			handlerErrs:  []error{Refusal(refused)},
+			wantOutcome:  HandlerError,
+			wantAttempts: 1,
+			wantErr:      refused,
 		},
 		{
 			name:         "panic_is_not_retried",
