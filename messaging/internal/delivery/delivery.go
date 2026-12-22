@@ -292,6 +292,11 @@ func Run(ctx context.Context, req *Request) (res *Result) {
 	// failure must be refused before anything that can re-invoke the handler.
 	// runAttempts is exactly such a thing.
 	if stampCtx, err := seedTenant(msgCtx, req); err != nil {
+		// SECURITY: a stamp refusal has no tenant. The stamp established none, and
+		// one the consumer's base context inherited from whoever started it is not
+		// this delivery's: it is shed for the refusal handler and the action
+		// record alike, where no handler is affected.
+		msgCtx = multitenant.WithoutTenant(msgCtx)
 		res = refuse(msgCtx, log, traceID, req, err)
 	} else {
 		msgCtx = stampCtx

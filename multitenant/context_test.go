@@ -85,3 +85,30 @@ func TestTenantID(t *testing.T) {
 		assert.Empty(t, id)
 	})
 }
+
+func TestWithoutTenant(t *testing.T) {
+	type otherKey struct{}
+	base := context.WithValue(context.Background(), otherKey{}, "kept")
+
+	t.Run("hides_an_inherited_tenant_and_keeps_other_values", func(t *testing.T) {
+		cleared := WithoutTenant(SetTenant(base, "acme"))
+
+		tenantID, ok := GetTenant(cleared)
+		assert.False(t, ok)
+		assert.Empty(t, tenantID)
+		_, err := TenantID(cleared)
+		require.ErrorIs(t, err, ErrNoTenant)
+		assert.Equal(t, "kept", cleared.Value(otherKey{}))
+	})
+
+	t.Run("a_tenant_set_afterwards_is_read_back", func(t *testing.T) {
+		tenantID, ok := GetTenant(SetTenant(WithoutTenant(SetTenant(base, "acme")), "globex"))
+
+		assert.True(t, ok)
+		assert.Equal(t, "globex", tenantID)
+	})
+
+	t.Run("a_context_with_no_tenant_is_returned_as_is", func(t *testing.T) {
+		assert.Equal(t, base, WithoutTenant(base))
+	})
+}

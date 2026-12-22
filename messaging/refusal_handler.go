@@ -13,8 +13,9 @@ import (
 // Returning nil means the consumer disposed of the delivery (parked a copy, or
 // chose to drop it): it is acked, and still logged and recorded as a failure.
 // Returning an error, or panicking, nacks it without requeue, as with no refusal
-// handler at all. It is called once per refused delivery, never retried, and must
-// be safe for concurrent use.
+// handler at all. Under AutoAck the broker settled the delivery already: the
+// handler still runs, and its return decides only what is reported. It is called
+// once per refused delivery, never retried, and must be safe for concurrent use.
 //
 // On a stamp refusal ctx carries no tenant, so per-tenant accessors fail.
 //
