@@ -70,8 +70,9 @@ func refuse(ctx context.Context, log logger.Logger, traceID string, req *Request
 	case Succeeded:
 		res.Disposed = true
 	case HandlerError:
-		// An error that already carries the cause, as "one more lap" returns it, is
-		// reported as it is: the cause's type is what the metric and the span name.
+		// An error that already carries the cause is reported as it is, never
+		// joined to it again. "One more lap" returns the cause itself, and the
+		// metric and the span then name its type; a wrapper is named by its own.
 		if errors.Is(out.Err, cause) {
 			res.Err = out.Err
 		} else {
