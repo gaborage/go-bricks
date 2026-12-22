@@ -94,5 +94,5 @@ Return ONLY this structure (no preamble):
 - <rules that passed, one line>
 ```
 
-If there are zero blocking findings, say so explicitly on the first line.
+If there are zero blocking findings, write `None` under `### Blocking`.
 Be specific and terse: every line must tell the reader what to change.
