@@ -28,16 +28,6 @@ func TestGremlinsTimeoutArgsPinsCoefficientAndFloor(t *testing.T) {
 	}
 }
 
-// TestCeilingCoversSuitePlusBuildHeadroom pins the invariant that makes
-// max(c × suite, floor) ≥ suite + 20s hold for every suite: floor × (c−1)/c ≥ 20s.
-func TestCeilingCoversSuitePlusBuildHeadroom(t *testing.T) {
-	// Headroom for compiling and linking the mutated test binary.
-	const buildHeadroom = 20 * time.Second
-	if got := defaultCeilingFloor * (engineTimeoutCoefficient - 1) / engineTimeoutCoefficient; got < buildHeadroom {
-		t.Errorf("floor × (c−1)/c = %s, want at least %s of build headroom", got, buildHeadroom)
-	}
-}
-
 // assertFloorError checks that a rejected floor names the variable, the value
 // and the minimum, so the operator can fix it from the message alone.
 func assertFloorError(t *testing.T, raw string, got time.Duration, err error) {

@@ -13,8 +13,8 @@ import (
 // Unknown fields are ignored; files entries pass through verbatim (the
 // baseline loop has already prefixed file_name with the package dir), but they
 // must also decode as the engine's file/mutation shape: a shard whose entries
-// do not is skipped as unparsable. The engine has no top-level TIMED OUT or
-// ERRORED counter, so tally counts them from the mutations.
+// do not is skipped as unparsable. Timed-out and ERRORED mutants are counted
+// from the mutations, with the gate's own classes.
 type shardReport struct {
 	MutantsTotal      *int              `json:"mutants_total"`
 	MutantsKilled     int               `json:"mutants_killed"`
@@ -43,8 +43,8 @@ type mergedReport struct {
 // warned). Identity keys on mutants_total — the baseline loop's jq rewrite
 // normalizes files to [] on any parseable JSON, so files proves nothing.
 // Counter sanity: non-negative, and killed, lived and not viable together
-// cannot exceed the total, which gremlins computes as their sum; NOT COVERED,
-// TIMED OUT and ERRORED are counted outside the total.
+// cannot exceed the total. From v0.9.0 the total counts every mutant; before,
+// it was the sum of those three.
 func readShard(p string, out io.Writer) (shardReport, bool) {
 	var s shardReport
 	data, err := os.ReadFile(p) // #nosec G304 -- paths come from a glob over the loop's own report dir
@@ -67,9 +67,8 @@ func readShard(p string, out io.Writer) (shardReport, bool) {
 	}
 	// Checked subtraction instead of summing — a sum of near-MaxInt counters
 	// wraps negative and would sneak past a plain comparison. NOT COVERED is
-	// deliberately absent: gremlins counts it OUTSIDE mutants_total (real
-	// capture: total=356 with killed=330, lived=26, not_covered=42) — including
-	// it here silently rejected 49 of 54 shards in the first production merge.
+	// left out: engines before v0.9.0 counted it OUTSIDE mutants_total, and
+	// including it silently rejected 49 of 54 shards in the first production merge.
 	remaining := *s.MutantsTotal
 	for _, c := range []int{s.MutantsKilled, s.MutantsLived, s.MutantsNotViable} {
 		if c > remaining {

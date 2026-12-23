@@ -22,7 +22,7 @@ GOSEC_BIN := $(GOSEC_DIR)/gosec
 # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
 GOLANGCI_LINT_VERSION := v2.16.0
 # renovate: datasource=go depName=github.com/go-gremlins/gremlins
-GREMLINS_VERSION := v0.8.0
+GREMLINS_VERSION := v0.10.1
 # renovate: datasource=npm depName=markdownlint-cli2
 MARKDOWNLINT_VERSION := 0.25.0
 # gremlins is INSTALLED, not `go run`, so the wrapper's cancel reaches it and its exit
@@ -297,7 +297,7 @@ mutate: $(GREMLINS_BIN) ## Diff-scoped mutation gate: mutants on changed lines v
 # and the merge prefixes file_name with the package dir (gremlins emits paths
 # relative to the package it was pointed at, which are ambiguous repo-wide).
 # scripts/ stays out of the baseline only because the nightly job has no time
-# budget left for it; the engine handles it (re-checked on v0.8.0) and the diff
+# budget left for it; the engine handles it (last checked on v0.8.0) and the diff
 # gate judges it. gremlins walks the whole tree under its target,
 # so each run excludes the listed packages nested under it (their own runs mutate
 # them); unlisted subdirectories stay with their nearest listed ancestor.

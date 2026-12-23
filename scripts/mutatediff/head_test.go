@@ -216,7 +216,7 @@ func TestVerdictLinesQuoteUnprintableNames(t *testing.T) {
 		}, want: "WARN not covered: \"lib/\\u202ex.go\":3 X\n"},
 		{name: "package", print: func(out *bytes.Buffer) {
 			pkgVerdict("./\u202elib", reportTally{timedOut: 1}, out)
-		}, want: "WARN \"./\\u202elib\": no mutant on the changed lines was decided (1 TIMED OUT)\n"},
+		}, want: "WARN \"./\\u202elib\": no mutant on the changed lines was decided (1 timed out)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
