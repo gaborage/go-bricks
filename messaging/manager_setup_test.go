@@ -145,13 +145,18 @@ func (b *blockedSetup) assertNoLiveConsumer(t *testing.T) {
 func TestManagerSetupRunsOncePerKey(t *testing.T) {
 	b := newBlockedSetup(t, parkAtDial)
 	var followerErr error
-	follower := runInBackground(func() { followerErr = b.ensure() })
+	var setUpAtReturn bool
+	follower := runInBackground(func() {
+		followerErr = b.ensure()
+		setUpAtReturn = b.manager.consumersReplayed(tenant1ID, b.decls.Hash())
+	})
 	awaitMidSetup(t, follower, "EnsureConsumers", 2) // the first caller and this one
 	b.gate.Release()
 
 	awaitSignal(t, follower, "the second caller never returned")
 	require.NoError(t, awaitResult(t, b.result))
 	require.NoError(t, followerErr)
+	assert.True(t, setUpAtReturn, "the second caller returned before the setup it shares had finished")
 	assert.Equal(t, int32(1), b.dials.Load(), "the key was dialed more than once")
 	assert.Equal(t, 1, b.client.consumerCount())
 	assert.NotNil(t, b.manager.registryFor(tenant1ID))
