@@ -11,10 +11,12 @@ import (
 
 // Options contains optional dependencies for creating an App instance
 type Options struct {
-	SignalHandler          SignalHandler
-	Server                 ServerRunner
-	ConfigLoader           func() (*config.Config, error)
-	DatabaseConnector      func(*config.DatabaseConfig, logger.Logger) (database.Interface, error)
+	SignalHandler     SignalHandler
+	Server            ServerRunner
+	ConfigLoader      func() (*config.Config, error)
+	DatabaseConnector func(*config.DatabaseConfig, logger.Logger) (database.Interface, error)
+	// MessagingClientFactory is called concurrently for different tenants' clients, so it
+	// must be safe for concurrent use (see messaging.ClientFactory).
 	MessagingClientFactory func(string, logger.Logger) messaging.AMQPClient
 	CacheConnector         cache.Connector
 	ResourceSource         TenantStore
