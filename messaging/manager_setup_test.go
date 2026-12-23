@@ -17,7 +17,6 @@ import (
 
 	"github.com/gaborage/go-bricks/internal/testutil"
 	"github.com/gaborage/go-bricks/logger"
-	"github.com/gaborage/go-bricks/multitenant"
 )
 
 const setupTestTimeout = 5 * time.Second
@@ -442,36 +441,6 @@ func TestManagerFailedStartJoinsItsConsumers(t *testing.T) {
 		assertWaitsForHandler(t, handler, returned, "the failed setup returned while its handler ran")
 		require.ErrorIs(t, err, assert.AnError)
 	})
-}
-
-// TestPassContextsStopEndsBothInOneCall pins the order a stop relies on: by the time stop
-// returns, the consumers' context has ended too, with no goroutine in between.
-func TestPassContextsStopEndsBothInOneCall(t *testing.T) {
-	consumers, stopped, stop, release := passContexts(tenant1ID)
-	defer release()
-
-	tenant, ok := multitenant.GetTenant(consumers)
-	require.True(t, ok)
-	assert.Equal(t, tenant1ID, tenant)
-	require.NoError(t, consumers.Err())
-	require.NoError(t, stopped.Err())
-
-	stop()
-
-	require.ErrorIs(t, consumers.Err(), context.Canceled, "the stop returned before the consumers' context ended")
-	assert.ErrorIs(t, stopped.Err(), context.Canceled)
-}
-
-// TestPassContextsReleaseLeavesTheConsumersRunning pins the other half: a pass that returns
-// ends its stop context and nothing else.
-func TestPassContextsReleaseLeavesTheConsumersRunning(t *testing.T) {
-	consumers, stopped, stop, release := passContexts(tenant1ID)
-	defer stop()
-
-	release()
-
-	require.ErrorIs(t, stopped.Err(), context.Canceled)
-	assert.NoError(t, consumers.Err(), "a pass that returned ended its consumers")
 }
 
 // stoppingSetupClient stops the manager's consumers from inside the pass's first

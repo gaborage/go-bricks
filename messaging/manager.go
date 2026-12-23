@@ -343,11 +343,11 @@ func (m *Manager) awaitSetup(ctx context.Context, key string) {
 // installConsumers hands a finished pass's client and registry to the consumers map, setting
 // *owned as it does. A manager that closed during the pass gets nothing installed: the pass
 // stops its own consumers, closes its client and returns ErrManagerClosed. A StopConsumers that
-// landed during the pass (stopCtx ended) leaves the key installed but stopped, as it leaves
+// landed during the pass (consumerCtx ended) leaves the key installed but stopped, as it leaves
 // every key that was already installed.
-func (m *Manager) installConsumers(stopCtx context.Context, entry *consumerEntry, declHash uint64, owned *bool) error {
+func (m *Manager) installConsumers(consumerCtx context.Context, entry *consumerEntry, declHash uint64, owned *bool) error {
 	*owned = m.recordConsumers(entry, declHash)
-	if !*owned || stopCtx.Err() != nil {
+	if !*owned || consumerCtx.Err() != nil {
 		// Background: the stop belongs to no caller, and the registry's own budget bounds the join.
 		entry.registry.StopConsumers(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 	}
@@ -372,32 +372,21 @@ func (m *Manager) recordConsumers(entry *consumerEntry, declHash uint64) bool {
 	return true
 }
 
-// passContexts returns the two contexts of one setup pass for key, and what ends each.
-//
-// The consumers' context is the key and nothing else. In multi-tenant mode they
-// start lazily from an HTTP request context, and neither half of it may reach
-// them: its cancellation would stop every consumer when that first request ends,
-// and its values would be handed to every later delivery (see lifetimeContext).
-// The key is set on a new root, so an empty key leaves no tenant at all rather
-// than the starter's. Consumer lifetime is governed solely by StopConsumers/Close.
-//
-// stopped ends when a StopConsumers or Close lands during the pass, or when the pass
-// releases it on return. It is a child of consumers and stop cancels the parent, so a
-// stop has ended both by the time it returns: a subscription the pass has yet to open
-// finds consumers ended. release ends stopped alone and leaves the consumers running.
-func passContexts(key string) (consumers, stopped context.Context, stop, release context.CancelFunc) {
-	root := multitenant.SetTenant(context.Background(), key) // NOSONAR S8239: deliberate, see the comment above
-	consumers, stop = context.WithCancel(root)
-	stopped, release = context.WithCancel(consumers)
-	return consumers, stopped, stop, release
-}
-
 // ensureConsumersInternal performs the actual consumer setup. declHash is computed once by
 // EnsureConsumers and threaded through, so the fast path and this path provably compare the
 // same value and the declarations are walked once per setup rather than twice.
 func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls *Declarations, declHash uint64) error {
-	consumerCtx, stopCtx, stop, release := passContexts(key)
-	defer release()
+	// The consumers' context is the key and nothing else. In multi-tenant mode they
+	// start lazily from an HTTP request context, and neither half of it may reach
+	// them: its cancellation would stop every consumer when that first request ends,
+	// and its values would be handed to every later delivery (see lifetimeContext).
+	// The key is set on a new root, so an empty key leaves no tenant at all rather
+	// than the starter's. Consumer lifetime is governed solely by StopConsumers/Close.
+	//
+	// The pass reads this same context to learn that it was stopped: a second one could
+	// still look live after the registry had already seen the stop. It is not canceled on
+	// return, because installed consumers keep running under it.
+	consumerCtx, stop := context.WithCancel(multitenant.SetTenant(context.Background(), key)) // NOSONAR S8239: deliberate, see the comment above
 
 	setup, err := m.beginSetup(key, declHash, stop)
 	if setup == nil {
@@ -449,16 +438,16 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 		started:  true,
 		key:      key,
 	}
-	if stopCtx.Err() != nil {
+	if consumerCtx.Err() != nil {
 		// Never started: the modules behind these handlers may already be shutting down.
-		return m.installConsumers(stopCtx, entry, declHash, &owned)
+		return m.installConsumers(consumerCtx, entry, declHash, &owned)
 	}
 
 	// Until the registry is installed, only consumerCtx lets a stop reach its handlers.
 	if err := registry.StartConsumers(consumerCtx); err != nil {
-		if stopCtx.Err() != nil {
+		if consumerCtx.Err() != nil {
 			// The stop ended the start: the key is stopped, not failed.
-			return m.installConsumers(stopCtx, entry, declHash, &owned)
+			return m.installConsumers(consumerCtx, entry, declHash, &owned)
 		}
 		// The registry is dropped here, so no later stop could join a handler it started. Background:
 		// the join belongs to no caller, and the registry's own budget bounds it.
@@ -467,7 +456,7 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 		return fmt.Errorf("failed to start messaging consumers: %w", err)
 	}
 
-	if err := m.installConsumers(stopCtx, entry, declHash, &owned); err != nil {
+	if err := m.installConsumers(consumerCtx, entry, declHash, &owned); err != nil {
 		return err
 	}
 
