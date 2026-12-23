@@ -349,7 +349,7 @@ func (m *Manager) installConsumers(stopCtx context.Context, entry *consumerEntry
 	*owned = m.recordConsumers(entry, declHash)
 	if !*owned || stopCtx.Err() != nil {
 		// Background: the stop belongs to no caller, and the registry's own budget bounds the join.
-		entry.registry.StopConsumers(context.Background())
+		entry.registry.StopConsumers(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 	}
 	if !*owned {
 		m.closeClientOnRollback(entry.client, entry.key, "manager_closed")
@@ -378,7 +378,7 @@ func (m *Manager) recordConsumers(entry *consumerEntry, declHash uint64) bool {
 func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls *Declarations, declHash uint64) error {
 	// Ended by a StopConsumers or Close that lands during this pass. Rooted in Background because
 	// it cancels consumers, which must inherit nothing from the caller (ADR-198).
-	stopCtx, stop := context.WithCancel(context.Background())
+	stopCtx, stop := context.WithCancel(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 	defer stop()
 
 	setup, err := m.beginSetup(key, declHash, stop)
@@ -452,8 +452,9 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 			// The stop ended the start: the key is stopped, not failed.
 			return m.installConsumers(stopCtx, entry, declHash, &owned)
 		}
-		// The registry is dropped here, so no later stop could join a handler it started.
-		registry.StopConsumers(context.Background())
+		// The registry is dropped here, so no later stop could join a handler it started. Background:
+		// the join belongs to no caller, and the registry's own budget bounds it.
+		registry.StopConsumers(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 		m.closeClientOnRollback(client, key, "start_consumers")
 		return fmt.Errorf("failed to start messaging consumers: %w", err)
 	}
