@@ -783,6 +783,13 @@ func (m *Manager) joinStopped(ctx context.Context, pending []registryJoin, setup
 		select {
 		case <-setup.done:
 		case <-ctx.Done():
+			// The supervisors may have used up the window: a pass that has finished ties
+			// with ctx in the select above and must not be reported as still in flight.
+			select {
+			case <-setup.done:
+				continue
+			default:
+			}
 			m.logger.Warn().
 				Dur("stop_budget", budget).
 				Msg("Consumer setup still in flight after the stop budget; it will stop its own consumers")

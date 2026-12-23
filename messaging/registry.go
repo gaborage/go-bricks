@@ -1128,7 +1128,10 @@ func (r *Registry) superviseConsumer(ctx context.Context, consumer *ConsumerDecl
 	// supervisor to justify them: subscribed forever, or given up forever.
 	defer state.markSupervisorStopped()
 
-	for {
+	// Checked before every session: a subscription can complete after its consumer was
+	// canceled, and handleMessages chooses at random between a waiting delivery and an
+	// ended context, so it could hand one to a module that has shut down.
+	for ctx.Err() == nil {
 		// Run one subscription session until the delivery channel closes
 		// (reconnect needed) or the context is canceled (stop for good).
 		sessionStart := time.Now()

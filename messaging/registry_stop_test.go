@@ -427,3 +427,40 @@ func TestRegistryStopConsumersIsBoundedByTheCallersContext(t *testing.T) {
 		})
 	}
 }
+
+// canceledMidSubscribeClient ends the consumers' context while a subscription is in flight,
+// then completes it with a delivery already waiting.
+type canceledMidSubscribeClient struct {
+	*simpleMockAMQPClient
+	cancel context.CancelFunc
+}
+
+func (c *canceledMidSubscribeClient) ConsumeFromQueue(ctx context.Context, _ ConsumeOptions) (<-chan amqp.Delivery, error) {
+	c.cancel()
+	<-ctx.Done()
+	deliveries := make(chan amqp.Delivery, 1)
+	deliveries <- amqp.Delivery{}
+	return deliveries, nil
+}
+
+// TestStartConsumersCanceledMidSubscribeRunsNoHandler pins a subscription the broker answers
+// after the stop: its waiting delivery reaches no handler. Repeated because an unguarded
+// session picks between the delivery and the ended context at random.
+func TestStartConsumersCanceledMidSubscribeRunsNoHandler(t *testing.T) {
+	handler := newGatedHandler()
+	close(handler.release)
+	for range 200 {
+		ctx, cancel := context.WithCancel(context.Background())
+		client := &canceledMidSubscribeClient{simpleMockAMQPClient: &simpleMockAMQPClient{isReady: true}, cancel: cancel}
+		registry := NewRegistry(client, newRecordingLogger())
+		registry.RegisterConsumer(&ConsumerDeclaration{
+			Queue:     testQueueName,
+			EventType: testEventType,
+			Workers:   1,
+			Handler:   handler,
+		})
+		require.NoError(t, registry.StartConsumers(ctx))
+		registry.StopConsumers(context.Background())
+	}
+	assert.Zero(t, handler.calls.Load(), "a canceled consumer handed a delivery to its handler")
+}

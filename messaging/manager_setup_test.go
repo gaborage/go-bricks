@@ -270,6 +270,9 @@ func TestManagerStopReachesASetupInFlight(t *testing.T) {
 					b := newBlockedSetup(t, parkAt)
 					stopped := runInBackground(func() { tt.stop(b.manager) })
 					synctest.Wait()
+					follower := make(chan error, 1)
+					go func() { follower <- b.ensure() }()
+					synctest.Wait()
 
 					b.assertNoLiveConsumer(t)
 					select {
@@ -280,8 +283,10 @@ func TestManagerStopReachesASetupInFlight(t *testing.T) {
 
 					b.gate.Release()
 					require.ErrorIs(t, <-b.result, tt.wantErr)
+					require.ErrorIs(t, <-follower, tt.wantErr)
 					<-stopped
 					assert.Equal(t, wantSubscribed, b.client.consumerCount())
+					assert.Equal(t, int32(1), b.dials.Load(), "a caller arriving during the stop started a second pass")
 				})
 			})
 		}
@@ -355,6 +360,54 @@ func TestManagerPublisherWakeDuringSetup(t *testing.T) {
 				synctest.Wait()
 				assert.Equal(t, want, consumerClient.declaresOf(key))
 			})
+		})
+	}
+}
+
+// TestManagerJoinDoesNotReportAFinishedSetup pins the tie between a finished pass and a window
+// the supervisors already used up. Repeated because select breaks the tie at random.
+func TestManagerJoinDoesNotReportAFinishedSetup(t *testing.T) {
+	log := newRecordingLogger()
+	m := &Manager{logger: log}
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	finished := &consumerSetup{done: make(chan struct{})}
+	close(finished.done)
+	for range 50 {
+		m.joinStopped(expired, nil, []*consumerSetup{finished})
+	}
+	assert.Empty(t, log.Lines())
+}
+
+// TestManagerFailedSetupLeavesTheKeyFree pins that a pass that fails or panics is retired, so
+// nothing waits on it and the next caller sets the key up.
+func TestManagerFailedSetupLeavesTheKeyFree(t *testing.T) {
+	failures := []struct {
+		name  string
+		first func() AMQPClient
+	}{
+		{name: "start_refused", first: func() AMQPClient { return &simpleMockAMQPClient{isReady: true, consumeErr: assert.AnError} }},
+		{name: "factory_panics", first: func() AMQPClient { panic("factory") }},
+	}
+	for _, tt := range failures {
+		t.Run(tt.name, func(t *testing.T) {
+			dials := 0
+			m := NewMessagingManager(&stubMessagingSource{}, logger.New("disabled", false), ManagerOptions{},
+				func(string, logger.Logger) AMQPClient {
+					dials++
+					if dials == 1 {
+						return tt.first()
+					}
+					return &stubAMQPClient{}
+				})
+			t.Cleanup(func() { _ = m.Close() })
+			decls := newSetupDeclarations()
+
+			require.Error(t, m.EnsureConsumers(context.Background(), tenant1ID, decls))
+			assert.Empty(t, m.setups)
+			assert.Nil(t, m.registryFor(tenant1ID))
+			require.NoError(t, m.EnsureConsumers(context.Background(), tenant1ID, decls))
+			assert.NotNil(t, m.registryFor(tenant1ID))
 		})
 	}
 }
