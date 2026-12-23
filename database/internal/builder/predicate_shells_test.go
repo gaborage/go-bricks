@@ -13,8 +13,7 @@ import (
 // ========== combineLogical ==========
 
 // otherFilter is a dbtypes.Filter implementation that is NOT the package's own
-// concrete Filter type, exercising combineLogical's fallback branch: a
-// caller-supplied Sqlizer used as-is rather than unwrapped.
+// concrete Filter type.
 type otherFilter struct {
 	sql string
 }
@@ -36,7 +35,7 @@ func TestCombineLogicalSkipsNilFilters(t *testing.T) {
 		Filter{sqlizer: squirrel.Expr("b = ?", 2)},
 	}
 
-	combined := combineLogical[dbtypes.Filter, squirrel.And](filters, classifyFilter, wrapFilter)
+	combined := combineLogical[dbtypes.Filter, squirrel.And](filters, wrapFilter)
 
 	sql, args, err := combined.ToSQL()
 	require.NoError(t, err)
@@ -50,39 +49,20 @@ func TestCombineLogicalUsesOrContainer(t *testing.T) {
 		JoinFilter{sqlizer: squirrel.Expr("a.id = c.id")},
 	}
 
-	combined := combineLogical[dbtypes.JoinFilter, squirrel.Or](filters, classifyJoinFilter, wrapJoinFilter)
+	combined := combineLogical[dbtypes.JoinFilter, squirrel.Or](filters, wrapJoinFilter)
 
 	sql, _, err := combined.ToSQL()
 	require.NoError(t, err)
 	assert.Equal(t, "(a.id = b.id OR a.id = c.id)", sql)
 }
 
-func TestClassifyFilterFallsBackToNonConcreteImplementation(t *testing.T) {
-	sqlizer, include := classifyFilter(otherFilter{sql: "x = 1"})
-	assert.True(t, include)
-	sql, _, err := sqlizer.ToSql()
+func TestCombineLogicalRendersAForeignImplementation(t *testing.T) {
+	qb := NewQueryBuilder(dbtypes.PostgreSQL)
+
+	sql, _, err := qb.Filter().And(otherFilter{sql: "x = 1"}, qb.Filter().Null("y")).ToSQL()
+
 	require.NoError(t, err)
-	assert.Equal(t, "x = 1", sql)
-}
-
-func TestClassifyJoinFilterFallsBackToNonConcreteImplementation(t *testing.T) {
-	sqlizer, include := classifyJoinFilter(otherFilter{sql: "a.id = b.id"})
-	assert.True(t, include)
-	sql, _, err := sqlizer.ToSql()
-	require.NoError(t, err)
-	assert.Equal(t, "a.id = b.id", sql)
-}
-
-func TestClassifyFilterSkipsNil(t *testing.T) {
-	sqlizer, include := classifyFilter(nil)
-	assert.False(t, include)
-	assert.Nil(t, sqlizer)
-}
-
-func TestClassifyJoinFilterSkipsNil(t *testing.T) {
-	sqlizer, include := classifyJoinFilter(nil)
-	assert.False(t, include)
-	assert.Nil(t, sqlizer)
+	assert.Equal(t, "(x = 1 AND y IS NULL)", sql)
 }
 
 // The list doors (In/NotIn through comparePredicate) and nullPredicate have no

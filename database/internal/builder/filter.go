@@ -244,7 +244,7 @@ func (ff *FilterFactory) Between(column string, lowerBound, upperBound any) dbty
 //	    f.Gt("age", 18),
 //	)
 func (ff *FilterFactory) And(filters ...dbtypes.Filter) dbtypes.Filter {
-	return combineLogical[dbtypes.Filter, squirrel.And](filters, classifyFilter, wrapFilter)
+	return combineLogical[dbtypes.Filter, squirrel.And](filters, wrapFilter)
 }
 
 // Or combines multiple filters with OR logic.
@@ -259,23 +259,7 @@ func (ff *FilterFactory) And(filters ...dbtypes.Filter) dbtypes.Filter {
 //	    f.Eq("role", "admin"),
 //	)
 func (ff *FilterFactory) Or(filters ...dbtypes.Filter) dbtypes.Filter {
-	return combineLogical[dbtypes.Filter, squirrel.Or](filters, classifyFilter, wrapFilter)
-}
-
-// classifyFilter is combineLogical's per-family classify step for Filter:
-// skip a nil filter (the documented no-op for callers building conditions
-// conditionally), unwrap a same-family Filter to the bare squirrel.Sqlizer it
-// wraps, or use any other dbtypes.Filter implementation as-is — every
-// dbtypes.Filter already IS a squirrel.Sqlizer through the interface
-// embedding.
-func classifyFilter(filter dbtypes.Filter) (sqlizer squirrel.Sqlizer, include bool) {
-	if filter == nil {
-		return nil, false
-	}
-	if concreteFilter, ok := filter.(Filter); ok {
-		return concreteFilter.sqlizer, true
-	}
-	return filter, true
+	return combineLogical[dbtypes.Filter, squirrel.Or](filters, wrapFilter)
 }
 
 // wrapFilter lifts a bare squirrel.Sqlizer into the family's own dbtypes.Filter.

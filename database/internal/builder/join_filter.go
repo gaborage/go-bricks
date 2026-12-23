@@ -273,7 +273,7 @@ func (jff *JoinFilterFactory) Between(column string, lowerBound, upperBound any)
 //	    jf.GtColumn("profiles.created_at", "users.created_at"),
 //	)
 func (jff *JoinFilterFactory) And(filters ...dbtypes.JoinFilter) dbtypes.JoinFilter {
-	return combineLogical[dbtypes.JoinFilter, squirrel.And](filters, classifyJoinFilter, wrapJoinFilter)
+	return combineLogical[dbtypes.JoinFilter, squirrel.And](filters, wrapJoinFilter)
 }
 
 // Or combines multiple join filters with OR logic.
@@ -288,22 +288,7 @@ func (jff *JoinFilterFactory) And(filters ...dbtypes.JoinFilter) dbtypes.JoinFil
 //	    jf.EqColumn("users.secondary_email", "contacts.email"),
 //	)
 func (jff *JoinFilterFactory) Or(filters ...dbtypes.JoinFilter) dbtypes.JoinFilter {
-	return combineLogical[dbtypes.JoinFilter, squirrel.Or](filters, classifyJoinFilter, wrapJoinFilter)
-}
-
-// classifyJoinFilter is combineLogical's per-family classify step for
-// JoinFilter: skip a nil filter (treated as a no-op), unwrap a same-family
-// JoinFilter to the bare squirrel.Sqlizer it wraps, or use any other
-// dbtypes.JoinFilter implementation as-is — every dbtypes.JoinFilter already
-// IS a squirrel.Sqlizer through the interface embedding.
-func classifyJoinFilter(filter dbtypes.JoinFilter) (sqlizer squirrel.Sqlizer, include bool) {
-	if filter == nil {
-		return nil, false
-	}
-	if concreteFilter, ok := filter.(JoinFilter); ok {
-		return concreteFilter.sqlizer, true
-	}
-	return filter, true
+	return combineLogical[dbtypes.JoinFilter, squirrel.Or](filters, wrapJoinFilter)
 }
 
 // wrapJoinFilter lifts a bare squirrel.Sqlizer into the family's own
