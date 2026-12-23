@@ -1122,7 +1122,7 @@ func newConsumerSetupHarness(t *testing.T) *consumerSetupHarness {
 		ManagerOptions{MaxPublishers: 5, IdleTTL: time.Minute},
 		factory,
 	)
-	// Unblock BEFORE Close: a blocked setup pass holds consMu, and Close takes it.
+	// Unblock BEFORE Close, which would otherwise spend its stop budget joining the pass.
 	t.Cleanup(func() { unblock(); _ = manager.Close() })
 
 	return &consumerSetupHarness{
@@ -1378,7 +1378,7 @@ func TestMessagingManagerEnsureConsumersAfterCloseDoesNotDialNewKey(t *testing.T
 }
 
 // TestMessagingManagerEnsureConsumersInternalRechecksClosedUnderLock pins Step 1.4
-// specifically: ensureConsumersInternal must re-check the closed flag under consMu, not just
+// specifically: the setup pass must re-check the closed flag under consMu as it begins, not just
 // rely on EnsureConsumers' outer pre-lock read. Calling the unexported method directly
 // bypasses the outer guard, so this test fails if and only if the re-check is missing.
 func TestMessagingManagerEnsureConsumersInternalRechecksClosedUnderLock(t *testing.T) {

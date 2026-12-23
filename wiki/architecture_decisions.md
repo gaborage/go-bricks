@@ -3467,6 +3467,25 @@ established, and nothing a request left behind.
 
 ---
 
+### [ADR-202: Consumer Setup Excludes Per Key, Not Per Manager](adr_202_per_key_consumer_setup.md)
+
+**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** no compile break; one silent-behavior atom
+
+`messaging.Manager` held its manager-wide consumer lock through a key's whole first setup, up to 45s
+or more against a slow broker, and every other tenant's first setup, the consumer stats, the
+readiness check and a shutdown stop waited behind it. The lock is now held only to read or write the
+maps. Singleflight, already keyed per key, is the setup exclusion; closed is checked again where the
+entry and its declaration hash are installed; and a setup in flight is registered with the manager,
+so `StopConsumers` and `Close` cancel it and join it within their 5s window. A setup that finds the
+manager closed rolls itself back and returns `ErrManagerClosed`. First setups of different keys now
+overlap, so a custom client factory or resource source is called concurrently. See
+[migrations.md](migrations.md) `[C76.10]`.
+
+**Key Benefits:** one tenant's slow broker delays that tenant alone, and a stop is bounded even when
+it lands during a setup.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4308,7 +4327,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-198) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-202) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

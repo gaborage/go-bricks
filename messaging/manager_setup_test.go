@@ -3,9 +3,11 @@ package messaging
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -175,8 +177,8 @@ func TestManagerSetupRunsOncePerKey(t *testing.T) {
 	assert.True(t, b.manager.consumersReplayed(tenant1ID, b.decls.Hash()))
 }
 
-// TestManagerCloseDuringSetupLeavesNothing pins the Close race: whichever of the two
-// finishes first, no consumer, client or record of the key survives both.
+// TestManagerCloseDuringSetupLeavesNothing pins the Close race: the pass rolls itself back,
+// and no consumer, client or record of the key survives both.
 func TestManagerCloseDuringSetupLeavesNothing(t *testing.T) {
 	for _, parkAt := range []string{parkAtDial, parkAtSubscribe} {
 		t.Run(parkAt, func(t *testing.T) {
@@ -187,7 +189,7 @@ func TestManagerCloseDuringSetupLeavesNothing(t *testing.T) {
 			b.gate.Release()
 
 			awaitSignal(t, closed, "Close never returned")
-			_ = awaitResult(t, b.result) // either outcome is allowed: only what survives is pinned
+			require.ErrorIs(t, awaitResult(t, b.result), ErrManagerClosed)
 			require.NoError(t, closeErr)
 			b.assertNoLiveConsumer(t)
 			assert.False(t, b.client.IsReady(), "the key's client outlived the manager")
@@ -218,6 +220,141 @@ func TestManagerStopConsumersDuringSetupLeavesTheKeyStopped(t *testing.T) {
 			assert.True(t, b.client.IsReady(), "a stop must not close the client")
 			require.NoError(t, b.ensure())
 			assert.Equal(t, int32(1), b.dials.Load(), "a stopped key was dialed again")
+		})
+	}
+}
+
+// TestManagerSetupOfOneKeyDoesNotBlockTheOthers pins the isolation between keys: while one
+// tenant's broker holds its setup, another tenant sets up and every reader answers.
+func TestManagerSetupOfOneKeyDoesNotBlockTheOthers(t *testing.T) {
+	for _, parkAt := range []string{parkAtDial, parkAtSubscribe} {
+		t.Run(parkAt, func(t *testing.T) {
+			b := newBlockedSetup(t, parkAt)
+
+			awaitSignal(t, runInBackground(func() { b.manager.AnyConsumerGivenUp() }),
+				"AnyConsumerGivenUp waited on another key's setup")
+			awaitSignal(t, runInBackground(func() { b.manager.consumerSnapshot() }),
+				"consumerSnapshot waited on another key's setup")
+			awaitSignal(t, runInBackground(func() { b.manager.registryFor(tenant2ID) }),
+				"registryFor waited on another key's setup")
+			awaitSignal(t, runInBackground(func() {
+				assert.NoError(t, b.manager.EnsureConsumers(context.Background(), tenant2ID, b.decls))
+			}), "EnsureConsumers waited on another key's setup")
+
+			assert.NotNil(t, b.manager.registryFor(tenant2ID))
+			assert.Nil(t, b.manager.registryFor(tenant1ID), "a key mid-setup must not expose its registry")
+
+			b.gate.Release()
+			require.NoError(t, <-b.result)
+			assert.Empty(t, b.manager.setups, "a finished pass must not stay registered")
+		})
+	}
+}
+
+// TestManagerStopReachesASetupInFlight pins the join: a stop cancels the consumers a pass is
+// starting, keeps it from starting more, and does not return before the pass has finished.
+func TestManagerStopReachesASetupInFlight(t *testing.T) {
+	stops := []struct {
+		name    string
+		stop    func(*Manager)
+		wantErr error
+	}{
+		{name: "stop_consumers", stop: func(m *Manager) { m.StopConsumers(context.Background()) }},
+		{name: "close", stop: func(m *Manager) { _ = m.Close() }, wantErr: ErrManagerClosed},
+	}
+	subscribed := map[string]int{parkAtDial: 0, parkAtSubscribe: 1}
+	for _, tt := range stops {
+		for parkAt, wantSubscribed := range subscribed {
+			t.Run(tt.name+"_"+parkAt, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := newBlockedSetup(t, parkAt)
+					stopped := runInBackground(func() { tt.stop(b.manager) })
+					synctest.Wait()
+
+					b.assertNoLiveConsumer(t)
+					select {
+					case <-stopped:
+						t.Error("the stop returned while the pass was still in flight")
+					default:
+					}
+
+					b.gate.Release()
+					require.ErrorIs(t, <-b.result, tt.wantErr)
+					<-stopped
+					assert.Equal(t, wantSubscribed, b.client.consumerCount())
+				})
+			})
+		}
+	}
+}
+
+// TestManagerStopConsumersGivesUpOnAStuckSetup pins the bound: a stuck broker costs a stop
+// one budget, and the pass still leaves no consumer running once the broker answers.
+func TestManagerStopConsumersGivesUpOnAStuckSetup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBlockedSetup(t, parkAtSubscribe)
+		start := time.Now()
+		b.manager.StopConsumers(context.Background())
+		assert.Equal(t, consumerStopBudget, time.Since(start))
+		b.log.Line(t, "Consumer setup still in flight after the stop budget; it will stop its own consumers")
+
+		b.gate.Release()
+		require.NoError(t, <-b.result)
+		b.assertNoLiveConsumer(t)
+	})
+}
+
+// TestManagerSetupLearnsOfCloseAtInstall pins the last check alone: with only the closed flag
+// set, the pass starts its consumer, finds the manager closed when it installs, and stops that
+// consumer before it closes the client.
+func TestManagerSetupLearnsOfCloseAtInstall(t *testing.T) {
+	b := newBlockedSetup(t, parkAtDial)
+	b.client.closeHook = func() { b.assertNoLiveConsumer(t) }
+	b.manager.closed.Store(true)
+	b.gate.Release()
+
+	require.ErrorIs(t, <-b.result, ErrManagerClosed)
+	assert.Equal(t, 1, b.client.consumerCount())
+	assert.False(t, b.client.IsReady())
+	assert.Empty(t, b.manager.consumers)
+}
+
+// TestManagerPublisherWakeDuringSetup pins a pooled publisher whose channel comes up during its
+// own key's setup: its repair pass runs once the registry exists, and retiring the publisher
+// ends that wait.
+func TestManagerPublisherWakeDuringSetup(t *testing.T) {
+	key := "exchange:" + testExchangeName
+	for _, retire := range []bool{false, true} {
+		t.Run("retired_"+strconv.FormatBool(retire), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				consumerClient := newReconnectingMockClient()
+				gate := testutil.NewBlockedCreate(t)
+				consumerClient.parkOn, consumerClient.parkGate = key, gate
+				m := NewMessagingManager(&stubMessagingSource{}, logger.New("error", false), ManagerOptions{},
+					newQueuedClientFactory(t, consumerClient, newReconnectingMockClient()))
+				t.Cleanup(func() { gate.Release(); _ = m.Close() })
+				result := make(chan error, 1)
+				go func() { result <- m.EnsureConsumers(context.Background(), "", publisherOnlyDeclarations()) }()
+				<-gate.Started
+
+				publisher, release, err := m.Publisher(context.Background(), "")
+				require.NoError(t, err)
+				release()
+				pooled, ok := publisher.(*stampingPublisher)
+				require.True(t, ok)
+				synctest.Wait() // the observer has met the wake and is parked on what it chose
+				want := []string{"1", "1"}
+				if retire {
+					want = want[:1]
+					pooled.stopObserver()
+					<-pooled.observerDone
+				}
+
+				gate.Release()
+				require.NoError(t, <-result)
+				synctest.Wait()
+				assert.Equal(t, want, consumerClient.declaresOf(key))
+			})
 		})
 	}
 }

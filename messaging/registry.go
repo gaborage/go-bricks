@@ -597,9 +597,8 @@ func (r *Registry) rearmRedeclaring() {
 	// Pre-checked under mu ALONE, which is legal because redeclareDone is written
 	// under redeclareMu and mu both, so either lock reads it. The point is to keep
 	// the common case — a start with nothing halted — off redeclareMu entirely: a
-	// pass holds that mutex across broker RPCs no context cancels, and the caller
-	// above us holds the manager-wide consMu across this whole call, so queueing
-	// here would stall every other key's EnsureConsumers behind one slow broker.
+	// pass holds that mutex across broker RPCs no context cancels, so queueing
+	// here would hold up a start that has nothing to re-arm.
 	r.mu.RLock()
 	needsRearm := r.declared && r.redeclareHalted()
 	r.mu.RUnlock()
