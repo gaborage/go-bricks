@@ -4307,7 +4307,7 @@ func TestAMQPClientReopensAClosedChannelOnTheSameConnection(t *testing.T) {
 	var dials atomic.Int32
 	swapDialFunc(t, func(string) (amqpConnection, error) { dials.Add(1); return conn, nil })
 
-	c := NewAMQPClient(amqpHost, &stubLogger{}, WithReconnectDelay(time.Millisecond))
+	c := NewAMQPClient(amqpHost, &stubLogger{})
 	t.Cleanup(func() { closeAndWaitForReconnect(c) })
 	waitClientReady(t, c, 1)
 
@@ -4430,8 +4430,16 @@ func TestRegistryRecoversOnceTheAbsentExternalExchangeIsBack(t *testing.T) {
 	})
 }
 
-// newReopenHarness is a connected client whose nth channel is channels[n].
+// newReopenHarness is a connected client whose nth channel is channels[n],
+// marked as the one a registry redeclares through.
 func newReopenHarness(t *testing.T, channels ...*fakeChannel) (*redialHarness, *fakeConnection) {
+	t.Helper()
+	h, conn := newUnmarkedReopenHarness(t, channels...)
+	h.c.markRedeclares()
+	return h, conn
+}
+
+func newUnmarkedReopenHarness(t *testing.T, channels ...*fakeChannel) (*redialHarness, *fakeConnection) {
 	t.Helper()
 	conn := newFakeConnection(channels...)
 	h := newRedialHarness(t, reopenBase, reopenMaxDelay, redialStep{conn: conn}, redialStep{hold: -1})
@@ -4471,6 +4479,43 @@ func TestHandleReInitStabilityWindowBoundary(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestHandleReInitUnmarkedClientReopensAtOnce pins that a client no registry
+// redeclares through, such as a pooled publisher's, is never paced.
+func TestHandleReInitUnmarkedClientReopensAtOnce(t *testing.T) {
+	runRedialBubble(t, func(t *testing.T) {
+		channels := []*fakeChannel{{}, {}, {}, {}, {}, {}}
+		h, conn := newUnmarkedReopenHarness(t, channels...)
+		defer h.stop()
+		start := time.Now()
+
+		for i, ch := range channels[:len(channels)-1] {
+			ch.closeFromBroker(errExchangeGone())
+			synctest.Wait()
+			require.Equal(t, i+2, conn.channelsOpened(), "the next channel must open with no wait")
+			require.True(t, h.c.IsReady())
+		}
+
+		assert.Zero(t, time.Since(start))
+		assert.Empty(t, h.log.Matching(pacedReopenMsg))
+	})
+}
+
+// TestRegistryMarksOnlyItsOwnClient pins that a client which merely drives a
+// pass, as a pooled publisher's does, keeps re-opening its channel at once.
+func TestRegistryMarksOnlyItsOwnClient(t *testing.T) {
+	runRedialBubble(t, func(t *testing.T) {
+		f := newExternalExchangeFixture(t)
+		defer f.stop()
+		publisher, _ := newUnmarkedReopenHarness(t, &fakeChannel{})
+		defer publisher.stop()
+
+		f.registry.redeclareTopologyFrom(t.Context(), &redeclareToken{source: publisher.c})
+
+		assert.True(t, f.h.c.redeclares.Load())
+		assert.False(t, publisher.c.redeclares.Load())
+	})
 }
 
 func TestHandleReInitHealthyChannelResetsTheLadder(t *testing.T) {
@@ -4570,6 +4615,7 @@ func TestAMQPClientInFlightPublishRidesOutThePacedReopen(t *testing.T) {
 func TestReopenBackoffIsQuietAfterClose(t *testing.T) {
 	log := newRecordingLogger()
 	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: log, done: make(chan bool)}
+	c.markRedeclares()
 	close(c.done)
 
 	next, delay := c.reopenBackoff(3, 0)

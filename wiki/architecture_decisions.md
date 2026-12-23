@@ -3469,15 +3469,16 @@ established, and nothing a request left behind.
 
 ### [ADR-201: The AMQP Client Alone Paces a Channel Re-open](adr_201_channel_reopen_pacing.md)
 
-**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** silently, a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
+**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
 
 An exchange another service owns that disappeared at runtime made each redeclare pass close the
-client's channel with a 404, and the client re-opened it at once, about 1,600 times a second. The
-client now decides from how long the last channel stayed open: at least `messaging.reconnect.delay`
-and the next one opens at once, less and it waits a full-jitter backoff capped by
-`messaging.reconnect.maxdelay`. No other loop paces a re-open. The client is not ready during the
-wait, which covers every consumer and publisher sharing it. The redial after a connection close is
-unchanged. Amends ADR-113 and ADR-119. See [migrations.md](migrations.md) `[C76.9]`.
+registry client's channel with a 404, and the client re-opened it at once, about 1,600 times a
+second. That client now decides from how long the last channel stayed open: at least
+`messaging.reconnect.delay` and the next one opens at once, less and it waits a full-jitter backoff
+capped by `messaging.reconnect.maxdelay`. It is not ready during the wait, which covers every
+consumer sharing it. Only the client a registry redeclares through is paced: pooled publishers'
+clients re-open at once, because a publish gives up after a bounded number of attempts. The redial
+after a connection close is unchanged. Amends ADR-113 and ADR-119. See [migrations.md](migrations.md) `[C76.9]`.
 
 **Key Benefits:** a missing exchange no longer floods the log or churns channels, and the topology
 is still restored without a restart once the exchange is back.

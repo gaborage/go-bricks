@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,6 +60,10 @@ type AMQPClientImpl struct {
 	// replaced. Created on first ask, so a client nobody observes allocates none.
 	// Guarded by c.m.
 	chanReady chan struct{}
+
+	// redeclares marks the client a registry redeclares its topology through,
+	// the only one whose channel re-opens are paced: see reopenBackoff.
+	redeclares atomic.Bool
 
 	// pendingPublishes correlates broker confirmations to the in-flight publish
 	// that issued them. Keyed by (channel generation, DeliveryTag) →
@@ -300,9 +305,10 @@ func WithPublishTimeout(d time.Duration) ClientOption {
 // dial failure or a short-lived connection is up to 2*base. The base is also the
 // stability window: a connection up at least this long resets the ladder. It is
 // an upper bound, not a minimum spacing between attempts.
-// Channels climb a ladder of their own on the same base and window: one that
-// closes sooner than base after it opened is re-opened after a backoff, and one
-// that lived longer is re-opened at once.
+// On the client a registry redeclares its topology through, channels climb a
+// ladder of their own on the same base and window: one that closes sooner than
+// base after it opened is re-opened after a backoff, and one that lived longer
+// at once. Every other client re-opens a channel at once.
 // Non-positive values are ignored, leaving the 5s default in place.
 func WithReconnectDelay(d time.Duration) ClientOption {
 	return func(c *AMQPClientImpl) {
@@ -313,8 +319,8 @@ func WithReconnectDelay(d time.Duration) ClientOption {
 }
 
 // WithReconnectMaxDelay overrides the ceiling of the connection-reconnect backoff.
-// It caps every ladder: dial failures, short-lived connections and short-lived
-// channels.
+// It caps every ladder: dial failures, short-lived connections and, on the
+// client a registry redeclares its topology through, short-lived channels.
 // The consumer re-subscribe loop (registry.go) keeps its own fixed cap.
 // Non-positive values are ignored, leaving the 60s default in place.
 func WithReconnectMaxDelay(d time.Duration) ClientOption {
@@ -325,8 +331,8 @@ func WithReconnectMaxDelay(d time.Duration) ClientOption {
 	}
 }
 
-// WithReinitDelay overrides the delay after a channel that failed to open. A
-// channel that opened and then closed is paced by WithReconnectDelay instead.
+// WithReinitDelay overrides the delay after a channel that failed to open. It
+// does not apply to a channel that opened and then closed: see WithReconnectDelay.
 // Non-positive values are ignored, leaving the 2s default in place.
 func WithReinitDelay(d time.Duration) ClientOption {
 	return func(c *AMQPClientImpl) {
@@ -1177,6 +1183,13 @@ func (c *AMQPClientImpl) channelReadyNotify() (ready <-chan struct{}, open bool)
 	return c.chanReady, true
 }
 
+// markRedeclares records that a registry redeclares its topology through this
+// client. The mark is never cleared: a registry that stops can be re-armed on
+// the same client.
+func (c *AMQPClientImpl) markRedeclares() {
+	c.redeclares.Store(true)
+}
+
 // markReady flips the client to ready on the channel changeChannel just
 // installed and announces it. Don't flip back to ready if Close already ran: a
 // concurrent Close sets closed under c.m, and a closed client must stay
@@ -1544,15 +1557,20 @@ func (c *AMQPClientImpl) handleReInit(conn amqpConnection) bool {
 }
 
 // reopenBackoff returns the wait before the channel that follows one which
-// stayed open for uptime, and the attempt that wait used. A channel open at
-// least the reconnect base is healthy: the ladder resets and the re-open is
-// immediate. A shorter one climbs the ladder toward the cap, whatever closed it.
+// stayed open for uptime, and the attempt that wait used. Only a client marked
+// by markRedeclares waits: there a new channel runs declares that can close it
+// again, a loop nothing else bounds. Elsewhere a channel closes under a caller's
+// publish, whose attempts are bounded, and a wait would only slow its failure.
+//
+// On a marked client a channel open at least the reconnect base is healthy: the
+// ladder resets and the re-open is immediate. A shorter one climbs the ladder
+// toward the cap, whatever closed it.
 func (c *AMQPClientImpl) reopenBackoff(attempt int, uptime time.Duration) (next int, delay time.Duration) {
 	// handleReInit's select can take the channel's close over done.
 	if c.isClosed() {
 		return attempt, 0
 	}
-	if uptime >= effectiveReconnectBase(c.reconnectDelay) {
+	if !c.redeclares.Load() || uptime >= effectiveReconnectBase(c.reconnectDelay) {
 		return 0, 0
 	}
 	attempt++

@@ -939,13 +939,13 @@ cross-field validators like the outbox `publishtimeout` guards read these effect
 
 | Setting | Default | Purpose |
 | --------- | --------- | --------- |
-| `reconnect.delay` | 5s | Full-jitter backoff base and stability window: a redial after a connection up at least this long waits `U[0, delay)` (an upper bound, not a minimum spacing), and a channel open at least this long is replaced at once |
-| `reconnect.reinitdelay` | 2s | Delay after a channel that failed to open; a channel that opened and then closed is paced by `reconnect.delay` |
+| `reconnect.delay` | 5s | Full-jitter backoff base and stability window: a redial after a connection up at least this long waits `U[0, delay)` (an upper bound, not a minimum spacing), and the registry client's channel is replaced at once after staying open this long |
+| `reconnect.reinitdelay` | 2s | Delay after a channel that failed to open; one that opened and then closed is replaced at once, or paced by `reconnect.delay` on the registry's client |
 | `reconnect.resenddelay` | 5s | Delay before resending failed messages |
 | `reconnect.connectiontimeout` | 30s | Per-publish broker confirmation (ACK/NACK) timeout |
 | `reconnect.readytimeout` | 5s | Bounded pre-flight wait for a not-yet-ready client before a publish begins (see below) |
 | `reconnect.maxpublishattempts` | 5 | Max publish attempts before returning `ErrPublishRetriesExhausted` (see below) |
-| `reconnect.maxdelay` | 60s | Cap of every backoff ladder: dial failures, and connections or channels that close within `reconnect.delay` of opening |
+| `reconnect.maxdelay` | 60s | Cap of every backoff ladder: dial failures, and connections, or the registry client's channels, that close within `reconnect.delay` of opening |
 | `messaging.publishtimeout` | unset (unbounded) | Aggregate bound on one whole publish — pre-flight plus the entire retry loop (see below). Spelled in full because it is the one key here that is NOT under `reconnect.` |
 | `publisher.maxcached` | 50 single-tenant and multi-tenant `tenancy: shared` / unset multi-tenant `tenancy: per-tenant` (pool scales to `multitenant.limits.tenants`) | Maximum cached publisher channels, one cap across all keys |
 | `publisher.idlettl` | 1h single-tenant and multi-tenant `tenancy: shared` / 10m multi-tenant `tenancy: per-tenant` | TTL for idle publisher channels |
@@ -1064,7 +1064,7 @@ nest and the shorter one wins.
 
 | Cause sentinel | Meaning |
 | --- | --- |
-| `messaging.ErrPublishNacked` | the broker received the message and returned `basic.nack` (a transient broker condition — disk alarm, mirror resync, failover; also how a missing exchange surfaces, since the broker closes the channel with a 404 and the next channel fails the in-flight publish with a synthetic NACK — never a return; when the [re-open backoff](#topology-redeclare-and-consumer-re-subscribe) outlasts `connectiontimeout` it surfaces as `ErrPublishConfirmTimeout` or `ErrNotConnected` instead) |
+| `messaging.ErrPublishNacked` | the broker received the message and returned `basic.nack` (a transient broker condition — disk alarm, mirror resync, failover; also how a missing exchange surfaces, since the broker closes the channel with a 404 and the reconnect fails the in-flight publish with a synthetic NACK — never a return) |
 | `messaging.ErrPublishUnroutable` | a `Mandatory` publish the broker returned (`basic.return`) because no queue is bound to receive it, then ACKed |
 | `messaging.ErrPublishConfirmTimeout` | no ACK/NACK arrived within `connectiontimeout` |
 
@@ -1178,12 +1178,15 @@ consume options (a stream consumer resumes past its last delivery). A session th
 first waits out the rest of those 5s; the first attempt then runs at once, and a failed attempt
 retries with full-jitter backoff on a fixed 5s base and 60s cap, not the `reconnect.*` keys, while
 the client reconnects.
-The client alone paces a channel re-open ([ADR-201](adr_201_channel_reopen_pacing.md)). A channel
-that stayed open for at least `reconnect.delay` is replaced at once. One that closed sooner, such as
-the channel a missing exchange closes with a 404 on every pass, is replaced after a full-jitter
-backoff that climbs to `reconnect.maxdelay`, with one WARN carrying `uptime`, `attempt` and
-`backoff`. The client is not ready during that wait, so it holds up every consumer or publisher
-sharing the client, and topology comes back at most `reconnect.maxdelay` after the exchange does.
+The client the registry redeclares through, which is also its consumers' client, paces its own
+channel re-opens ([ADR-201](adr_201_channel_reopen_pacing.md)). A channel that stayed open for at
+least `reconnect.delay` is replaced at once. One that closed sooner, such as the channel a missing
+exchange closes with a 404 on every pass, is replaced after a full-jitter backoff that climbs to
+`reconnect.maxdelay`, with one WARN carrying `uptime`, `attempt` and `backoff`. The client is not
+ready during that wait, so it holds up every consumer sharing it, and topology comes back at most
+`reconnect.maxdelay` after the exchange does. A pooled publisher has a client of its own, which is
+not paced: its channel is replaced at once, and `reconnect.maxpublishattempts` bounds a publish that
+keeps closing it. A client you pass to `NewRegistry` and also publish on is paced for both.
 On each new channel the registry re-declares every exchange, queue and binding it declared at
 startup — once per channel, not once per attempt — so a broker that lost its topology (a restart
 without durable definitions, a deleted queue or exchange) is repaired without a process restart.

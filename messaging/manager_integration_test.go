@@ -51,8 +51,6 @@ func TestManagerRedeclaresDeletedExchangeThroughAPooledPublisher(t *testing.T) {
 			MaxPublishAttempts: 2,
 			PublishTimeout:     3 * time.Second,
 			ReinitDelay:        50 * time.Millisecond,
-			ReconnectDelay:     50 * time.Millisecond,
-			ReconnectMaxDelay:  time.Second,
 			ResendDelay:        50 * time.Millisecond,
 		},
 		nil,

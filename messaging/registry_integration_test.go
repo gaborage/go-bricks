@@ -177,7 +177,7 @@ func TestRegistryDeclareInfrastructureFailsOnAnAbsentExternalExchange(t *testing
 	defer cancel()
 
 	absent, queue := uniqueName(t, "absent_exchange"), uniqueName(t, "nonowner_queue")
-	client := NewAMQPClient(nonOwnerURLFor(ctx, t, broker, queue), log, WithReinitDelay(50*time.Millisecond), WithReconnectDelay(50*time.Millisecond), WithReconnectMaxDelay(time.Second))
+	client := NewAMQPClient(nonOwnerURLFor(ctx, t, broker, queue), log, WithReinitDelay(50*time.Millisecond))
 	t.Cleanup(func() { _ = client.Close() })
 	require.Eventually(t, client.IsReady, 10*time.Second, 100*time.Millisecond, clientReadyMsg)
 

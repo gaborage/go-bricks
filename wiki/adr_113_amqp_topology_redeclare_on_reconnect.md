@@ -25,10 +25,10 @@
 > `channelGeneration()` gate below is unchanged and deliberate: a client
 > carrying neither seam is never a source. `AMQPClient`, the 406 skip, the WARN logging and the
 > first-failure-ends-the-pass rule are untouched.
-
+>
 > **Amended (2026-12-23, [ADR-201](adr_201_channel_reopen_pacing.md)):** the next channel generation still
-> retries a failed pass, but the client backs off before it opens that channel when the last one
-> closed within `messaging.reconnect.delay` of opening.
+> retries a failed pass, but the registry's own client backs off before it opens that channel when
+> the last one closed within `messaging.reconnect.delay` of opening.
 
 ## Context
 

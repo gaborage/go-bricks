@@ -5,8 +5,8 @@
 **Issue:** #1760
 
 > **Amended (2026-12-23, [ADR-201](adr_201_channel_reopen_pacing.md)):** while an external exchange stays absent at
-> runtime, the client backs off between the channels that verify it, so its return is noticed at
-> most `messaging.reconnect.maxdelay` later.
+> runtime, the registry's client backs off between the channels that verify it, so its return is
+> noticed at most `messaging.reconnect.maxdelay` later.
 
 ## Context
 

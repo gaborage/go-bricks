@@ -3235,8 +3235,8 @@ messaging:
     url: amqp://guest:guest@localhost:5672/
   # Exchange, routing key and default headers are set per publisher, in the messaging.PublisherOptions a module declares it with.
   reconnect:
-    delay: 5s                             # Backoff base: redial after a stable connection waits U[0, delay); also the stability window of connections and channels
-    maxdelay: 60s                         # Cap of every ladder: dial failures, and connections or channels that close within delay (must be >= delay)
+    delay: 5s                             # Backoff base: redial after a stable connection waits U[0, delay); also the stability window of connections and of the consumers' channel
+    maxdelay: 60s                         # Cap of every ladder: dial failures, and connections or the consumers' channel closing within delay (must be >= delay)
     reinitdelay: 2s                       # Delay after a channel that failed to open
     resenddelay: 5s                       # Delay before retrying a failed publish
     connectiontimeout: 30s                # Per-publish broker ACK/NACK confirmation wait
