@@ -497,24 +497,6 @@ func TestFilterDynamicBuilding(t *testing.T) {
 	assert.Equal(t, []any{"John", 25, "active", "pending"}, args)
 }
 
-func TestFilterEmptyDynamicBuilding(t *testing.T) {
-	qb := NewQueryBuilder(dbtypes.PostgreSQL)
-	f := qb.Filter()
-
-	// Empty filters slice
-	filters := []dbtypes.Filter{}
-
-	// And() with no filters should work gracefully
-	// Squirrel produces (1=1) for empty And(), which is logically "always true"
-	finalFilter := f.And(filters...)
-	sql, args, err := finalFilter.ToSQL()
-
-	require.NoError(t, err)
-	// Squirrel's And() with no conditions produces a tautology
-	assert.Equal(t, "(1=1)", sql)
-	assert.Empty(t, args)
-}
-
 // ========== Nil Filter Handling Tests ==========
 
 func TestFilterAndOrNilHandling(t *testing.T) {
@@ -539,17 +521,6 @@ func TestFilterAndOrNilHandling(t *testing.T) {
 		assert.Equal(t, []any{"active", 100}, args)
 	})
 
-	t.Run("And with all nil filters", func(t *testing.T) {
-		// All nil filters should produce empty And
-		combinedFilter := f.And(nil, nil, nil)
-
-		sql, args, err := combinedFilter.ToSQL()
-		require.NoError(t, err)
-		// Empty And() produces (1=1)
-		assert.Equal(t, "(1=1)", sql)
-		assert.Empty(t, args)
-	})
-
 	t.Run("Or with nil filters", func(t *testing.T) {
 		// Mix of nil and valid filters
 		combinedFilter := f.Or(
@@ -564,17 +535,6 @@ func TestFilterAndOrNilHandling(t *testing.T) {
 		assert.Contains(t, sql, testStatusFilterSQL)
 		assert.Contains(t, sql, "OR")
 		assert.Equal(t, []any{"pending", "active"}, args)
-	})
-
-	t.Run("Or with all nil filters", func(t *testing.T) {
-		// All nil filters should produce empty Or
-		combinedFilter := f.Or(nil, nil)
-
-		sql, args, err := combinedFilter.ToSQL()
-		require.NoError(t, err)
-		// Empty Or() produces (1=0)
-		assert.Equal(t, "(1=0)", sql)
-		assert.Empty(t, args)
 	})
 
 	t.Run("Nested And/Or with nil filters", func(t *testing.T) {

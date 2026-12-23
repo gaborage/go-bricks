@@ -64,7 +64,8 @@ type FilterFactory interface {
 	// PostgreSQL-only; calling on Oracle yields an error filter.
 	JSONContains(column string, value any) Filter
 
-	// Logical operators
+	// Logical operators. And and Or skip a nil filter beside a non-nil one; with no
+	// non-nil filter, and for Not(nil), ToSQL() fails with ErrPredicateRequired.
 	And(filters ...Filter) Filter
 	Or(filters ...Filter) Filter
 	Not(filter Filter) Filter
@@ -138,7 +139,8 @@ type JoinFilterFactory interface {
 	NotNull(column string) JoinFilter
 	Between(column string, lowerBound, upperBound any) JoinFilter
 
-	// Logical operators for complex JOIN conditions
+	// Logical operators for complex JOIN conditions, under the same nil rule as
+	// FilterFactory.And and Or.
 	And(filters ...JoinFilter) JoinFilter
 	Or(filters ...JoinFilter) JoinFilter
 
@@ -179,6 +181,7 @@ type SelectQueryBuilder interface {
 
 	// Type-safe JOIN methods with JoinFilter (v2.0+)
 	// Each accepts either string table name or *TableRef instance with optional alias
+	// A nil filter fails ToSQL() with ErrPredicateRequired.
 	JoinOn(table any, filter JoinFilter) SelectQueryBuilder
 	LeftJoinOn(table any, filter JoinFilter) SelectQueryBuilder
 	RightJoinOn(table any, filter JoinFilter) SelectQueryBuilder
@@ -205,7 +208,8 @@ type SelectQueryBuilder interface {
 	// at every call site (see RawExpression); a Filter needs none of its own.
 	// Anything else — a map, a Sqlizer that is not a Filter (a squirrel literal
 	// included), nil, a nil pointer, any other type — and a Filter followed by
-	// trailing arguments fail ToSQL() with ErrUnsupportedHavingPredicate.
+	// trailing arguments fail ToSQL() with ErrUnsupportedHavingPredicate; a nil
+	// matches ErrPredicateRequired too.
 	Having(pred any, rest ...any) SelectQueryBuilder
 	// OrderBy orders by columns or RawExpressions. An expression renders its body
 	// without its alias, by design, as at GroupBy.
@@ -234,7 +238,8 @@ type SelectQueryBuilder interface {
 	// refused. On Oracle a SELECT with no From renders `FROM dual`.
 	SubqueryColumn(sub SelectQueryBuilder, alias string) SelectQueryBuilder
 
-	// Composable WHERE clause
+	// Composable WHERE clause. A nil filter fails ToSQL() with
+	// ErrPredicateRequired: call Where only when there is a filter.
 	Where(filter Filter) SelectQueryBuilder
 
 	// SQL generation
@@ -308,7 +313,7 @@ type UpdateQueryBuilder interface {
 	// If no fields specified, all struct fields are updated.
 	SetStruct(instance any, fields ...string) UpdateQueryBuilder
 
-	// Filtering
+	// Filtering. A nil filter fails ToSQL() with ErrPredicateRequired.
 	Where(filter Filter) UpdateQueryBuilder
 
 	// SQL generation
@@ -323,7 +328,7 @@ type UpdateQueryBuilder interface {
 // error. Route dynamic/computed orderings through qb.Expr()/Raw() (which require an
 // explicit security annotation) and pass user values through the Filter API. See ADR-031.
 type DeleteQueryBuilder interface {
-	// Filtering
+	// Filtering. A nil filter fails ToSQL() with ErrPredicateRequired.
 	Where(filter Filter) DeleteQueryBuilder
 
 	// Batch operations

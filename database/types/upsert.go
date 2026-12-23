@@ -32,7 +32,8 @@ func WithConflictPredicate(predicate Filter) UpsertOption {
 
 // ResolveUpsertOptions applies opts and returns the resolved set. A nil option,
 // a nil conflict predicate (a typed nil included), or the conflict predicate
-// given more than once is refused with ErrUpsertInvalidOption.
+// given more than once is refused with ErrUpsertInvalidOption;
+// a nil conflict predicate matches ErrPredicateRequired too.
 func ResolveUpsertOptions(opts ...UpsertOption) (UpsertOptions, error) {
 	var resolved UpsertOptions
 	for i, opt := range opts {
@@ -45,10 +46,10 @@ func ResolveUpsertOptions(opts ...UpsertOption) (UpsertOptions, error) {
 		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate given %d times", ErrUpsertInvalidOption, resolved.conflictPredicateSets)
 	}
 	if resolved.conflictPredicateSets == 1 && resolved.conflictPredicate == nil {
-		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate is nil", ErrUpsertInvalidOption)
+		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate is nil: %w", ErrUpsertInvalidOption, ErrPredicateRequired)
 	}
 	if isNilValue(resolved.conflictPredicate) {
-		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate is a nil %T", ErrUpsertInvalidOption, resolved.conflictPredicate)
+		return UpsertOptions{}, fmt.Errorf("%w: conflict predicate is a nil %T: %w", ErrUpsertInvalidOption, resolved.conflictPredicate, ErrPredicateRequired)
 	}
 	return resolved, nil
 }

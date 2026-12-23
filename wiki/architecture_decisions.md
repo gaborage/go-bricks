@@ -3410,7 +3410,7 @@ on the event id they already use.
 
 ### [ADR-196: An Upsert Conflict Target Can Carry a Predicate That Binds No Value](adr_196_upsert_conflict_predicate.md)
 
-**Date:** 2026-12-20 | **Status:** Accepted | **Breaking:** for implementers only; `QueryBuilderInterface.BuildUpsert` gains a trailing `opts ...UpsertOption`, and every call compiles and renders unchanged
+**Date:** 2026-12-20 (amended 2026-12-23, ADR-200) | **Status:** Accepted | **Breaking:** for implementers only; `QueryBuilderInterface.BuildUpsert` gains a trailing `opts ...UpsertOption`, and every call compiles and renders unchanged
 
 `BuildUpsert` could not target a partial unique index: its conflict target named columns only.
 `types.WithConflictPredicate(f)` now gives it a predicate, rendered on PostgreSQL as
@@ -3482,6 +3482,22 @@ in an embedded subquery. A `RawExpression` at a `jf` door and a Sqlizer argument
 
 **Key Benefits:** the operand judge alone decides what reaches the SQL text, so no fragment gets
 there through nesting without a review annotation at its call site.
+
+---
+
+### [ADR-200: A Nil Predicate Is Refused at Every Door](adr_200_nil_predicate_refused.md)
+
+**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** `Where`, `Not` and the four JOIN doors refuse a nil filter, and `And`/`Or` refuse a call with no non-nil member, with `ErrPredicateRequired` from `ToSQL()`
+
+`Select.Where(nil)` dropped the filter and read every row, `Update`/`Delete` rendered a bare
+`WHERE`, `Not(nil)` and `JoinOn(table, nil)` panicked, and an empty `And`/`Or` rendered `(1=1)` or
+`(1=0)`. One function now judges a predicate before it enters a clause, and the refusal is deferred
+to `ToSQL()`, naming the door, wherever the refused filter is nested. A nil member of `And`/`Or`
+beside a non-nil one is still skipped; a typed-nil pointer never is. Extends ADR-177, amends
+ADR-196. See [migrations.md](migrations.md) `[C76.8]`.
+
+**Key Benefits:** a forgotten filter or an empty condition slice is a build error, not an
+unfiltered statement.
 
 ---
 

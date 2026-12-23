@@ -1,6 +1,13 @@
 package builder
 
-import "github.com/Masterminds/squirrel"
+import (
+	"fmt"
+	"reflect"
+
+	"github.com/Masterminds/squirrel"
+
+	dbtypes "github.com/gaborage/go-bricks/database/types"
+)
 
 // This file holds the generic bodies shared by Filter and JoinFilter — And/Or,
 // Eq..Gte, Between, In, NotIn, Null/NotNull (#1259). The one real interface
@@ -19,10 +26,51 @@ type logicalContainer interface {
 	squirrel.Sqlizer
 }
 
+// admitPredicate judges a predicate once, before a door dereferences it or hands
+// it to squirrel, which drops a nil one from a SELECT and renders a bare WHERE
+// in an UPDATE or DELETE (ADR-200). Having and the upsert conflict predicate
+// match the same sentinel beside their own.
+func admitPredicate(door string, predicate squirrel.Sqlizer) error {
+	if predicate == nil || isNilPointer(predicate) {
+		return fmt.Errorf("%s: %w: got %T", door, dbtypes.ErrPredicateRequired, predicate)
+	}
+	return nil
+}
+
+// isNilPointer reports a typed-nil pointer, which squirrel would dereference.
+func isNilPointer(v any) bool {
+	r := reflect.ValueOf(v)
+	return r.Kind() == reflect.Pointer && r.IsNil()
+}
+
+// logicalDoor names And or Or and says what to do about a call with no real
+// member. The remedies differ because an empty And matches every row and an
+// empty Or none: skipping Where keeps the first meaning and inverts the second.
+type logicalDoor struct {
+	name  string
+	empty string
+}
+
+var (
+	andDoor = logicalDoor{
+		name: "And",
+		empty: "an empty And would match every row; call Where only when there is a filter: " +
+			"if len(filters) > 0 { q = q.Where(f.And(filters...)) }",
+	}
+	orDoor = logicalDoor{
+		name: "Or",
+		empty: "an empty Or would match no row, and dropping the Where instead would match every row; " +
+			"decide the empty case before building the query, usually by returning the empty result without querying",
+	}
+)
+
 // combineLogical is the shared body of Filter.And/Or and JoinFilter.And/Or. The
 // families differ only in the concrete wrapper, the operators only in the
-// squirrel container C. A nil member is skipped.
+// squirrel container C. A nil member beside a real one is skipped, so a caller
+// can pass an optional condition as is; with no real member there is no
+// predicate to render, and an empty And would match every row.
 func combineLogical[T squirrel.Sqlizer, C logicalContainer](
+	door logicalDoor,
 	filters []T,
 	wrap func(squirrel.Sqlizer) T,
 ) T {
@@ -31,7 +79,13 @@ func combineLogical[T squirrel.Sqlizer, C logicalContainer](
 		if any(filter) == nil {
 			continue
 		}
+		if err := admitPredicate(door.name, filter); err != nil {
+			return wrap(errorSqlizer{err: err})
+		}
 		sqlizers = append(sqlizers, filter)
+	}
+	if len(sqlizers) == 0 {
+		return wrap(errorSqlizer{err: fmt.Errorf("%s: %w: got no non-nil member; %s", door.name, dbtypes.ErrPredicateRequired, door.empty)})
 	}
 	return wrap(sqlizers)
 }
