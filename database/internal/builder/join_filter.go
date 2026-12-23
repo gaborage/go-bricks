@@ -274,7 +274,7 @@ func (jff *JoinFilterFactory) Between(column string, lowerBound, upperBound any)
 //	    jf.GtColumn("profiles.created_at", "users.created_at"),
 //	)
 func (jff *JoinFilterFactory) And(filters ...dbtypes.JoinFilter) dbtypes.JoinFilter {
-	return combineLogical[dbtypes.JoinFilter, squirrel.And](andDoor, filters, wrapJoinFilter)
+	return combineLogical[dbtypes.JoinFilter, squirrel.And](joinAndDoor, filters, wrapJoinFilter)
 }
 
 // Or combines multiple join filters with OR logic.
@@ -290,7 +290,7 @@ func (jff *JoinFilterFactory) And(filters ...dbtypes.JoinFilter) dbtypes.JoinFil
 //	    jf.EqColumn("users.secondary_email", "contacts.email"),
 //	)
 func (jff *JoinFilterFactory) Or(filters ...dbtypes.JoinFilter) dbtypes.JoinFilter {
-	return combineLogical[dbtypes.JoinFilter, squirrel.Or](orDoor, filters, wrapJoinFilter)
+	return combineLogical[dbtypes.JoinFilter, squirrel.Or](joinOrDoor, filters, wrapJoinFilter)
 }
 
 // wrapJoinFilter lifts a bare squirrel.Sqlizer into the family's own

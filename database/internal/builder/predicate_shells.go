@@ -46,6 +46,7 @@ func isNilPointer(v any) bool {
 // logicalDoor names And or Or and says what to do about a call with no real
 // member. The remedies differ because an empty And matches every row and an
 // empty Or none: skipping Where keeps the first meaning and inverts the second.
+// A JoinFilter guards a JOIN, not a Where, so its family has its own.
 type logicalDoor struct {
 	name  string
 	empty string
@@ -54,13 +55,23 @@ type logicalDoor struct {
 var (
 	andDoor = logicalDoor{
 		name: "And",
-		empty: "an empty And would match every row; call Where only when there is a filter: " +
-			"if len(filters) > 0 { q = q.Where(f.And(filters...)) }",
+		empty: "an empty And would match every row; call Where only with at least one non-nil member; " +
+			"if filters holds no nil: if len(filters) > 0 { q = q.Where(f.And(filters...)) }",
 	}
 	orDoor = logicalDoor{
 		name: "Or",
 		empty: "an empty Or would match no row, and dropping the Where instead would match every row; " +
 			"decide the empty case before building the query, usually by returning the empty result without querying",
+	}
+	joinAndDoor = logicalDoor{
+		name: "And",
+		empty: "an empty And would join every row pair; decide the empty case before adding the JOIN, " +
+			"and call CrossJoinOn if every pair is intended",
+	}
+	joinOrDoor = logicalDoor{
+		name: "Or",
+		empty: "an empty Or would join no row pair; decide the empty case before adding the JOIN; " +
+			"CrossJoinOn would join every pair instead",
 	}
 )
 

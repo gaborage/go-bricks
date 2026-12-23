@@ -49,7 +49,7 @@ func TestCombineLogicalUsesOrContainer(t *testing.T) {
 		JoinFilter{sqlizer: squirrel.Expr("a.id = c.id")},
 	}
 
-	combined := combineLogical[dbtypes.JoinFilter, squirrel.Or](orDoor, filters, wrapJoinFilter)
+	combined := combineLogical[dbtypes.JoinFilter, squirrel.Or](joinOrDoor, filters, wrapJoinFilter)
 
 	sql, _, err := combined.ToSQL()
 	require.NoError(t, err)
@@ -110,13 +110,17 @@ func requireRefused(t *testing.T, built sqlRenderer, wantMsg string) {
 const predicateRequired = ": a non-nil predicate is required: got "
 
 // The remedies differ on purpose: skipping Where keeps what an empty And meant
-// and inverts what an empty Or meant.
+// and inverts what an empty Or meant, and a JoinFilter's concerns the JOIN.
 const (
 	emptyAnd = "And" + predicateRequired + "no non-nil member; an empty And would match every row; " +
-		"call Where only when there is a filter: if len(filters) > 0 { q = q.Where(f.And(filters...)) }"
+		"call Where only with at least one non-nil member; if filters holds no nil: if len(filters) > 0 { q = q.Where(f.And(filters...)) }"
 	emptyOr = "Or" + predicateRequired + "no non-nil member; an empty Or would match no row, " +
 		"and dropping the Where instead would match every row; decide the empty case before building the query, " +
 		"usually by returning the empty result without querying"
+	emptyJoinAnd = "And" + predicateRequired + "no non-nil member; an empty And would join every row pair; " +
+		"decide the empty case before adding the JOIN, and call CrossJoinOn if every pair is intended"
+	emptyJoinOr = "Or" + predicateRequired + "no non-nil member; an empty Or would join no row pair; " +
+		"decide the empty case before adding the JOIN; CrossJoinOn would join every pair instead"
 )
 
 // TestPredicateDoorsRefuseANilPredicate pins ADR-200: no door panics on a nil
@@ -177,12 +181,12 @@ func TestAndOrRefuseWhenNoMemberIsReal(t *testing.T) {
 		}{
 			{name: "f_and_no_args", pred: f.And(), want: emptyAnd},
 			{name: "f_or_no_args", pred: f.Or(), want: emptyOr},
-			{name: "jf_and_no_args", pred: jf.And(), want: emptyAnd},
-			{name: "jf_or_no_args", pred: jf.Or(), want: emptyOr},
+			{name: "jf_and_no_args", pred: jf.And(), want: emptyJoinAnd},
+			{name: "jf_or_no_args", pred: jf.Or(), want: emptyJoinOr},
 			{name: "f_and_all_nil", pred: f.And(nil, nil), want: emptyAnd},
 			{name: "f_or_all_nil", pred: f.Or(nil, nil), want: emptyOr},
-			{name: "jf_and_all_nil", pred: jf.And(nil, nil), want: emptyAnd},
-			{name: "jf_or_all_nil", pred: jf.Or(nil, nil), want: emptyOr},
+			{name: "jf_and_all_nil", pred: jf.And(nil, nil), want: emptyJoinAnd},
+			{name: "jf_or_all_nil", pred: jf.Or(nil, nil), want: emptyJoinOr},
 			{name: "f_and_typed_nil_beside_real", pred: f.And(eq, typedNil), want: "And" + nilPointer},
 			{name: "f_or_typed_nil_beside_real", pred: f.Or(eq, typedNil), want: "Or" + nilPointer},
 			{name: "jf_and_typed_nil_beside_real", pred: jf.And(eq, typedNil), want: "And" + nilPointer},

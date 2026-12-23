@@ -40,10 +40,14 @@ every row of a table with no error, or under `And()` updated or deleted every ro
    that holds the filter, however deeply nested, a subquery, `Having` and an upsert conflict
    predicate included.
 5. **An empty `And` and an empty `Or` name different remedies**, because they meant opposite things.
-   An empty `And` matched every row, so its message says to call `Where` only when there is a
-   filter: `if len(filters) > 0 { q = q.Where(f.And(filters...)) }`. An empty `Or` matched no row,
+   An empty `And` matched every row, so its message says to call `Where` only with at
+   least one non-nil member; for a slice that holds no nil, that is
+   `if len(filters) > 0 { q = q.Where(f.And(filters...)) }`. An empty `Or` matched no row,
    and dropping the `Where` would turn nothing into everything, so its message says to decide the
    empty case before building the query, usually by returning the empty result without querying.
+   The `JoinFilter` family's messages speak of the JOIN instead: an empty `And` joined every row
+   pair, and an empty `Or` joined none. Both say to decide the empty case before adding the JOIN,
+   and name `CrossJoinOn` as the call that joins every pair.
 6. **One sentinel answers a nil predicate at every door.** `Having` and `WithConflictPredicate`
    keep refusing one passed to them directly with `ErrUnsupportedHavingPredicate` and
    `ErrUpsertInvalidOption`, and the error now matches `ErrPredicateRequired` as well.
@@ -60,8 +64,8 @@ every row of a table with no error, or under `And()` updated or deleted every ro
 ## Consequences
 
 - **Breaking:** a statement that ran unfiltered, or matched nothing, now fails `ToSQL()`. The
-  caller decides: call `Where` only when there is a filter, and settle an empty `Or` before the
-  query is built.
+  caller decides: call `Where` only when there is a filter, settle an empty `Or` before the
+  query is built, and settle an empty JOIN condition before the JOIN is added.
 - An `Update` or `Delete` with no `Where` call is unchanged: omitting the call is how a caller
   says every row.
 - A consumer's own pointer implementation whose methods tolerate a nil receiver is refused when

@@ -19474,13 +19474,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - before (v0.75.0): `qb.Select("id").From("users").Where(nil)` rendered `SELECT id FROM users` and
   read every row; `Where(nil)` on an UPDATE or DELETE rendered a bare `WHERE`, which the database
   rejected; `f.Not(nil)` and the JOIN doors panicked. `And()` and `And(nil)` rendered `(1=1)`, so
-  an UPDATE or DELETE filtered by one hit every row, and `Or()` and `Or(nil)` rendered `(1=0)`. A
+  an UPDATE or DELETE filtered by one hit every row, and `Or()` and `Or(nil)` rendered `(1=0)`. As
+  a JOIN condition, the first joined every row pair and the second none. A
   nil pointer to a filter type had its methods called, which panicked unless they accept a nil
   receiver.
 - after: `ToSQL()` returns `dbtypes.ErrPredicateRequired` and renders nothing. The message names
   the door: `Where: a non-nil predicate is required: got <nil>`. For the empty-slice idiom,
   `Where(f.And(filters...))` or `Where(f.Or(filters...))` with no filters, it also names the
-  remedy, a different one for each. An untyped nil
+  remedy, a different one for each; `jf.And` and `jf.Or` name one about the JOIN instead. An untyped nil
   member of `And`/`Or` beside a non-nil one is skipped; a nil pointer is refused with its type
   (`got *yourpkg.YourFilter`), even beside one. An empty `And` or `Or` is refused as an upsert
   conflict predicate too, where PostgreSQL's build check passed it as a constant. A filter returned by
@@ -19490,10 +19491,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   - every row, which an empty `And` meant: call `Where` only when there is a filter
     (`if filter != nil { q = q.Where(filter) }`,
     `if len(filters) > 0 { q = q.Where(f.And(filters...)) }`).
-    A slice whose members can all be nil needs the nil ones left out when it is built.
+    The length guard needs at least one non-nil member: a slice whose members can all be nil
+    needs the nil ones left out when it is built.
   - no row, which an empty `Or` meant: decide the empty case before building the query, usually by
     returning the empty result without querying (`if len(filters) == 0 { return nil, nil }`). Do
     not guard the `Where` instead: that turns nothing into everything.
+  - an empty JOIN condition: decide the empty case before adding the JOIN. An empty `jf.And` meant
+    every row pair, which `CrossJoinOn(table)` asks for explicitly; an empty `jf.Or` meant none.
   - a mistake: return your own error, or let `ToSQL()` fail and match it with
     `errors.Is(err, dbtypes.ErrPredicateRequired)`.
 
