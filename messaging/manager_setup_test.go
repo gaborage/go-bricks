@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gaborage/go-bricks/internal/testutil"
 	"github.com/gaborage/go-bricks/logger"
+	"github.com/gaborage/go-bricks/multitenant"
 )
 
 const setupTestTimeout = 5 * time.Second
@@ -440,4 +442,81 @@ func TestManagerFailedStartJoinsItsConsumers(t *testing.T) {
 		assertWaitsForHandler(t, handler, returned, "the failed setup returned while its handler ran")
 		require.ErrorIs(t, err, assert.AnError)
 	})
+}
+
+// TestPassContextsStopEndsBothInOneCall pins the order a stop relies on: by the time stop
+// returns, the consumers' context has ended too, with no goroutine in between.
+func TestPassContextsStopEndsBothInOneCall(t *testing.T) {
+	consumers, stopped, stop, release := passContexts(tenant1ID)
+	defer release()
+
+	tenant, ok := multitenant.GetTenant(consumers)
+	require.True(t, ok)
+	assert.Equal(t, tenant1ID, tenant)
+	require.NoError(t, consumers.Err())
+	require.NoError(t, stopped.Err())
+
+	stop()
+
+	require.ErrorIs(t, consumers.Err(), context.Canceled, "the stop returned before the consumers' context ended")
+	assert.ErrorIs(t, stopped.Err(), context.Canceled)
+}
+
+// TestPassContextsReleaseLeavesTheConsumersRunning pins the other half: a pass that returns
+// ends its stop context and nothing else.
+func TestPassContextsReleaseLeavesTheConsumersRunning(t *testing.T) {
+	consumers, stopped, stop, release := passContexts(tenant1ID)
+	defer stop()
+
+	release()
+
+	require.ErrorIs(t, stopped.Err(), context.Canceled)
+	assert.NoError(t, consumers.Err(), "a pass that returned ended its consumers")
+}
+
+// stoppingSetupClient stops the manager's consumers from inside the pass's first
+// subscription, so the pass meets its next subscription with the stop already begun.
+type stoppingSetupClient struct {
+	*stubAMQPClient
+	stop func()
+	once sync.Once
+}
+
+func (c *stoppingSetupClient) ConsumeFromQueue(ctx context.Context, opts ConsumeOptions) (<-chan amqp.Delivery, error) {
+	deliveries, err := c.stubAMQPClient.ConsumeFromQueue(ctx, opts)
+	c.once.Do(c.stop)
+	return deliveries, err
+}
+
+// TestManagerStoppedPassOpensNoFurtherSubscription pins that a stop which has begun is seen
+// by the very next subscription check, without any other goroutine having to run first.
+func TestManagerStoppedPassOpensNoFurtherSubscription(t *testing.T) {
+	client := &stubAMQPClient{}
+	decls := newSetupDeclarations()
+	decls.RegisterConsumer(&ConsumerDeclaration{
+		Queue:    testQueue,
+		Consumer: testConsumer + "-second",
+		Handler:  &mockMessageHandler{},
+	})
+
+	var manager *Manager
+	// The join is given no time: the caller is the pass itself, which the stop would wait for.
+	stopWithoutJoining := func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		manager.StopConsumers(ctx)
+	}
+	manager = NewMessagingManager(
+		&stubMessagingSource{urls: map[string]string{tenant1ID: amqpURLTenant1}},
+		newRecordingLogger(),
+		ManagerOptions{MaxPublishers: 5, IdleTTL: time.Minute},
+		func(string, logger.Logger) AMQPClient {
+			return &stoppingSetupClient{stubAMQPClient: client, stop: stopWithoutJoining}
+		},
+	)
+	t.Cleanup(func() { _ = manager.Close() })
+
+	require.NoError(t, manager.EnsureConsumers(context.Background(), tenant1ID, decls))
+
+	assert.Equal(t, 1, client.consumerCount(), "a stop that had begun let the pass subscribe again")
 }
