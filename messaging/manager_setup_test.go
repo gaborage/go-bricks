@@ -140,8 +140,9 @@ func (b *blockedSetup) assertNoLiveConsumer(t *testing.T) {
 	}
 }
 
-// TestManagerSetupRunsOncePerKey pins what a second caller for a key mid-setup gets: the
-// first caller's pass, whose consumers and declaration hash are recorded together.
+// TestManagerSetupRunsOncePerKey pins what a later caller for a key mid-setup gets: the
+// first caller's pass, whose consumers and declaration hash are recorded together, or its
+// own context's error if it gives up first. It never gets a nil without the setup.
 func TestManagerSetupRunsOncePerKey(t *testing.T) {
 	b := newBlockedSetup(t, parkAtDial)
 	var followerErr error
@@ -150,7 +151,18 @@ func TestManagerSetupRunsOncePerKey(t *testing.T) {
 		followerErr = b.ensure()
 		setUpAtReturn = b.manager.consumersReplayed(tenant1ID, b.decls.Hash())
 	})
-	awaitMidSetup(t, follower, "EnsureConsumers", 2) // the first caller and this one
+	impatientCtx, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	var impatientErr error
+	impatient := runInBackground(func() {
+		impatientErr = b.manager.EnsureConsumers(impatientCtx, tenant1ID, b.decls)
+	})
+	awaitMidSetup(t, follower, "EnsureConsumers", 3) // the first caller and these two
+
+	// Judged while the setup is still parked, so no later success can pass for it.
+	giveUp()
+	awaitSignal(t, impatient, "the caller that gave up never returned")
+	require.ErrorIs(t, impatientErr, context.Canceled, "a caller mid-setup returned without the setup's result")
 	b.gate.Release()
 
 	awaitSignal(t, follower, "the second caller never returned")
