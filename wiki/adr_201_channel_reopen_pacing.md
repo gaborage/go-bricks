@@ -85,10 +85,16 @@ the client's re-open was paced when it was not.
   its order decides what a missing external exchange holds back. The order is fixed: owned exchanges,
   queues and the bindings between them, then external exchanges, then every other binding; exchanges
   and queues by name, bindings in registration order. Only what needs an exchange this service does
-  not own waits for a missing one: a deleted queue is re-created and bound to owned exchanges during
-  the outage, so it collects messages while its consumers still wait. A fixed order has a cost: an owned declaration the broker keeps
-  refusing with anything but `PRECONDITION_FAILED` stops the same later steps on every pass. The
-  startup declare is unchanged and has no fixed order within exchanges or within queues.
+  not own waits for a missing one. Every exchange used to come before any queue, so a missing one
+  kept every queue from being restored. A queue the broker lost, an auto-delete queue included, is
+  now re-created during the outage and bound to owned exchanges. Its consumers subscribe only after a
+  pass gets past the external exchanges, so it collects messages until then, however long that is,
+  where a publish to its owned exchange used to find no queue.
+  A fixed order has a cost: a declaration the broker keeps refusing with anything but
+  `PRECONDITION_FAILED`, such as `ACCESS_REFUSED`, stops the same later steps on every pass, where a
+  later exchange could once be reached by luck. The refusal closes the channel, so the pass cannot
+  carry on past it. The startup declare is unchanged and has no fixed order within exchanges or
+  within queues.
 - **A direct `Registry.StartConsumers` during the wait fails.** It checks readiness once and returns
   `AMQP client is not ready`, for up to `maxdelay` instead of one channel open. Only a service that
   stops and restarts consumers on its own registry can meet it: the manager starts a registry once,

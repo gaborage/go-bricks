@@ -19400,16 +19400,25 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   if the other exchange is still missing, where the repair used to land within the publish's own
   attempts. A direct `Registry.StartConsumers` on a client that
   is waiting returns `AMQP client is not ready`: retry it once `IsReady` reports true.
+  **Queues fill during the outage**: a redeclare pass restores this service's exchanges, its queues
+  and the bindings between them before it verifies external exchanges, so a queue the broker lost, or
+  an auto-delete queue that went with its consumers, comes back while an external exchange is still
+  missing.
 - before (v0.75.0): the channel was re-opened at once whatever its age, so a missing exchange
   repeated `Messaging topology redeclare failed, the next channel retries` at broker round-trip speed,
-  and recovery followed the exchange's return at once.
+  and recovery followed the exchange's return at once. No lost queue was restored until then, so what
+  was published for it meanwhile was unroutable.
 - after: each short-lived channel of that client logs one WARN, `AMQP channel closed soon after it
-  opened, waiting before re-open`, with `uptime`, `attempt` and `backoff`. Topology and consumers
-  come back when the wait after the exchange's return ends.
+  opened, waiting before re-open`, with `uptime`, `attempt` and `backoff`. The bindings to
+  the missing exchange and every consumer come back when the wait after the exchange's return ends. A
+  restored queue has no consumer until then and keeps what its owned exchanges route to it, with no
+  limit but its own.
 - apply: lower the threshold of an alert that counted the flood, or alert on the new WARN with
   `attempt` of 3 or more. If recovery must be faster, lower `messaging.reconnect.maxdelay` (never
   below `delay`), which also caps the redial. Under (b), publish on a client of its own. Publish
-  through the outbox what must survive a missing exchange.
+  through the outbox what must survive a missing exchange. Give a queue whose backlog must stay
+  bounded a limit (`x-message-ttl`, `x-max-length`) before it is first declared, and expect its
+  handler to receive that backlog when the exchange returns.
 - verify: on a test broker, delete an external exchange, make the registry client's channel close, and
   expect the new WARN with a growing `attempt` instead of a flood; re-create the exchange and expect
   the binding and the consumer back.
