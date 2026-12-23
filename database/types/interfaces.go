@@ -179,8 +179,8 @@ type SelectQueryBuilder interface {
 	// String table identifiers are validated before interpolation (see ADR-031).
 	From(from ...any) SelectQueryBuilder
 
-	// Type-safe JOIN methods with JoinFilter (v2.0+)
-	// Each accepts either string table name or *TableRef instance with optional alias
+	// Type-safe JOIN methods with JoinFilter (v2.0+).
+	// Each accepts either string table name or *TableRef instance with optional alias.
 	// A nil filter fails ToSQL() with ErrPredicateRequired.
 	JoinOn(table any, filter JoinFilter) SelectQueryBuilder
 	LeftJoinOn(table any, filter JoinFilter) SelectQueryBuilder

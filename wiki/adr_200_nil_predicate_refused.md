@@ -3,7 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-12-23
 **Breaking:** yes, at `ToSQL()` (`[C76.8]`). `Where`, `Not` and the four JOIN doors refuse a nil filter, and `And`/`Or` refuse a call with no non-nil member. No signature or configuration key moves, and a statement built from non-nil filters renders byte-identical SQL and arguments.
-**Related:** [ADR-177](adr_177_having_accepts_closed_predicate_forms.md) (`Having` refuses nil; extended here to the other predicate doors) · [ADR-196](adr_196_upsert_conflict_predicate.md) (the upsert conflict predicate; amended) · [ADR-199](adr_199_embedded_predicate_binds_as_written.md) (a nested predicate renders as it does un-nested) · [ADR-031](adr_031_query_builder_identifier_validation.md) (a violation is deferred to `ToSQL()`)
+**Amends:** [ADR-196](adr_196_upsert_conflict_predicate.md) (an empty `And` no longer passes the upsert conflict-predicate check)
+**Related:** [ADR-177](adr_177_having_accepts_closed_predicate_forms.md) (`Having` refuses nil; extended here to the other predicate doors) · [ADR-199](adr_199_embedded_predicate_binds_as_written.md) (a nested predicate renders as it does un-nested) · [ADR-031](adr_031_query_builder_identifier_validation.md) (a violation is deferred to `ToSQL()`)
 
 ## Context
 
@@ -51,6 +52,8 @@ every row of a table with no error, or under `And()` updated or deleted every ro
 6. **One sentinel answers a nil predicate at every door.** `Having` and `WithConflictPredicate`
    keep refusing one passed to them directly with `ErrUnsupportedHavingPredicate` and
    `ErrUpsertInvalidOption`, and the error now matches `ErrPredicateRequired` as well.
+   Its text gains the suffix `: a non-nil predicate is required`, so only an exact-text match on it
+   breaks.
 
 ## Alternatives considered
 

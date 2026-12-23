@@ -206,15 +206,18 @@ func TestAndOrSkipANilMemberBesideAReal(t *testing.T) {
 	for _, v := range inListVendors {
 		qb := NewQueryBuilder(v.vendor)
 		f, jf := qb.Filter(), qb.JoinFilter()
-		preds := map[string]dbtypes.Filter{
-			"f_and":  f.And(nil, f.Eq("a", 1)),
-			"f_or":   f.Or(f.Eq("a", 1), nil),
-			"jf_and": jf.And(nil, jf.Eq("a", 1)),
-			"jf_or":  jf.Or(jf.Eq("a", 1), nil),
+		tests := []struct {
+			name string
+			pred dbtypes.Filter
+		}{
+			{name: "f_and", pred: f.And(nil, f.Eq("a", 1))},
+			{name: "f_or", pred: f.Or(f.Eq("a", 1), nil)},
+			{name: "jf_and", pred: jf.And(nil, jf.Eq("a", 1))},
+			{name: "jf_or", pred: jf.Or(jf.Eq("a", 1), nil)},
 		}
-		for name, pred := range preds {
-			t.Run(v.vendor+"_"+name, func(t *testing.T) {
-				sql, args, err := selectFrom(qb).Where(pred).ToSQL()
+		for _, tt := range tests {
+			t.Run(v.vendor+"_"+tt.name, func(t *testing.T) {
+				sql, args, err := selectFrom(qb).Where(tt.pred).ToSQL()
 
 				require.NoError(t, err)
 				assert.Equal(t, "SELECT id FROM t WHERE (a = "+v.placeholder+")", sql)

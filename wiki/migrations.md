@@ -19460,19 +19460,22 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   git grep -nE '(var[[:space:]]+[A-Za-z0-9_]+[[:space:]]+|\[\])[A-Za-z0-9_]+\.(Join)?Filter([^A-Za-z0-9_(]|$)' -- '*.go'
   # a test or golden file that expects the old constants
   git grep -nE '\(1=[01]\)'
+  # a test or golden file that expects the exact text of a nil Having
+  git grep -nE 'a RawExpression \(or a non-nil pointer to one\) or a Filter: got (<nil>|\*)'
   ```
 
   Keep a `Where`, `Not` or JOIN argument that some path leaves nil, a helper that returns a nil
   filter for "no condition" included; an `And`/`Or` whose slice can be empty or whose members can
-  all be nil; and a nil pointer to your own `Filter` or `JoinFilter` type at any of them.
+  all be nil; a nil pointer to your own `Filter` or `JoinFilter` type at any of them; and an
+  exact-text match on a nil `Having`.
 - scope: `Where` on SELECT, UPDATE and DELETE; `JoinOn`, `LeftJoinOn`, `RightJoinOn` and
   `InnerJoinOn`; `f.Not`; `And` and `Or` of `qb.Filter()` and `qb.JoinFilter()`, on PostgreSQL and
   Oracle. **Unchanged**: every signature; a nil member of `And`/`Or` beside a non-nil one, still
   skipped; an `Update` or `Delete` with no `Where` call; an empty list at `In`/`NotIn`, still
-  `(1=0)`/`(1=1)`; `Having(nil)`, still refused with `ErrUnsupportedHavingPredicate`, which now
-  matches `ErrPredicateRequired` too; `testing/mocks`.
+  `(1=0)`/`(1=1)`; `errors.Is(err, dbtypes.ErrUnsupportedHavingPredicate)` on a nil `Having`,
+  whose text does change (see after); `testing/mocks`.
 - gate: match = a kept hit. no-match = every filter is non-nil and every `And`/`Or` has a fixed
-  non-nil member.
+  non-nil member, and nothing matches the exact text of a nil `Having`.
 - before (v0.75.0): `qb.Select("id").From("users").Where(nil)` rendered `SELECT id FROM users` and
   read every row; `Where(nil)` on an UPDATE or DELETE rendered a bare `WHERE`, which the database
   rejected; `f.Not(nil)` and the JOIN doors panicked. `And()` and `And(nil)` rendered `(1=1)`, so
@@ -19485,10 +19488,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `Where(f.And(filters...))` or `Where(f.Or(filters...))` with no filters, it also names the
   remedy, a different one for each; `jf.And` and `jf.Or` name one about the JOIN instead. An untyped nil
   member of `And`/`Or` beside a non-nil one is skipped; a nil pointer is refused with its type
-  (`got *yourpkg.YourFilter`), even beside one. An empty `And` or `Or` is refused as an upsert
-  conflict predicate too, where PostgreSQL's build check passed it as a constant. A filter returned by
+  (`got *yourpkg.YourFilter`), even beside one. A filter returned by
   `Not`, `And` or `Or` carries the refusal into whatever statement it is nested in. An earlier
   deferred error on the builder still wins.
+  A nil `Having` still matches `ErrUnsupportedHavingPredicate` and now matches
+  `ErrPredicateRequired` too, and its text gains the suffix `: a non-nil predicate is required`, so
+  only an exact-text match on it breaks. `WithConflictPredicate`, new in this release (C76.5),
+  refuses a nil, or an `And`/`Or` with no non-nil member, with an error that matches both
+  `ErrUpsertInvalidOption` and `ErrPredicateRequired`.
 - apply: decide what no condition means at each kept site, and say it in code.
   - every row, which an empty `And` meant: call `Where` only when there is a filter
     (`if filter != nil { q = q.Where(filter) }`,
@@ -19502,6 +19509,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
     every row pair, which `CrossJoinOn(table)` asks for explicitly; an empty `jf.Or` meant none.
   - a mistake: return your own error, or let `ToSQL()` fail and match it with
     `errors.Is(err, dbtypes.ErrPredicateRequired)`.
+  - an exact-text match on a nil `Having`: match with `errors.Is` instead, or append the suffix.
 
   On an UPDATE or DELETE, skip `Where` only if changing every row is intended. Pass a literal nil,
   not a nil pointer, for an omitted `And`/`Or` member.
