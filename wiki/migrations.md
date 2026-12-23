@@ -19456,6 +19456,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   git grep -nE '\.(And|Or)\(([^()]*\.\.\.)?\)' -- '*.go'
   # members that can all be nil
   git grep -nE '\.(And|Or)\(' -- '*.go'
+  # either taken as a method value (where := q.Where; and := f.And): trace it to its calls
+  git grep -nE '\.(Where|Not|JoinOn|LeftJoinOn|RightJoinOn|InnerJoinOn|And|Or)([^A-Za-z0-9_(]|$)' -- '*.go'
   # declarations of either
   git grep -nE '(var[[:space:]]+[A-Za-z0-9_]+[[:space:]]+|\[\])[A-Za-z0-9_]+\.(Join)?Filter([^A-Za-z0-9_(]|$)' -- '*.go'
   # a test or golden file that expects the old constants
