@@ -1518,12 +1518,9 @@ func (c *AMQPClientImpl) handleReInit(conn amqpConnection) bool {
 		if c.isClosed() {
 			return true
 		}
-		c.m.Lock()
-		c.isReady = false
-		c.m.Unlock()
 
-		err := c.init(conn)
-		if err != nil {
+		delay := c.reInitDelay
+		if err := c.init(conn); err != nil {
 			// Any init error once Close has begun is shutdown noise, whatever
 			// its value; the same error on an open client is a real failure.
 			if c.isClosed() {
@@ -1531,27 +1528,22 @@ func (c *AMQPClientImpl) handleReInit(conn amqpConnection) bool {
 				return true
 			}
 			c.log.Error().Err(err).Msg("Failed to initialize AMQP channel, retrying...")
-
-			if closed, interrupted := c.waitBeforeInit(c.reInitDelay); interrupted {
-				return closed
+		} else {
+			openedAt := time.Now()
+			select {
+			case <-c.done:
+				return true
+			case amqpErr := <-c.notifyConnClose:
+				c.onConnClose(amqpErr)
+				return false
+			case amqpErr := <-c.notifyChanClose:
+				c.onChanClose(amqpErr)
+				attempt, delay = c.reopenBackoff(attempt, time.Since(openedAt))
 			}
-			continue
 		}
 
-		openedAt := time.Now()
-		select {
-		case <-c.done:
-			return true
-		case amqpErr := <-c.notifyConnClose:
-			c.onConnClose(amqpErr)
-			return false
-		case amqpErr := <-c.notifyChanClose:
-			c.onChanClose(amqpErr)
-			var delay time.Duration
-			attempt, delay = c.reopenBackoff(attempt, time.Since(openedAt))
-			if closed, interrupted := c.waitBeforeInit(delay); interrupted {
-				return closed
-			}
+		if closed, interrupted := c.waitBeforeInit(delay); interrupted {
+			return closed
 		}
 	}
 }

@@ -1320,10 +1320,11 @@ type redeclareToken struct {
 // startRedeclaring marks the registry's own client as the one that redeclares,
 // opens the registry's topology-repair lifetime and, for a client that announces
 // its channels, starts the one goroutine that redeclares on every new channel
-// generation of that client — for as long as the registry lives, consumers or not. The context is opened even when the client does not
-// announce, because it is also the halt signal: a source the registry does not
-// own is refused through that signal alone. Called from DeclareInfrastructure
-// with the pass locks held, and only there, so a registry never runs two.
+// generation of that client — for as long as the registry lives, consumers or
+// not. The context is opened even when the client does not announce, because it
+// is also the halt signal: a source the registry does not own is refused through
+// that signal alone. Called from DeclareInfrastructure with the pass locks held,
+// and only there, so a registry never runs two.
 func (r *Registry) startRedeclaring() {
 	if client, ok := r.client.(redeclareMarker); ok {
 		client.markRedeclares()
