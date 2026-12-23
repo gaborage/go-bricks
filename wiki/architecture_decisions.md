@@ -3467,6 +3467,24 @@ established, and nothing a request left behind.
 
 ---
 
+### [ADR-199: An Embedded Predicate Keeps the Arguments It Rendered With](adr_199_embedded_predicate_binds_as_written.md)
+
+**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** a `squirrel.Sqlizer` operand bound by an `f` door or a list is also bound under `Not`, `Exists`, `NotExists`, `InSubquery` and `SubqueryColumn`, where it was spliced; `ToSQL()` reports nothing
+
+Those doors render a predicate or subquery and embed the result. They embedded it through
+`squirrel.Expr`, which expands an argument that is itself a Sqlizer, so
+`f.Not(f.Eq("c", squirrel.Expr("NOW()")))` rendered `NOT (c = NOW())` while the un-nested `f.Eq`
+bound the operand (ADR-178). They now carry the arguments as written, so a nested predicate
+renders what it renders un-nested, inside its wrapper, and so does an argument trailing a `Having`
+in an embedded subquery. A `RawExpression` at a `jf` door and a Sqlizer argument of
+`f.Raw`/`jf.Raw` still splice under them. Extends ADR-178. See
+[migrations.md](migrations.md) `[C76.7]`.
+
+**Key Benefits:** the operand judge alone decides what reaches the SQL text, so no fragment gets
+there through nesting without a review annotation at its call site.
+
+---
+
 ### [ADR-201: The AMQP Client Alone Paces a Channel Re-open](adr_201_channel_reopen_pacing.md)
 
 **Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once

@@ -872,7 +872,10 @@ func listOperator(op string) string {
 
 // boundSQL is SQL whose arguments are bound as written. Unlike squirrel.Expr it
 // never expands an argument that is itself a squirrel.Sqlizer, so an element
-// beside a spliced expression binds exactly as it would in a plain list.
+// beside a spliced expression binds exactly as it would in a plain list. It is
+// also the one way rendered SQL is embedded in a larger statement (Not, Exists,
+// NotExists, InSubquery, SubqueryColumn): its operands were judged when it
+// rendered, and expanding one here would splice what the judge bound (ADR-199).
 type boundSQL struct {
 	sql  string
 	args []any

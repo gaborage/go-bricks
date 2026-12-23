@@ -917,7 +917,7 @@ func (sqb *SelectQueryBuilder) SubqueryColumn(sub dbtypes.SelectQueryBuilder, al
 		sqb.Fail(fmt.Errorf("subquery column %s: %w", alias, err))
 		return sqb
 	}
-	sqb.selectBuilder = sqb.selectBuilder.Column(squirrel.Alias(squirrel.Expr(subSQL, subArgs...), alias))
+	sqb.selectBuilder = sqb.selectBuilder.Column(squirrel.Alias(boundSQL{sql: subSQL, args: subArgs}, alias))
 	return sqb
 }
 
