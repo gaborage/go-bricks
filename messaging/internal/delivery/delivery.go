@@ -404,8 +404,7 @@ func runAttempts(ctx context.Context, log logger.Logger, traceID string, req *Re
 
 // Wait sleeps for d unless the context ends first, reporting whether the caller
 // may try again. A consumer shutting down must not sleep out its backoff. Callers
-// pass a d that is never negative: a backoff from backoffFor, or what is left of a
-// floor.
+// pass a d that is never negative.
 //
 // Exported for the lanes: the streams hold stalls a partition on the same rule,
 // and a second copy of a cancelable sleep is a second thing to get wrong.
