@@ -72,15 +72,15 @@ func publishAsync(ctx context.Context, c *AMQPClientImpl) <-chan error {
 	return result
 }
 
-// awaitResult reads a publish result, failing the test rather than hanging the
-// package if the publisher never returns.
+// awaitResult reads the result of a call running on another goroutine, failing the
+// test rather than hanging the package if the call never returns.
 func awaitResult(t *testing.T, result <-chan error) error {
 	t.Helper()
 	select {
 	case err := <-result:
 		return err
 	case <-time.After(2 * time.Second):
-		t.Fatal("publish never returned")
+		t.Fatal("the call never returned a result")
 		return nil
 	}
 }
