@@ -33,6 +33,8 @@ the client's re-open was paced when it was not.
    `messaging.reconnect.delay` and `messaging.reconnect.maxdelay`: up to 10s, 20s, 40s, then 60s at
    the defaults. It is the window and the series the redial after a connection close already uses.
    The reason of the close does not matter.
+   The time open includes the redeclare pass itself, so a pass that takes `delay` or longer to reach
+   its refusal counts as healthy: those re-opens do not back off, and `delay` is their only spacing.
 4. **The attempt count belongs to one connection.** A redial starts a new one, and the redial
    ladder is unchanged. A connection close or `Close` ends the wait at once.
 5. **The client is not ready during the wait**, so a new publish waits in its readiness pre-flight
