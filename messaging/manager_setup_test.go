@@ -2,6 +2,7 @@ package messaging
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -102,6 +103,30 @@ func runInBackground(fn func()) <-chan struct{} {
 	return done
 }
 
+// awaitMidSetup waits until callers goroutines are parked inside the Manager method, so the
+// gate is released only once the call under test has landed on the setup in flight. The
+// stacks are the one signal that holds whether the method waits on a lock or in a select.
+// A call that returned instead of waiting also ends the wait: the assertions judge it.
+func awaitMidSetup(t *testing.T, returned <-chan struct{}, method string, callers int) {
+	t.Helper()
+	frame := "messaging.(*Manager)." + method + "("
+	require.Eventually(t, func() bool {
+		select {
+		case <-returned:
+			return true
+		default:
+		}
+		parked := 0
+		for _, g := range strings.Split(testutil.GoroutineDump(), "\n\n") {
+			waiting := strings.Contains(g, "[select") || strings.Contains(g, "sync.(*RWMutex).Lock(")
+			if waiting && strings.Contains(g, frame) {
+				parked++
+			}
+		}
+		return parked >= callers
+	}, setupTestTimeout, time.Millisecond, "%s never reached the setup in flight", method)
+}
+
 // assertNoLiveConsumer fails if a consumer tenant1's pass subscribed is still running.
 func (b *blockedSetup) assertNoLiveConsumer(t *testing.T) {
 	t.Helper()
@@ -116,10 +141,11 @@ func TestManagerSetupRunsOncePerKey(t *testing.T) {
 	b := newBlockedSetup(t, parkAtDial)
 	var followerErr error
 	follower := runInBackground(func() { followerErr = b.ensure() })
+	awaitMidSetup(t, follower, "EnsureConsumers", 2) // the first caller and this one
 	b.gate.Release()
 
-	require.NoError(t, <-b.result)
 	awaitSignal(t, follower, "the second caller never returned")
+	require.NoError(t, <-b.result)
 	require.NoError(t, followerErr)
 	assert.Equal(t, int32(1), b.dials.Load(), "the key was dialed more than once")
 	assert.Equal(t, 1, b.client.consumerCount())
@@ -135,11 +161,11 @@ func TestManagerCloseDuringSetupLeavesNothing(t *testing.T) {
 			b := newBlockedSetup(t, parkAt)
 			var closeErr error
 			closed := runInBackground(func() { closeErr = b.manager.Close() })
-			require.Eventually(t, b.manager.closed.Load, setupTestTimeout, time.Millisecond, "Close never began")
+			awaitMidSetup(t, closed, "Close", 1)
 			b.gate.Release()
 
-			<-b.result
 			awaitSignal(t, closed, "Close never returned")
+			<-b.result
 			require.NoError(t, closeErr)
 			b.assertNoLiveConsumer(t)
 			assert.False(t, b.client.IsReady(), "the key's client outlived the manager")
@@ -157,10 +183,11 @@ func TestManagerStopConsumersDuringSetupLeavesTheKeyStopped(t *testing.T) {
 		t.Run(parkAt, func(t *testing.T) {
 			b := newBlockedSetup(t, parkAt)
 			stopped := runInBackground(func() { b.manager.StopConsumers(context.Background()) })
+			awaitMidSetup(t, stopped, "StopConsumers", 1)
 			b.gate.Release()
 
-			require.NoError(t, <-b.result)
 			awaitSignal(t, stopped, "StopConsumers never returned")
+			require.NoError(t, <-b.result)
 			b.assertNoLiveConsumer(t)
 			registry := b.manager.registryFor(tenant1ID)
 			require.NotNil(t, registry, "the stop dropped the key")
