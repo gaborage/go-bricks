@@ -55,8 +55,9 @@ arguments bound as written, never expanded.
 
 - **Breaking, silently:** `ToSQL()` returns no error for an affected statement. The driver
   receives a Go value it normally rejects, so the statement fails at execution, as its un-nested
-  form already did. Remedy: `f.Raw("c = NOW()")`, or `jf.Eq("c", qb.MustExpr("NOW()"))` inside the
-  filter, each with its `// SECURITY:` annotation. An `f` door refuses a `RawExpression` with
+  form already did. Remedy: replace the inner filter and keep its wrapper, with
+  `f.Raw("c = NOW()")` or `jf.Eq("c", qb.MustExpr("NOW()"))`, each with its `// SECURITY:`
+  annotation. An `f` door refuses a `RawExpression` with
   `ErrExpressionInFilter`, so wrapping the operand in `qb.Expr()` alone is not enough.
 - On PostgreSQL, a `BuildUpsert` conflict predicate (ADR-196) that hides a Sqlizer under `Not` now
   counts as binding a value and is refused with `ErrUpsertConflictPredicateBindsValue`, as its un-nested

@@ -19383,12 +19383,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   subquery. The two are usually on different lines, so find them apart and match them by reading:
 
   ```bash
-  # the nesting doors; with no hit here, stop: no-match
-  git grep -nE '(^|[^A-Za-z0-9_])(Not|Exists|NotExists|InSubquery|SubqueryColumn)\(' -- '*.go'
+  # the nesting doors, called or taken as method values; with no hit here, stop: no-match
+  git grep -nE '(^|[^A-Za-z0-9_])(Not|Exists|NotExists|InSubquery|SubqueryColumn)([^A-Za-z0-9_]|$)' -- '*.go'
   # a squirrel value or a filter passed as a filter's value or a Having argument
   git grep -nE '\.(Eq|NotEq|Lt|Lte|Gt|Gte|Between|In|NotIn|Having)\(.*((squirrel|sq)\.|[^A-Za-z0-9_]f\.[A-Z]|Filter\(\)\.)' -- '*.go'
   # one on its own line, or built apart from its use: trace it to where it is passed
-  git grep -nE '(^|:=|[^=!<>]=)[[:space:]]*&?(squirrel|sq)\.[A-Z]' -- '*.go'
+  git grep -nE '(^|:=|return[[:space:]]|[^=!<>]=)[[:space:]]*&?(squirrel|sq)\.[A-Z]' -- '*.go'
   git grep -nE '(:=|[^=!<>]=)[[:space:]]*(f\.[A-Z]|[A-Za-z0-9_.]*Filter\(\)\.[A-Z])' -- '*.go'
   # your own types with a ToSql method; then grep each type's values
   git grep -nE 'func \([^)]*\) ToSql\(' -- '*.go'
@@ -19421,10 +19421,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `EXISTS (SELECT user_id FROM orders WHERE created_at = $1)` and `NOT (a IN ($1,$2))` (`:N` on
   Oracle), with the Sqlizer value itself as an argument. `ToSQL()` returns no error; the driver
   normally rejects the value, so the statement fails at execution.
-- apply: for an intended expression, write the condition with `f.Raw("created_at = NOW()")`,
-  quoting identifiers by hand for the target database, or keep the column typed with
-  `f.Not(jf.Eq("created_at", qb.MustExpr("NOW()")))`, where `jf := qb.JoinFilter()`; both render
-  the v0.75.0 SQL, and each needs a
+- apply: replace only the inner filter and keep the door it sits under, or the statement
+  selects the opposite rows. For an intended expression, write the condition raw,
+  `f.Not(f.Raw("created_at = NOW()"))`, quoting identifiers by hand for the target database, or
+  keep the column typed with `f.Not(jf.Eq("created_at", qb.MustExpr("NOW()")))`, where
+  `jf := qb.JoinFilter()`; a subquery's filter is replaced the same way inside its `Exists`,
+  `NotExists`, `InSubquery` or `SubqueryColumn`. Both render the v0.75.0 SQL, and each needs a
   `// SECURITY: Manual SQL review completed - <property>` annotation. Do not pass `qb.Expr()` to
   an `f` door: it is refused with `dbtypes.ErrExpressionInFilter`. An expression that binds values
   keeps them through `f.Raw("c = COALESCE(?, 0)", v)`. For a `Having` argument, write the
