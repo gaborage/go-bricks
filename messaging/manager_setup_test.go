@@ -250,7 +250,7 @@ func TestManagerSetupOfOneKeyDoesNotBlockTheOthers(t *testing.T) {
 			assert.Nil(t, b.manager.registryFor(tenant1ID), "a key mid-setup must not expose its registry")
 
 			b.gate.Release()
-			require.NoError(t, <-b.result)
+			require.NoError(t, awaitResult(t, b.result))
 			assert.Empty(t, b.manager.setups, "a finished pass must not stay registered")
 		})
 	}
@@ -324,7 +324,7 @@ func TestManagerSetupLearnsOfCloseAtInstall(t *testing.T) {
 	b.manager.closed.Store(true)
 	b.gate.Release()
 
-	require.ErrorIs(t, <-b.result, ErrManagerClosed)
+	require.ErrorIs(t, awaitResult(t, b.result), ErrManagerClosed)
 	assert.Equal(t, 2, b.client.consumerCount())
 	assert.False(t, b.client.IsReady())
 	assert.Empty(t, b.manager.consumers)
