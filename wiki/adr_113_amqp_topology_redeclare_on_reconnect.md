@@ -28,7 +28,9 @@
 >
 > **Amended (2026-12-23, [ADR-201](adr_201_channel_reopen_pacing.md)):** the next channel generation still
 > retries a failed pass, but the registry's own client backs off before it opens that channel when
-> the last one closed within `messaging.reconnect.delay` of opening.
+> the last one closed within `messaging.reconnect.delay` of opening. A pass no longer follows the
+> order `DeclareInfrastructure` uses: it declares what this service owns first, and external
+> exchanges with the bindings that need them last.
 
 ## Context
 

@@ -78,9 +78,17 @@ the client's re-open was paced when it was not.
   client. When one exchange stays missing and an exchange this service owns is then deleted too, the
   passes a publish drives fail at once, and the publish returns `ErrPublishRetriesExhausted` (wrapping
   `ErrPublishNacked`) after about 0.4s at the defaults, where the repair used to win. The owned
-  exchange comes back in a pass on a later channel of the registry's client: each wait is up to
-  `maxdelay`, and a pass ends at its first refusal in no fixed order, so it can take more than one.
+  exchange comes back in the pass that follows the current wait, at most `maxdelay` later, although
+  the other exchange is still missing, because of the order below.
   An owned exchange deleted while that client is healthy is repaired at once, as before.
+- **A redeclare pass declares what this service owns first.** A pass ends at its first refusal, so
+  its order decides what a missing external exchange holds back. The order is fixed: owned exchanges,
+  queues and the bindings between them, then external exchanges, then every other binding; exchanges
+  and queues by name, bindings in registration order. Only what needs an exchange this service does
+  not own waits for a missing one: a deleted queue is re-created and bound to owned exchanges during
+  the outage, so it collects messages while its consumers still wait. A fixed order has a cost: an owned declaration the broker keeps
+  refusing with anything but `PRECONDITION_FAILED` stops the same later steps on every pass. The
+  startup declare is unchanged and has no fixed order within exchanges or within queues.
 - **A direct `Registry.StartConsumers` during the wait fails.** It checks readiness once and returns
   `AMQP client is not ready`, for up to `maxdelay` instead of one channel open. Only a service that
   stops and restarts consumers on its own registry can meet it: the manager starts a registry once,

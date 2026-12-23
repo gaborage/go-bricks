@@ -3327,9 +3327,9 @@ func TestRegistryRedeclareRepeatsThePassiveStep(t *testing.T) {
 // external exchange never enters the skip set" is satisfied by the protocol, not
 // by code. Were a broker ever to answer 406, exempting the step would be worse
 // than skipping it: replayTopology ends a pass at the first failure and
-// exchanges run before bindings, so a never-skipped step would block every later
-// pass. Skipping degrades instead — the pass reaches the queue and the binding,
-// whose own 404 still surfaces a genuinely absent exchange.
+// an external exchange runs before the bindings to it, so a never-skipped step
+// would keep them out of every later pass. Skipping degrades instead — the pass
+// reaches the binding, whose own 404 still surfaces a genuinely absent exchange.
 func TestRegistryRedeclarePassiveConflictSkipsLikeAnyStep(t *testing.T) {
 	client := newReconnectingMockClient()
 	handler := &countingTestHandler{}
@@ -3357,6 +3357,76 @@ func TestRegistryRedeclarePassiveConflictSkipsLikeAnyStep(t *testing.T) {
 	skipped := log.Line(t, redeclareSkippedMsg)
 	assert.Equal(t, []string{"406"}, skipped.Values("amqp_reply_code"))
 	assert.Equal(t, []string{"exchange:" + testExternalExchange}, skipped.Values("declaration"))
+}
+
+// TestRegistryTopologyStepsDeclareOwnedBeforeExternal pins the order of a pass: what this
+// service owns comes before the first step a missing external exchange can refuse. The
+// external names sort first, and the snapshot repeats because map iteration would match
+// a single one by luck.
+func TestRegistryTopologyStepsDeclareOwnedBeforeExternal(t *testing.T) {
+	registry := NewRegistry(newReconnectingMockClient(), &stubLogger{})
+	for _, name := range []string{"owned.c", "owned.a", "owned.b"} {
+		registry.RegisterExchange(&ExchangeDeclaration{Name: name, Type: ExchangeTypeTopic, Durable: true})
+	}
+	for _, name := range []string{"ext.b", "ext.a"} {
+		registry.RegisterExchange(NewExternalExchange(name))
+	}
+	for _, name := range []string{"queue.c", "queue.a", "queue.b"} {
+		registry.RegisterQueue(&QueueDeclaration{Name: name, Durable: true})
+	}
+	for _, exchange := range []string{"ext.a", "owned.b", "amq.topic", "owned.a"} {
+		registry.RegisterBinding(&BindingDeclaration{Queue: "queue.a", Exchange: exchange, RoutingKey: "k"})
+	}
+
+	want := []string{
+		"exchange:owned.a", "exchange:owned.b", "exchange:owned.c",
+		"queue:queue.a", "queue:queue.b", "queue:queue.c",
+		"binding[1]:queue.a|owned.b|k", "binding[3]:queue.a|owned.a|k",
+		"exchange:ext.a", "exchange:ext.b",
+		"binding[0]:queue.a|ext.a|k", "binding[2]:queue.a|amq.topic|k",
+	}
+	for range 50 {
+		var got []string
+		for _, step := range registry.topologySteps() {
+			got = append(got, step.key)
+		}
+		require.Equal(t, want, got)
+	}
+}
+
+// TestRegistryRedeclareRestoresOwnedTopologyWhileAnExternalExchangeIsMissing pins that a
+// missing external exchange does not keep a pass from restoring what this service owns.
+// Every one of the passes must restore it, so map-order luck cannot satisfy the test.
+func TestRegistryRedeclareRestoresOwnedTopologyWhileAnExternalExchangeIsMissing(t *testing.T) {
+	const passes = 50
+	client := newReconnectingMockClient()
+	registry := NewRegistry(client, &stubLogger{})
+	ownedBinding := &BindingDeclaration{Queue: testQueueName, Exchange: testExchangeName, RoutingKey: testKeyValue}
+	externalBinding := &BindingDeclaration{Queue: testQueueName, Exchange: testExternalExchange, RoutingKey: testKeyValue}
+	registry.RegisterExchange(NewExternalExchange(testExternalExchange))
+	registry.RegisterExchange(&ExchangeDeclaration{Name: testExchangeName, Type: ExchangeTypeTopic, Durable: true})
+	registry.RegisterQueue(&QueueDeclaration{Name: testQueueName, Durable: true})
+	registry.RegisterBinding(externalBinding)
+	registry.RegisterBinding(ownedBinding)
+	require.NoError(t, registry.DeclareInfrastructure(context.Background()))
+	defer registry.StopConsumers(context.Background())
+
+	missing := &amqp.Error{Code: amqp.NotFound, Reason: "NOT_FOUND - no exchange '" + testExternalExchange + "'", Server: true}
+	client.locked(func() {
+		client.declareErrs["exchange:"+testExternalExchange] = slices.Repeat([]error{missing}, passes)
+	})
+	source := &staticRedeclareSource{generation: 1}
+	token := tokenFor(source)
+	for pass := 1; pass <= passes; pass++ {
+		source.generation++
+		registry.redeclareTopologyFrom(context.Background(), token)
+
+		for _, key := range []string{"exchange:" + testExchangeName, "queue:" + testQueueName, fakeBindingKey(ownedBinding)} {
+			require.Len(t, client.declaresOf(key), 1+pass, "pass %d did not restore %s", pass, key)
+		}
+	}
+	assert.Len(t, client.declaresOf("exchange:"+testExternalExchange), 1+passes, "every pass still verifies the external exchange")
+	assert.Len(t, client.declaresOf(fakeBindingKey(externalBinding)), 1, "the refusal still ends the pass")
 }
 
 // TestRegistryRedeclaresOncePerChannelGeneration verifies a healthy reconnect
