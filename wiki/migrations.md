@@ -19416,9 +19416,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - apply: lower the threshold of an alert that counted the flood, or alert on the new WARN with
   `attempt` of 3 or more. If recovery must be faster, lower `messaging.reconnect.maxdelay` (never
   below `delay`), which also caps the redial. Under (b), publish on a client of its own. Publish
-  through the outbox what must survive a missing exchange. Give a queue whose backlog must stay
-  bounded a limit (`x-message-ttl`, `x-max-length`) before it is first declared, and expect its
-  handler to receive that backlog when the exchange returns.
+  through the outbox what must survive a missing exchange. Expect a handler to receive the
+  backlog of a restored queue when the exchange returns. Where that backlog must stay bounded, set
+  `message-ttl` or `max-length` with a broker policy: the same limit added to the `Args` of a queue
+  that already exists is refused with `PRECONDITION_FAILED` and fails startup.
 - verify: on a test broker, delete an external exchange, make the registry client's channel close, and
   expect the new WARN with a growing `attempt` instead of a flood; re-create the exchange and expect
   the binding and the consumer back.
