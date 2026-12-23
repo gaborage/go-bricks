@@ -19374,9 +19374,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C76.9] The consumers' AMQP channel is re-opened after a backoff when it closes soon after it opened · silent-behavior · when: match
 
-- detect: `git grep -nE 'DeclareExternalExchange|NewExternalExchange|RegisterConsumer|NewConsumer\(|Declare[A-Za-z]*Consumer|messaging\.NewRegistry\(|\.StartConsumers\(' -- '*.go'`
-  (the typed doors, `DeclareTypedConsumer` and `DeclareTypedConsumerWithMeta`, and a direct restart
-  included), and, in the log pipeline and alert definitions,
+- detect: `git grep -nE 'DeclareExternalExchange|NewExternalExchange|Passive:[[:space:]]*true|RegisterConsumer|NewConsumer\(|Declare[A-Za-z]*Consumer|messaging\.NewRegistry\(|\.StartConsumers\(|MessagingClientFactory|messaging\.ClientFactory' -- '*.go'`
+  (the typed doors, `DeclareTypedConsumer` and `DeclareTypedConsumerWithMeta`, a direct restart and
+  a client factory of your own included), and, in the log pipeline and alert definitions,
   `git grep -nE 'Messaging topology redeclare failed|AMQP channel closed|messaging\.channel\.close'`.
 - gate: match = any of: (a) the service declares an external exchange, or consumes a queue, that can
   disappear or refuse it while the service runs; (b) it publishes on a client it also passes to
