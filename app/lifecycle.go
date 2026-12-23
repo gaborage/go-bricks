@@ -24,11 +24,10 @@ import (
 )
 
 // prepareRuntime prepares the application for runtime execution. ctx is the
-// startup context: components it starts that outlive startup inherit that
-// context's values rather than beginning from a bare context.Background().
-// AMQP consumers are the one exception: they outlive prepareRuntime itself
-// and are stopped by the messaging slot's stop phase (ADR-029), so they inherit
-// only ctx's values, never its cancellation — see messagingSlot.start.
+// startup context, and the work prepareRuntime does runs under it. Message
+// consumers are the exception: they outlive prepareRuntime itself, are stopped
+// by the messaging slot's stop phase (ADR-029), and take nothing from ctx,
+// neither its cancellation nor its values (ADR-198) — see messagingSlot.start.
 func (a *App) prepareRuntime(ctx context.Context) error {
 	if err := a.requireSlots("prepareRuntime"); err != nil {
 		return err

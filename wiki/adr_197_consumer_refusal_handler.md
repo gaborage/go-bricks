@@ -57,8 +57,10 @@ refusals by decoding inside a raw handler. It could not see a stamp refusal at a
    and it can park in that tenant's store. The log record differs on purpose: a stamp refusal's
    record names no tenant, while a typed or sealed refusal's keeps the stamp the pipeline
    accepted, as a handler failure on that delivery would, because it says whose producer sent
-   the payload. What a handler inherits from the context that started the consumers is
-   unchanged, as is ADR-087's rule that the handler never sees a stamp-refused delivery.
+   the payload. What a handler inherits from the context that started the consumers was left
+   unchanged here; [ADR-198](adr_198_consumer_context_root.md) since leaves it the consumer's
+   tenant and nothing else. ADR-087's rule that the handler never sees a stamp-refused delivery
+   is unchanged.
 8. **Under `AutoAck`** the broker settled the delivery already. The refusal handler still runs
    and its return decides only what is reported.
 9. **The replay hash covers its presence**, as it covers `TenantOptional`.

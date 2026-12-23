@@ -13,10 +13,12 @@ import (
 	"testing"
 	"time"
 
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gaborage/go-bricks/auth"
 	"github.com/gaborage/go-bricks/cache"
 	cachetesting "github.com/gaborage/go-bricks/cache/testing"
 	"github.com/gaborage/go-bricks/config"
@@ -29,6 +31,7 @@ import (
 	"github.com/gaborage/go-bricks/multitenant"
 	"github.com/gaborage/go-bricks/server"
 	testmocks "github.com/gaborage/go-bricks/testing/mocks"
+	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
 // keyedDBConfigSource returns a DatabaseConfig whose Database field is the lookup key, so a
@@ -1010,4 +1013,74 @@ func TestKnownAndMalformedTenantAnswersUnchanged(t *testing.T) {
 		})
 	}
 	assert.Equal(t, int32(1), unknownDials.Load(), "a custom CacheConnector still serves the unknown tenant")
+}
+
+// requestValueKey is a context key only these tests know, standing in for any
+// value a request carries that the framework has never heard of.
+type requestValueKey struct{}
+
+const firstRequestID = "first-request-id"
+
+type handlerContextRecorder struct {
+	got chan context.Context
+}
+
+func (h *handlerContextRecorder) Handle(ctx context.Context, _ *amqp.Delivery) error {
+	h.got <- ctx
+	return nil
+}
+
+func (*handlerContextRecorder) EventType() string { return declaredEventType }
+
+type discardingAcknowledger struct{}
+
+func (discardingAcknowledger) Ack(uint64, bool) error        { return nil }
+func (discardingAcknowledger) Nack(uint64, bool, bool) error { return nil }
+func (discardingAcknowledger) Reject(uint64, bool) error     { return nil }
+
+// TestPerTenantMessagingStartsConsumersWithNothingOfTheRequest pins the lazy
+// start a per-tenant deployment takes on its own: the first deps.Messaging(ctx)
+// for a tenant starts that tenant's consumers from an HTTP request's context,
+// and a message delivered afterwards must find nothing of that request in its
+// own context. Not the caller's principal, not the request id, not any other
+// value. The tenant is the consumer's own.
+func TestPerTenantMessagingStartsConsumersWithNothingOfTheRequest(t *testing.T) {
+	client := newConsumerOutageClient()
+	handler := &handlerContextRecorder{got: make(chan context.Context, 1)}
+	decls := messaging.NewDeclarations()
+	decls.RegisterQueue(&messaging.QueueDeclaration{Name: declaredQueue})
+	decls.RegisterConsumer(&messaging.ConsumerDeclaration{
+		Queue: declaredQueue, Consumer: declaredConsumer, Workers: 1, Handler: handler,
+	})
+	provider := NewMultiTenantResourceProvider(nil,
+		messagingManagerOn(t, &tenantOnlyBrokerSource{}, client), nil, decls)
+
+	request := multitenant.SetTenant(context.Background(), testTenantID)
+	request = auth.ContextWithPrincipal(request, auth.Principal{Subject: "first-caller"})
+	request = gobrickstrace.WithTraceID(request, firstRequestID)
+	request = context.WithValue(request, requestValueKey{}, "request-value")
+	_, err := provider.Messaging(request)
+	require.NoError(t, err)
+
+	var handlerCtx context.Context
+	select {
+	case client.deliveries <- amqp.Delivery{Headers: amqp.Table{}, Acknowledger: discardingAcknowledger{}}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tenant's consumer never subscribed")
+	}
+	select {
+	case handlerCtx = <-handler.got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler never ran")
+	}
+
+	principal, hasPrincipal := auth.PrincipalFromContext(handlerCtx)
+	assert.False(t, hasPrincipal, "the message handler sees the principal of the request that started its consumer: %q", principal.Subject)
+	assert.Nil(t, handlerCtx.Value(requestValueKey{}), "a value of the starting request reached the handler")
+	requestID, _ := gobrickstrace.IDFromContext(handlerCtx)
+	assert.NotEmpty(t, requestID)
+	assert.NotEqual(t, firstRequestID, requestID, "the delivery logs under the starting request's id")
+	tenant, hasTenant := multitenant.GetTenant(handlerCtx)
+	require.True(t, hasTenant)
+	assert.Equal(t, testTenantID, tenant)
 }

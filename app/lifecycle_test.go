@@ -404,7 +404,7 @@ func TestMessagingDeclarationsGateAsksTheMessagingRow(t *testing.T) {
 
 // TestStartSlotsStopsAlreadyStartedKindsOnFatal pins the unwind on a failed start phase.
 // The kinds that came up own live inbound work — the messaging slot's consumers run under
-// context.WithoutCancel, so the aborting startup context never stops them — and Run returns
+// a context of their own, so the aborting startup context never stops them — and Run returns
 // a prepareRuntime failure straight to the caller without calling Shutdown. Without this
 // unwind a service that failed to start would keep consuming after startup gave up.
 func TestStartSlotsStopsAlreadyStartedKindsOnFatal(t *testing.T) {

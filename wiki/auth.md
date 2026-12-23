@@ -141,6 +141,11 @@ func (m *Module) Shutdown() error {
 }
 ```
 
+**A message handler has no principal.** A principal exists only on a request that passed the
+middleware. A message handler's context never holds one, whichever request started its consumer
+([ADR-198](adr_198_consumer_context_root.md)): a message carries no bearer credential, so code
+shared with a message handler takes the identity it acts for as an argument.
+
 **Deferred key set.** Where only some routes are guarded, an issuer outage at deploy would
 otherwise abort startup and take the unguarded routes down with it. Opt in per verifier —
 there is no config key:

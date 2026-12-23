@@ -14,9 +14,12 @@ import (
 	"github.com/rabbitmq/rabbitmq-stream-go-client/pkg/stream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"github.com/gaborage/go-bricks/internal/credurl"
 	"github.com/gaborage/go-bricks/logger"
+	"github.com/gaborage/go-bricks/multitenant"
+	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
 
 // secondConsumerName is the second member of a two-declaration fan-out.
@@ -760,21 +763,46 @@ func TestManagerStartRefusesACanceledContext(t *testing.T) {
 	assert.False(t, dialed, "a canceled caller must not pay for the dial")
 }
 
-// TestConsumeContextInheritsValuesWithoutCancellation is the first half of the
-// consume-context contract: the caller's context contributes its values and none
-// of its cancellation, so a startup context that is canceled once Start returned
-// cannot silently stop consumption.
-func TestConsumeContextInheritsValuesWithoutCancellation(t *testing.T) {
-	type tenantKey struct{}
-	parent, cancelParent := context.WithCancel(context.WithValue(context.Background(), tenantKey{}, "tenant-7"))
-	consumeCtx, cancel := consumeContext(parent)
-	defer cancel()
+// starterValueKey is a context key only this file knows: a value under it tells
+// "the consumers start from a root of their own" apart from "the consumers strip
+// the keys the framework happens to know about".
+type starterValueKey struct{}
 
-	cancelParent()
+const starterRequestID = "starter-request-id"
 
-	require.NoError(t, consumeCtx.Err(), "the caller's cancellation must not reach the consumers")
-	assert.Equal(t, "tenant-7", consumeCtx.Value(tenantKey{}),
-		"the caller's values must reach the handlers' logs and spans")
+var starterSpan = oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
+	TraceID:    oteltrace.TraceID{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+	SpanID:     oteltrace.SpanID{1, 2, 3, 4, 5, 6, 7, 8},
+	TraceFlags: oteltrace.FlagsSampled,
+	Remote:     true,
+})
+
+// TestManagerConsumersCarryNothingOfTheirStarter is the first half of the
+// consume-context contract: the context Start is called with contributes nothing
+// to the deliveries that follow. Not its cancellation, so a startup context
+// canceled once Start returned cannot silently stop consumption; and not its
+// values, so a delivery never runs under the tenant, request id, span or any
+// other value of whoever started the consumers.
+func TestManagerConsumersCarryNothingOfTheirStarter(t *testing.T) {
+	starter := context.WithValue(context.Background(), starterValueKey{}, "starter-value")
+	starter = gobrickstrace.WithTraceID(starter, starterRequestID)
+	starter = oteltrace.ContextWithSpanContext(starter, starterSpan)
+	starter, cancelStarter := context.WithCancel(multitenant.SetTenant(starter, "starter"))
+	m := testManager(t)
+
+	handlerCtx := startWithCapturedHandlerCtx(starter, t, m, newFakeEnvironment())
+	cancelStarter()
+
+	require.NoError(t, handlerCtx.Err(), "the starter's cancellation must not reach the consumers")
+	assert.Nil(t, handlerCtx.Value(starterValueKey{}), "a value of the starter's own reached the handler")
+	tenant, hasTenant := multitenant.GetTenant(handlerCtx)
+	assert.False(t, hasTenant, "the delivery runs under the starter's tenant %q", tenant)
+	requestID, ok := gobrickstrace.IDFromContext(handlerCtx)
+	require.True(t, ok, "a delivery with no id of its own still gets one")
+	assert.NotEmpty(t, requestID)
+	assert.NotEqual(t, starterRequestID, requestID, "the delivery logs under the starter's request id")
+	assert.NotEqual(t, starterSpan.TraceID(), oteltrace.SpanContextFromContext(handlerCtx).TraceID(),
+		"the delivery's span belongs to the starter's trace")
 }
 
 // TestManagerStopConsumersStopsDetachedConsumeContext is the second half:

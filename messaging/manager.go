@@ -303,8 +303,9 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 
 	// Setup runs on its own best-effort budget, detached from the caller's
 	// deadline: a lazy-start request's ~5s deadline expiring mid-declare
-	// would abort and roll back an otherwise-successful setup (values —
-	// trace/tenant — are preserved by WithoutCancel). The budget is soft —
+	// would abort and roll back an otherwise-successful setup. Its values are kept
+	// for the setup pass's own log lines and spans; nothing that outlives this call
+	// runs under them (see lifetimeContext). The budget is soft —
 	// see infraSetupTimeout: amqp091 declares aren't ctx-cancelable on the wire.
 	setupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), infraSetupTimeout)
 	defer cancel()
@@ -337,14 +338,13 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 		return fmt.Errorf("failed to declare messaging infrastructure: %w", err)
 	}
 
-	// Start consumers with a tenant-aware context whose lifetime is detached from the
-	// caller. In multi-tenant mode consumers start lazily from the HTTP request context
-	// (a ~5s-deadline, cancel-on-finish context); threading that into the long-lived
-	// supervisor goroutines would stop every consumer when the first request ends, and
-	// they would never restart. context.WithoutCancel severs the request's cancellation
-	// and deadline while preserving values (trace/tenant), so consumer lifetime is
-	// governed solely by StopConsumers/Close.
-	consumerCtx := multitenant.SetTenant(context.WithoutCancel(ctx), key)
+	// The consumers' context is the key and nothing else. In multi-tenant mode they
+	// start lazily from an HTTP request context, and neither half of it may reach
+	// them: its cancellation would stop every consumer when that first request ends,
+	// and its values would be handed to every later delivery (see lifetimeContext).
+	// The key is set on a new root, so an empty key leaves no tenant at all rather
+	// than the starter's. Consumer lifetime is governed solely by StopConsumers/Close.
+	consumerCtx := multitenant.SetTenant(context.Background(), key)
 	if err := registry.StartConsumers(consumerCtx); err != nil {
 		m.closeClientOnRollback(client, key, "start_consumers")
 		return fmt.Errorf("failed to start messaging consumers: %w", err)
@@ -467,13 +467,10 @@ func (m *Manager) observePublisherChannels(key string, client AMQPClient, pooled
 	// client value the wiki's blessed wrapper shape makes uncomparable still gets
 	// an entry, and two pooled clients never share one.
 	token := &redeclareToken{source: source}
-	// Background, NOT the pool's create context. This deliberately diverges from
-	// how the registry derives its OWN observer's context (WithoutCancel of the
-	// startup context, "keeps the values, drops the deadline"), and the difference
-	// is the ownership: a registry's observer belongs to the startup that built it,
-	// while a pooled publisher belongs to no one request — it is created by
-	// whichever caller happened to miss the pool and then serves every later
-	// borrower. Inheriting that caller's context would pin one arbitrary request's
+	// Background, NOT the pool's create context, as the registry's OWN observer
+	// is rooted too (ADR-198). A pooled publisher belongs to no one request — it
+	// is created by whichever caller happened to miss the pool and then serves
+	// every later borrower. Inheriting that caller's context would pin one arbitrary request's
 	// values for the client's whole pooled life (under messaging.tenancy: shared,
 	// one tenant's, on a client every tenant publishes through), which
 	// resourcepool's create contract forbids and which would file every later

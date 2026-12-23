@@ -133,6 +133,13 @@ Retention values must not be negative: a negative `MaxAge`, `MaxLengthBytes` or
 the broker and silently leave the stream with the broker's default. **Zero is
 different** — it is how a field asks for exactly that default.
 
+A stream handler's context holds what the delivery established and nothing of the context
+`Manager.Start` was called with: no value, no tenant, no request id, no span
+([ADR-198](adr_198_consumer_context_root.md)). The tenant comes from the delivery's stamp under
+shared tenancy, the request id and span parent from its own properties, and a delivery that
+brings none gets a request id and a root span of its own. A value every delivery needs belongs
+in the handler's closure.
+
 ## Typed consumers
 
 `DeclareTypedConsumer` is the streams-lane mirror of the AMQP lane's

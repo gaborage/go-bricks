@@ -197,9 +197,9 @@ func NewManager(opts ManagerOptions) *Manager {
 // open, so redialing over it would orphan a connection the registered closer
 // still owns.
 //
-// ctx contributes its VALUES to every handler invocation, never its cancellation:
-// consumers outlive the startup call that created them, and StopConsumers is what
-// ends them. See consumeContext.
+// ctx bounds the startup work and contributes nothing to the consumers: neither
+// its cancellation, since they outlive the call that created them and
+// StopConsumers is what ends them, nor its values. See consumeContext.
 func (m *Manager) Start(ctx context.Context, decls *Declarations) error {
 	if decls == nil || decls.IsEmpty() {
 		return nil
@@ -253,7 +253,7 @@ func (m *Manager) Start(ctx context.Context, decls *Declarations) error {
 		Int("publishers", stats.Publishers).
 		Msg("Connected to RabbitMQ stream endpoint")
 
-	consumeCtx, cancel := consumeContext(ctx)
+	consumeCtx, cancel := consumeContext()
 	m.cancel = cancel
 
 	// Every phase below is checked against the caller's ctx, never consumeCtx: all
@@ -292,14 +292,19 @@ func (m *Manager) Start(ctx context.Context, decls *Declarations) error {
 	return nil
 }
 
-// consumeContext derives the context the handlers run under: the caller's values
-// (trace, tenant) are inherited, its cancellation is severed, and the returned
-// cancel func — owned by StopConsumers — becomes the only way to stop consumption.
-// Without the detach, a caller whose startup context is canceled after Start
-// returns would silently stop consuming; context.Background() would instead drop
-// the values the handlers' spans and logs are attributed by.
-func consumeContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithCancel(context.WithoutCancel(ctx))
+// consumeContext returns the context the handlers run under. It is a root of the
+// manager's own, and the returned cancel func, owned by StopConsumers, is the
+// only way to stop consumption.
+//
+// SECURITY: nothing of the context Start was called with is kept. Consumers run
+// for the life of the process, so a value kept from their starter (a tenant, a
+// request id, a span, a principal, any value of its own) would reach every
+// later delivery as if it were the delivery's own, and a context cannot shed
+// values it does not know the keys of. This lane has no tenant to keep either:
+// it is single-tenant, or shared with the tenant read off each delivery's stamp.
+// The pipeline gives a delivery that brings no trace a fresh one (ADR-198).
+func consumeContext() (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.Background())
 }
 
 // environmentOptions renders the client environment configuration.

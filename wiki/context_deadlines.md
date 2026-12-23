@@ -125,6 +125,8 @@ func (h *Handler) acceptJob(req JobReq, ctx server.HandlerContext) (server.Resul
 
 **Why not `context.Background()`?** It severs *everything* — trace ID, tenant ID, request ID, custom logger fields. The job's logs and spans become unattributable. `context.WithoutCancel` is almost always the right tool for "outlive the request, keep the context values."
 
+**The exception is work that outlives the request and then serves others.** `WithoutCancel` suits a job that belongs to the request that spawned it: the webhook above is that request's work, so its logs and spans should carry the request's trace and tenant. It is the wrong root for something long-lived that later handles unrelated work, such as a message consumer, a worker pool or a cache refresher: every later unit of work would run under the first caller's trace, tenant and identity. Start those from `context.Background()`, set only the values that belong to the worker itself, and let each unit of work establish its own. The framework's consumers do exactly that ([ADR-198](adr_198_consumer_context_root.md)).
+
 For scheduler jobs, the `JobContext` passed to `Executor.Execute` carries a context that lives for the job's run and is cancelled on scheduler graceful shutdown (`scheduler.timeout.shutdown`). Jobs SHOULD honor `ctx.Done()` so a SIGTERM doesn't get blocked by a slow job.
 
 ## Common pitfalls

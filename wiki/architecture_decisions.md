@@ -3448,6 +3448,25 @@ including the ones its handler never sees.
 
 ---
 
+### [ADR-198: A Long-Lived Consumer Keeps Nothing of the Context That Started It](adr_198_consumer_context_root.md)
+
+**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** silent-behavior; a message handler no longer finds the values of the context its consumer was started under
+
+A consumer's context was the starting caller's with cancellation removed and every value kept,
+and each delivery's context derives from it. In a per-tenant deployment the starter is the HTTP
+request that first resolved messaging for the tenant, so its `auth.Principal`, request id, span
+and every other value reached each later message handler for that tenant. A consumer now starts
+from a root of the framework's own: the classic lane keeps the consumer's tenant (the manager's
+key, or the tenant on the context given to `Registry.StartConsumers`, with that context's
+cancellation), and the streams lane and topology repair keep nothing. A
+delivery that brings no trace gets a request id and a root span of its own. There is no
+pass-through: a value every handler needs is held by the handler.
+
+**Key Benefits:** a message handler's context holds what the delivery and the consumer
+established, and nothing a request left behind.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4289,7 +4308,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-197) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-198) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

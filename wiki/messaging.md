@@ -338,6 +338,31 @@ messaging.DeclareTypedConsumerWithMeta(decls, &messaging.ConsumerOptions{
 
 **Non-struct `T`** (`[]int`, `map[string]int`, a bare scalar) fails closed on the first delivery with `ErrPayloadInvalid` and no field list — go-playground validates structs only, and skipping validation silently would be worse.
 
+## The handler's context
+
+A handler's context holds what the delivery and the consumer established, and nothing else
+([ADR-198](adr_198_consumer_context_root.md)):
+
+| Value | Where it comes from |
+| --- | --- |
+| Tenant | The consumer's key on a per-tenant deployment; the delivery's `x-tenant-id` stamp under `messaging.tenancy: shared`; none on a single-tenant one |
+| Request id and span parent | The delivery's own trace headers; a delivery that brings none gets a request id and a root span of its own |
+| Action record, lease scope | One per delivery, installed by the pipeline |
+
+Nothing of the context that started the consumer is in it. That matters most on a per-tenant
+deployment, where a tenant's consumers start lazily from the HTTP request that first calls
+`deps.Messaging(ctx)` for the tenant: that request's `auth.Principal`, request id, span and any
+value of its own never reach a later delivery.
+
+- **A message has no principal.** `auth.PrincipalFromContext` reports none in a handler. Code
+  shared between an HTTP handler and a message handler takes the identity it acts for as an
+  argument instead of reading it from the context.
+- **Hold handler-wide values in the handler.** A value every delivery needs (a client, a
+  feature flag, a clock) belongs in a field of the handler or in its closure, not in the context
+  the consumers are started under. `Manager.EnsureConsumers` keeps nothing of the context it is
+  given beyond the key it is given beside it, and `Registry.StartConsumers(ctx)` keeps the
+  tenant on `ctx` and its cancellation.
+
 ## Message Error Handling
 
 **IMPORTANT:** GoBricks uses a **no-retry policy** for failed messages to prevent infinite retry loops.

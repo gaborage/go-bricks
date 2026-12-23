@@ -276,9 +276,10 @@ func (s *messagingSlot) preInit(ctx context.Context) error {
 // consumer bootstrap, whose failure is fatal once consumers were declared (#907), then the
 // single-tenant pre-warm, which is advisory.
 func (s *messagingSlot) start(ctx context.Context) (advisory, fatal error) {
-	// Values only, no cancellation: consumers outlive prepareRuntime and are stopped by
-	// the messaging slot's stop phase (shutdownConsumers, ADR-029), never by the startup
-	// context.
+	// No cancellation: the declare pass must not be cut short by the startup context,
+	// and the consumers it starts outlive prepareRuntime, stopped by the messaging
+	// slot's stop phase (shutdownConsumers, ADR-029). They take nothing from this
+	// context (ADR-198).
 	if err := s.app.prepareRuntimeConsumers(context.WithoutCancel(ctx), s.app.messagingDeclarations); err != nil {
 		return nil, err
 	}

@@ -291,45 +291,6 @@ type mockMessageHandler struct{}
 func (m *mockMessageHandler) Handle(context.Context, *amqp.Delivery) error { return nil }
 func (m *mockMessageHandler) EventType() string                            { return genericError }
 
-type tenantCapturingHandler struct {
-	capturedCtx context.Context // NOSONAR: Test-only struct capturing context for verification
-}
-
-func (h *tenantCapturingHandler) Handle(ctx context.Context, _ *amqp.Delivery) error {
-	h.capturedCtx = ctx
-	// Import multitenant package to get tenant from context
-	// For now, just capture the context
-	return nil
-}
-
-func (h *tenantCapturingHandler) EventType() string { return testEventType }
-
-func TestMessagingManagerInjectsTenantIntoConsumerContext(t *testing.T) {
-	ctx := context.Background()
-	log := logger.New("error", false)
-
-	handler := &tenantCapturingHandler{}
-	client := &stubAMQPClient{}
-	factory := func(string, logger.Logger) AMQPClient { return client }
-	manager := NewMessagingManager(&stubMessagingSource{urls: map[string]string{testTenantID: amqpHost}}, log, ManagerOptions{MaxPublishers: 5, IdleTTL: time.Minute}, factory)
-	defer func() { _ = manager.Close() }() // stop supervisor goroutines
-
-	decls := NewDeclarations()
-	decls.RegisterQueue(&QueueDeclaration{Name: testQueue})
-	decls.RegisterConsumer(&ConsumerDeclaration{Queue: testQueue, Consumer: testConsumer, Handler: handler})
-
-	err := manager.EnsureConsumers(ctx, testTenantID, decls)
-	require.NoError(t, err)
-
-	// Verify that consumer was started
-	assert.Equal(t, 1, client.consumerCount())
-
-	// The actual verification of tenant context injection would require
-	// importing multitenant package and checking the context in the handler
-	// For this test, we verify that EnsureConsumers completed successfully
-	// which means it called StartConsumers with the tenant-injected context
-}
-
 // TestMessagingManagerConsumersSurviveCallerContextCancellation guards the High audit
 // finding: in multi-tenant mode consumers start lazily from the HTTP request context
 // (a 5s-deadline, cancel-on-finish context). If that context is threaded into the

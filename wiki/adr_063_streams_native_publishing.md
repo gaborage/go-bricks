@@ -205,7 +205,8 @@ which is the known limitation above.
 `context.Background()` to `Publish` can wait for as long as the broker takes. Only an HTTP handler
 inherits a deadline for free — `server.timeout.middleware`, 5 s by default. Every other caller this
 lane attracts carries none: a stream consumer handler runs under `consumeContext`
-(`manager.go`'s `consumeContext`), which is `context.WithCancel(context.WithoutCancel(ctx))` and therefore has no
+(`manager.go`'s `consumeContext`), which was `context.WithCancel(context.WithoutCancel(ctx))`, is rooted at
+`context.Background()` since [ADR-198](adr_198_consumer_context_root.md), and either way has no
 deadline at all, and scheduled jobs and relays are the same. A consumer republishing downstream is the
 likeliest publisher on this lane and the one with nothing to inherit, so it must pass a deadline of
 its own.

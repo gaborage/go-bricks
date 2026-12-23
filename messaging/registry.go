@@ -474,7 +474,7 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 	}
 
 	r.declared = true
-	r.startRedeclaring(ctx)
+	r.startRedeclaring()
 	r.logger.Info().Msg("All messaging infrastructure declared successfully")
 
 	return nil
@@ -489,8 +489,12 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 // short-circuits), but a consumer calling this directly after StopConsumers can.
 // It also re-arms topology repair after a StopConsumers, so the consumer-driven
 // pass survives a stop/start cycle.
+//
+// ctx contributes its tenant and its cancellation to the consumers, and nothing
+// else: every delivery's context starts from a root of the registry's own, so no
+// other value of ctx reaches a handler (ADR-198).
 func (r *Registry) StartConsumers(ctx context.Context) error {
-	r.rearmRedeclaring(ctx)
+	r.rearmRedeclaring()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -530,8 +534,14 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 		}
 	}
 
-	consumerCtx, cancel := context.WithCancel(ctx)
-	r.cancelConsumers = cancel
+	// The consumers keep the starting context's tenant and its cancellation, and
+	// nothing else of it (see lifetimeContext).
+	consumerCtx, cancel := context.WithCancel(lifetimeContext(ctx))
+	stopWatching := context.AfterFunc(ctx, cancel)
+	r.cancelConsumers = func() {
+		stopWatching()
+		cancel()
+	}
 	// Installed before the loop so a start that fails midway still leaves the
 	// supervisors it did spawn for the next stop to join.
 	r.supervisors = newSupervisorGroup()
@@ -554,7 +564,7 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 			Msg("Starting consumer")
 
 		if err := r.startSingleConsumer(consumerCtx, consumer); err != nil {
-			cancel() // Cancel all consumers on error
+			r.cancelConsumers() // Cancel all consumers on error
 			return fmt.Errorf("failed to start consumer for queue %s: %w", consumer.Queue, err)
 		}
 	}
@@ -583,7 +593,7 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 // false again the moment this function replaces it. It also closes only the done
 // channel it captured, never the field. At most one observer is ACTIVE even while
 // an old one is still winding down.
-func (r *Registry) rearmRedeclaring(ctx context.Context) {
+func (r *Registry) rearmRedeclaring() {
 	// Pre-checked under mu ALONE, which is legal because redeclareDone is written
 	// under redeclareMu and mu both, so either lock reads it. The point is to keep
 	// the common case — a start with nothing halted — off redeclareMu entirely: a
@@ -607,9 +617,9 @@ func (r *Registry) rearmRedeclaring(ctx context.Context) {
 	if !r.declared || !r.redeclareHalted() {
 		return
 	}
-	// ctx is a setup budget that expires; repair lives as long as the registry,
-	// so it keeps the values (trace, tenant) and drops the deadline.
-	redeclareCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// Repair lives as long as the registry and serves no caller, so it keeps
+	// nothing of the call that armed it (ADR-198).
+	redeclareCtx, cancel := context.WithCancel(context.Background())
 	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
 
 	// A pass the halt refused, or cut short once it was already replaying, owes one
@@ -1290,10 +1300,10 @@ type redeclareToken struct {
 // announce, because it is also the halt signal: a source the registry does not
 // own is refused through that signal alone. Called from DeclareInfrastructure
 // with the pass locks held, and only there, so a registry never runs two.
-func (r *Registry) startRedeclaring(ctx context.Context) {
-	// ctx is a setup budget that expires; repair lives as long as the registry,
-	// so it keeps the values (trace, tenant) and drops the deadline.
-	redeclareCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+func (r *Registry) startRedeclaring() {
+	// Repair lives as long as the registry and serves no caller, so it keeps
+	// nothing of the call that armed it (ADR-198).
+	redeclareCtx, cancel := context.WithCancel(context.Background())
 	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
 	r.spawnRedeclareObserverLocked(redeclareCtx)
 }
