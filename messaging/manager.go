@@ -442,7 +442,7 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 	// and its values would be handed to every later delivery (see lifetimeContext).
 	// The key is set on a new root, so an empty key leaves no tenant at all rather
 	// than the starter's. Consumer lifetime is governed solely by StopConsumers/Close.
-	consumerCtx := multitenant.SetTenant(context.Background(), key)
+	consumerCtx := multitenant.SetTenant(context.Background(), key) // NOSONAR S8239: deliberate, see the comment above
 	// Until the registry is installed, only this link lets a stop reach its handlers.
 	consumerCtx, cancelConsumers := context.WithCancel(consumerCtx)
 	unlink := context.AfterFunc(stopCtx, cancelConsumers)
