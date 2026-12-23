@@ -67,6 +67,7 @@ type fakeChannel struct {
 	qosErr          error
 	publishErr      error
 	consumeCh       chan amqp.Delivery
+	endDeliveries   sync.Once // a second broker close must not close consumeCh again
 	consumeErr      error
 	qDeclareErr     error
 	exDeclareErr    error
@@ -284,7 +285,7 @@ func (f *fakeChannel) closeFromBroker(reason *amqp.Error) {
 		return // no listener, or already closed
 	}
 	if f.consumeCh != nil {
-		close(f.consumeCh)
+		f.endDeliveries.Do(func() { close(f.consumeCh) })
 	}
 }
 

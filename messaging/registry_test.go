@@ -2592,8 +2592,8 @@ func TestRegistryConsumerStatesMaskGivenUpAfterStopConsumers(t *testing.T) {
 	assert.False(t, stopped.GivenUp(), "a stopped registry has no consumer that gave up")
 }
 
-// TestSuperviseConsumerPacesACancelOnASurvivingChannel pins the floor the
-// client's pacing cannot replace: no channel closed, so none is re-opened.
+// TestSuperviseConsumerPacesACancelOnASurvivingChannel pins the floor on a
+// surviving channel: no channel closed, so none is re-opened.
 func TestSuperviseConsumerPacesACancelOnASurvivingChannel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first := make(chan amqp.Delivery)
