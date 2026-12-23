@@ -19381,14 +19381,17 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - scope: `Manager.EnsureConsumers` for different keys. One key is still set up once, however many
   callers ask for it. Publisher clients of different keys were already created concurrently, so a
   factory that is unsafe here was exposed there too. The number of connections is unchanged, but
-  the first ones of several cold tenants now open together. **Unchanged**: every signature, config
-  key and error.
+  the first ones of several cold tenants now open together. **Unchanged**: every signature and
+  config key; no error value is added.
 - before (v0.75.0): the manager held one lock through a key's whole first setup, so consumer
   clients were built one at a time, and every other tenant's first setup waited for the one
   running, up to 45s or more on a slow broker.
 - after: a setup excludes its own key only. `StopConsumers` and `Close` no longer wait for one to
-  finish: they cancel its consumers and join it for at most 5s, and an `EnsureConsumers` that `Close` overtakes
-  returns the existing `messaging.ErrManagerClosed`, where it returned nil.
+  finish: they cancel its consumers and join it for at most 5s, and an `EnsureConsumers` that
+  `Close` overtakes returns the existing `messaging.ErrManagerClosed`, where it returned nil. A
+  direct `Registry.StartConsumers(ctx)` whose `ctx` ends before every consumer has subscribed
+  subscribes no further one and returns that context's error, where it subscribed them all and
+  returned nil.
 - apply: guard the factory's or the source's shared state with a mutex, or make it per call.
 - verify: `go test -race ./...` with a test that calls the factory or `BrokerURL` for two tenants
   at once  # no race reported
