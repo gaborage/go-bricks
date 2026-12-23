@@ -3626,6 +3626,7 @@ func TestSelectQueryBuilderHavingRefusesUnsupportedPredicate(t *testing.T) {
 		{name: "nil", pred: func(*QueryBuilder) any { return nil }, wantMsg: accepted + "<nil>" + required},
 		{name: "int", pred: func(*QueryBuilder) any { return 42 }, wantMsg: accepted + "int"},
 		{name: "typed_nil_expression_pointer", pred: func(*QueryBuilder) any { return nilExpr }, wantMsg: accepted + "*types.RawExpression" + required},
+		{name: "typed_nil_unaccepted_pointer", pred: func(*QueryBuilder) any { return (*int)(nil) }, wantMsg: accepted + "*int" + required},
 		{name: "typed_nil_filter_pointer", pred: func(*QueryBuilder) any { return (*Filter)(nil) }, wantMsg: accepted + "*builder.Filter" + required},
 		{name: "typed_nil_filter_pointer_with_trailing_args", pred: func(*QueryBuilder) any { return (*Filter)(nil) }, rest: []any{"secret-bound"}, wantMsg: accepted + "*builder.Filter" + required},
 		{

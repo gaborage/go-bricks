@@ -1190,24 +1190,19 @@ func (sqb *SelectQueryBuilder) appendClauseValue(processed *[]string, value any,
 // each is judged and the refusal of every other form are documented on
 // dbtypes.SelectQueryBuilder.Having (ADR-177).
 func (sqb *SelectQueryBuilder) Having(pred any, rest ...any) dbtypes.SelectQueryBuilder {
+	if pred == nil || isNilPointer(pred) {
+		// The sentinel every other door refuses a nil predicate with, beside HAVING's own (ADR-200).
+		sqb.Fail(fmt.Errorf("%w: %w", unsupportedHaving(pred), dbtypes.ErrPredicateRequired))
+		return sqb
+	}
 	switch p := pred.(type) {
-	case nil:
-		sqb.Fail(nilHaving(pred))
 	case string:
 		sqb.selectBuilder = sqb.selectBuilder.Having(p, rest...)
 	case dbtypes.RawExpression:
 		sqb.havingExpr(p, rest)
 	case *dbtypes.RawExpression:
-		if p == nil {
-			sqb.Fail(nilHaving(pred))
-			return sqb
-		}
 		sqb.havingExpr(*p, rest)
 	case dbtypes.Filter:
-		if isNilPointer(p) {
-			sqb.Fail(nilHaving(pred))
-			return sqb
-		}
 		if len(rest) != 0 {
 			sqb.Fail(fmt.Errorf("%w: got %T with %d trailing argument(s) (a Filter binds its own)",
 				dbtypes.ErrUnsupportedHavingPredicate, pred, len(rest)))
@@ -1224,12 +1219,6 @@ func (sqb *SelectQueryBuilder) Having(pred any, rest ...any) dbtypes.SelectQuery
 // naming its type (%T), never its value.
 func unsupportedHaving(pred any) error {
 	return fmt.Errorf("%w: got %T", dbtypes.ErrUnsupportedHavingPredicate, pred)
-}
-
-// nilHaving is unsupportedHaving for a nil predicate, which matches the sentinel
-// every other door refuses one with too (ADR-200).
-func nilHaving(pred any) error {
-	return fmt.Errorf("%w: %w", unsupportedHaving(pred), dbtypes.ErrPredicateRequired)
 }
 
 // havingExpr judges and renders a RawExpression HAVING predicate.
