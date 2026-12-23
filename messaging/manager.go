@@ -20,13 +20,15 @@ import (
 
 // BrokerURLProvider provides per-key AMQP configurations.
 // This interface abstracts where tenant-specific messaging configs come from.
+// The manager calls it concurrently for different keys, so it must be safe for concurrent use.
 type BrokerURLProvider interface {
 	// BrokerURL returns the AMQP broker URL for the given key.
 	// For single-tenant apps, key will be "". For multi-tenant, key will be the tenant ID.
 	BrokerURL(ctx context.Context, key string) (string, error)
 }
 
-// ClientFactory creates AMQP clients from URLs
+// ClientFactory creates AMQP clients from URLs. The manager calls it concurrently for
+// different keys, so it must be safe for concurrent use.
 type ClientFactory func(string, logger.Logger) AMQPClient
 
 // ReleaseFunc releases a lease obtained from Publisher. Callers must invoke it (typically
@@ -346,7 +348,7 @@ func (m *Manager) awaitSetup(ctx context.Context, key string) {
 func (m *Manager) installConsumers(stopCtx context.Context, entry *consumerEntry, declHash uint64, owned *bool) error {
 	*owned = m.recordConsumers(entry, declHash)
 	if !*owned || stopCtx.Err() != nil {
-		// Background: the join is bounded by the registry's own stop budget.
+		// Background: the stop belongs to no caller, and the registry's own budget bounds the join.
 		entry.registry.StopConsumers(context.Background())
 	}
 	if !*owned {
@@ -374,7 +376,8 @@ func (m *Manager) recordConsumers(entry *consumerEntry, declHash uint64) bool {
 // EnsureConsumers and threaded through, so the fast path and this path provably compare the
 // same value and the declarations are walked once per setup rather than twice.
 func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls *Declarations, declHash uint64) error {
-	// Ended by a StopConsumers or Close that lands during this pass.
+	// Ended by a StopConsumers or Close that lands during this pass. Rooted in Background because
+	// it cancels consumers, which must inherit nothing from the caller (ADR-198).
 	stopCtx, stop := context.WithCancel(context.Background())
 	defer stop()
 

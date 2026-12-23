@@ -521,19 +521,7 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 		Int("consumers_with_handlers", consumersWithHandlers).
 		Msg("Starting message consumers")
 
-	// Diagnostic: Detect duplicate queue consumers (warning only, not blocking)
-	queueCounts := make(map[string]int)
-	for _, key := range r.consumerOrder {
-		queueCounts[key.Queue]++
-	}
-	for queue, count := range queueCounts {
-		if count > 1 {
-			r.logger.Warn().
-				Str("queue", queue).
-				Int("consumer_count", count).
-				Msg("Multiple consumers registered for same queue - may indicate duplicate declarations")
-		}
-	}
+	r.warnSharedQueuesLocked()
 
 	// The consumers keep the starting context's tenant and its cancellation, and
 	// nothing else of it (see lifetimeContext).
@@ -580,6 +568,23 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 	r.consumersActive = true
 	r.logger.Info().Msg("All consumers started successfully")
 	return nil
+}
+
+// warnSharedQueuesLocked warns of each queue more than one consumer is registered on, which
+// may be a duplicate declaration. It blocks nothing. The caller holds mu.
+func (r *Registry) warnSharedQueuesLocked() {
+	queueCounts := make(map[string]int)
+	for _, key := range r.consumerOrder {
+		queueCounts[key.Queue]++
+	}
+	for queue, count := range queueCounts {
+		if count > 1 {
+			r.logger.Warn().
+				Str("queue", queue).
+				Int("consumer_count", count).
+				Msg("Multiple consumers registered for same queue - may indicate duplicate declarations")
+		}
+	}
 }
 
 // rearmRedeclaring reopens topology repair on a registry that declared and was

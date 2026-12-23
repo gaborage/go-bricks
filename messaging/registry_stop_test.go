@@ -464,3 +464,23 @@ func TestStartConsumersCanceledMidSubscribeRunsNoHandler(t *testing.T) {
 	}
 	assert.Zero(t, handler.calls.Load(), "a canceled consumer handed a delivery to its handler")
 }
+
+// TestStartConsumersWarnsOfASharedQueue pins the diagnostic: one line for the queue with two
+// consumers, none for the queue with one.
+func TestStartConsumersWarnsOfASharedQueue(t *testing.T) {
+	log := newRecordingLogger()
+	registry := NewRegistry(&simpleMockAMQPClient{isReady: true}, log)
+	for _, key := range []consumerKey{
+		{Queue: testQueueName, Consumer: "first"},
+		{Queue: testQueueName, Consumer: "second"},
+		{Queue: testQueueName + "-single", Consumer: "third"},
+	} {
+		registry.RegisterConsumer(&ConsumerDeclaration{Queue: key.Queue, Consumer: key.Consumer})
+	}
+	require.NoError(t, registry.StartConsumers(context.Background()))
+	t.Cleanup(func() { registry.StopConsumers(context.Background()) })
+
+	line := log.Line(t, "Multiple consumers registered for same queue - may indicate duplicate declarations")
+	assert.Contains(t, line.Pairs, [2]string{"queue", testQueueName})
+	assert.Contains(t, line.Pairs, [2]string{"consumer_count", "2"})
+}
