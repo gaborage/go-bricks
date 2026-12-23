@@ -727,7 +727,7 @@ func (m *Manager) StopCleanup() {
 // is running or the window closed.
 // The join happens after consMu is released, so a handler reading ConsumerStates cannot
 // deadlock it. A setup pass in flight is stopped too and joined under the same window: it
-// leaves its key installed but stopped. Idempotent:
+// leaves its key installed but stopped, or free if it fails on its own. Idempotent:
 // Registry.StopConsumers guards on its active flag, so a subsequent Close (which also stops
 // consumers) is safe. Registry.StopConsumers also halts topology repair, outside its active-flag
 // guard so a publisher-only registry stops too. Unlike Close it does not mark the manager closed

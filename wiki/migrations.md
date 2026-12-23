@@ -19404,7 +19404,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - apply: guard the factory's or the source's shared state with a mutex, or make it per call (a).
   Match the shutdown case with `errors.Is(err, messaging.ErrManagerClosed)` instead of reporting a
   failed setup (b). Pass `StartConsumers` a context that lives as long as the consumers should, and
-  treat its error after that context ended as a stop (c).
+  once that context has ended treat only an error that matches it, `errors.Is(err, ctx.Err())`, as
+  a stop; any other is a failed start (c).
 - verify: `go test -race ./...` with a test that calls the factory or `BrokerURL` for two tenants
   at once  # no race reported
 - ref: [ADR-202](adr_202_per_key_consumer_setup.md) · `messaging/manager.go` (`beginSetup`,
