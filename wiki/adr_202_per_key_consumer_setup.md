@@ -34,9 +34,9 @@ installed into a manager that `Close` has drained; and no consumer left running 
    hash. A pass that finds the manager closed stops and joins its own consumers, closes its client
    and returns `ErrManagerClosed`.
 4. **A pass in flight is registered with the manager**, so a stop can reach consumers that no map
-   holds yet. `StopConsumers` and `Close` cancel it and join it under the same window as the
-   installed consumers: 5s, or the caller's deadline when that is earlier. A pass stopped before it
-   subscribed never subscribes.
+   holds yet. `StopConsumers` and `Close` cancel its consumers and join it under the same window as
+   the installed consumers: 5s, or the caller's deadline when that is earlier. A stopped pass opens
+   no further subscription. The stop does not cancel the pass's readiness wait or its declares.
 5. **After `StopConsumers` the key is installed but stopped**, exactly as a key installed earlier, so
    a later `EnsureConsumers` does not dial again while the service drains.
 6. **A pooled publisher's new channel waits for its own key's setup.** Its repair pass needs the
@@ -60,6 +60,6 @@ installed into a manager that `Close` has drained; and no consumer left running 
 - `StopConsumers` and `Close` can return while a setup is still blocked in a broker call. They log
   one WARN, and the pass stops itself and, after a `Close`, closes its client once the call returns.
   Before, they waited for the broker with no bound of their own.
-- **Known limit:** a shutdown runs both, so a setup that outlives the stop costs `Close` a second
-  window of at most 5s. The rule that `Close` does not wait again on what a stop gave up on covers
-  supervisors only.
+- **Known limit:** a stop does not cut short a pass still waiting for its broker to become ready, and
+  a shutdown runs both, so a setup that outlives the stop costs `Close` a second window of at most
+  5s. The rule that `Close` does not wait again on what a stop gave up on covers supervisors only.

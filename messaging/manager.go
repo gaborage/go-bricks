@@ -445,6 +445,10 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 	unlink := context.AfterFunc(stopCtx, cancelConsumers)
 	defer unlink()
 	if err := registry.StartConsumers(consumerCtx); err != nil {
+		if stopCtx.Err() != nil {
+			// The stop ended the start: the key is stopped, not failed.
+			return m.installConsumers(stopCtx, entry, declHash, &owned)
+		}
 		m.closeClientOnRollback(client, key, "start_consumers")
 		return fmt.Errorf("failed to start messaging consumers: %w", err)
 	}

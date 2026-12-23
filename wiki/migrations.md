@@ -19387,7 +19387,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   clients were built one at a time, and every other tenant's first setup waited for the one
   running, up to 45s or more on a slow broker.
 - after: a setup excludes its own key only. `StopConsumers` and `Close` no longer wait for one to
-  finish: they cancel it and join it for at most 5s, and an `EnsureConsumers` that `Close` overtakes
+  finish: they cancel its consumers and join it for at most 5s, and an `EnsureConsumers` that `Close` overtakes
   returns the existing `messaging.ErrManagerClosed`, where it returned nil.
 - apply: guard the factory's or the source's shared state with a mutex, or make it per call.
 - verify: `go test -race ./...` with a test that calls the factory or `BrokerURL` for two tenants

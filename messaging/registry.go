@@ -492,7 +492,8 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 //
 // ctx contributes its tenant and its cancellation to the consumers, and nothing
 // else: every delivery's context starts from a root of the registry's own, so no
-// other value of ctx reaches a handler (ADR-198).
+// other value of ctx reaches a handler (ADR-198). If ctx ends before every
+// consumer has subscribed, no further one does and the start returns its error.
 func (r *Registry) StartConsumers(ctx context.Context) error {
 	r.rearmRedeclaring()
 
@@ -555,6 +556,13 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 				Str("event_type", consumer.EventType).
 				Msg("Consumer has no handler, skipping (documentation only)")
 			continue
+		}
+
+		// Checked here because the client's subscribe ignores its context: a stop that
+		// lands during one subscription must not open the next.
+		if err := ctx.Err(); err != nil {
+			r.cancelConsumers()
+			return fmt.Errorf("consumer start canceled before queue %s: %w", consumer.Queue, err)
 		}
 
 		r.logger.Info().

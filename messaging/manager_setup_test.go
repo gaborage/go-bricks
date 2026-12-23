@@ -58,6 +58,11 @@ func newBlockedSetup(t *testing.T, parkAt string) *blockedSetup {
 		result: make(chan error, 1),
 		log:    newRecordingLogger(),
 	}
+	b.decls.RegisterConsumer(&ConsumerDeclaration{
+		Queue:    testQueue,
+		Consumer: testConsumer + "-second",
+		Handler:  &mockMessageHandler{},
+	})
 	b.manager = NewMessagingManager(
 		&stubMessagingSource{urls: map[string]string{tenant1ID: amqpURLTenant1, tenant2ID: amqpURLTenant2}},
 		b.log,
@@ -172,7 +177,7 @@ func TestManagerSetupRunsOncePerKey(t *testing.T) {
 	require.NoError(t, followerErr)
 	assert.True(t, setUpAtReturn, "the second caller returned before the setup it shares had finished")
 	assert.Equal(t, int32(1), b.dials.Load(), "the key was dialed more than once")
-	assert.Equal(t, 1, b.client.consumerCount())
+	assert.Equal(t, 2, b.client.consumerCount())
 	assert.NotNil(t, b.manager.registryFor(tenant1ID))
 	assert.True(t, b.manager.consumersReplayed(tenant1ID, b.decls.Hash()))
 }
@@ -285,6 +290,7 @@ func TestManagerStopReachesASetupInFlight(t *testing.T) {
 					require.ErrorIs(t, <-b.result, tt.wantErr)
 					require.ErrorIs(t, <-follower, tt.wantErr)
 					<-stopped
+					require.ErrorIs(t, b.ensure(), tt.wantErr)
 					assert.Equal(t, wantSubscribed, b.client.consumerCount())
 					assert.Equal(t, int32(1), b.dials.Load(), "a caller arriving during the stop started a second pass")
 				})
@@ -319,7 +325,7 @@ func TestManagerSetupLearnsOfCloseAtInstall(t *testing.T) {
 	b.gate.Release()
 
 	require.ErrorIs(t, <-b.result, ErrManagerClosed)
-	assert.Equal(t, 1, b.client.consumerCount())
+	assert.Equal(t, 2, b.client.consumerCount())
 	assert.False(t, b.client.IsReady())
 	assert.Empty(t, b.manager.consumers)
 }
