@@ -8,7 +8,9 @@
 > runtime, the registry's client backs off between the channels that verify it, so its return is
 > noticed at most `messaging.reconnect.maxdelay` later. A redeclare pass now verifies external
 > exchanges after everything this service owns, so a refused one holds back only later external
-> exchanges and the bindings that need an exchange this service does not own, not its queues.
+> exchanges and the bindings that need an exchange this service does not own or a queue this registry
+> does not declare, not its queues. The passage below that has exchanges run before bindings, and a
+> step refused forever leave queues undeclared, describes the order before this amendment.
 
 ## Context
 

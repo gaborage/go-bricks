@@ -84,8 +84,8 @@ the client's re-open was paced when it was not.
 - **A redeclare pass declares what this service owns first.** A pass ends at its first refusal, so
   its order decides what a missing external exchange holds back. The order is fixed: owned exchanges,
   queues and the bindings between them, then external exchanges, then every other binding; exchanges
-  and queues by name, bindings in registration order. Only what needs an exchange this service does
-  not own waits for a missing one. Every exchange used to come before any queue, so a missing one
+  and queues by name, bindings in registration order. Only a binding that needs an exchange this
+  service does not own, or a queue this registry does not declare, waits for a missing one. Every exchange used to come before any queue, so a missing one
   kept every queue from being restored. A queue the broker lost, an auto-delete queue included, is
   now re-created during the outage and bound to owned exchanges. Its consumers subscribe only after a
   pass gets past the external exchanges, so it collects messages until then, however long that is,
