@@ -1434,8 +1434,8 @@ func (c *AMQPClientImpl) waitUnlessClosed(d time.Duration) bool {
 }
 
 // effectiveReconnectBase is the reconnect backoff base with its default
-// applied. It is also the stability window of waitBeforeRedial, so the two
-// cannot drift.
+// applied. It is also the stability window of waitBeforeRedial and of
+// reopenBackoff, so the three cannot drift.
 func effectiveReconnectBase(d time.Duration) time.Duration {
 	if d <= 0 {
 		return defaultReconnectDelay

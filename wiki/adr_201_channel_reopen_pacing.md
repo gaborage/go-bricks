@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-23
-**Breaking:** silently. On the client a registry redeclares its topology through, a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once. No signature or config key moves.
+**Breaking:** silently; one silent-behavior atom, `[C76.9]` in [migrations.md](migrations.md). On the client a registry redeclares its topology through, a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once. No signature or config key moves.
 **Issue:** #1851
 **Related:** [ADR-113](adr_113_amqp_topology_redeclare_on_reconnect.md) (the redeclare pass; amended here) · [ADR-119](adr_119_external_exchange_passive_verification.md) (external exchanges; amended here)
 

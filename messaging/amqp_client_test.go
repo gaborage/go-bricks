@@ -4448,6 +4448,20 @@ func newUnmarkedReopenHarness(t *testing.T, channels ...*fakeChannel) (*redialHa
 	return h, conn
 }
 
+// pacedReopenValues returns one field of every paced re-open line the client logged, in
+// order, and nil when it logged none.
+func pacedReopenValues(log *recordingLogger, field string) []string {
+	lines := log.Matching(pacedReopenMsg)
+	if len(lines) == 0 {
+		return nil
+	}
+	values := make([]string, 0, len(lines))
+	for _, line := range lines {
+		values = append(values, line.Values(field)...)
+	}
+	return values
+}
+
 func TestHandleReInitStabilityWindowBoundary(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -4470,11 +4484,7 @@ func TestHandleReInitStabilityWindowBoundary(t *testing.T) {
 				synctest.Wait()
 
 				assert.Equal(t, tc.opened, conn.channelsOpened())
-				var uptimes []string
-				for _, line := range h.log.Matching(pacedReopenMsg) {
-					uptimes = append(uptimes, line.Values("uptime")...)
-				}
-				assert.Equal(t, tc.pacedUptime, uptimes)
+				assert.Equal(t, tc.pacedUptime, pacedReopenValues(h.log, "uptime"))
 				assert.Equal(t, tc.opened == 2, h.c.IsReady(), "the client is not ready while it waits")
 			})
 		})
@@ -4531,11 +4541,7 @@ func TestHandleReInitHealthyChannelResetsTheLadder(t *testing.T) {
 			waitNextChannel(t, h, uint64(i+2))
 		}
 
-		var attempts []string
-		for _, line := range h.log.Matching(pacedReopenMsg) {
-			attempts = append(attempts, line.Values("attempt")...)
-		}
-		assert.Equal(t, []string{"1", "2", "1"}, attempts)
+		assert.Equal(t, []string{"1", "2", "1"}, pacedReopenValues(h.log, "attempt"))
 		assert.Equal(t, 1, h.dialCount(), "a channel close must not redial")
 	})
 }

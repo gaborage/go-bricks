@@ -690,7 +690,7 @@ type StreamsOffsetStoreConfig struct {
 
 // ReconnectConfig holds AMQP reconnection settings.
 // Production-safe defaults are applied automatically:
-//   - Delay: 5s (reconnect backoff base and stability window of connections and of the consumers' channel)
+//   - Delay: 5s (reconnect backoff base and stability window of connections and of the registry client's channel)
 //   - ReinitDelay: 2s (delay after a channel that failed to open)
 //   - ResendDelay: 5s (delay before retrying failed publishes)
 //   - ConnectionTimeout: 30s (per-publish broker ACK/NACK confirmation wait)
@@ -702,7 +702,7 @@ type ReconnectConfig struct {
 	// rather than a minimum spacing. A redial after a connection that stayed up
 	// at least Delay waits U[0, Delay); after a dial failure or a connection that
 	// closed sooner, the wait climbs from up to 2*Delay toward MaxDelay. On the
-	// consumers' client a channel that closed sooner climbs the same way before it
+	// registry's client a channel that closed sooner climbs the same way before it
 	// is re-opened; one that stayed open at least Delay, and any channel of a
 	// publisher client, is re-opened at once.
 	// Default: 5s. Set higher for unstable networks.
@@ -735,7 +735,7 @@ type ReconnectConfig struct {
 	MaxPublishAttempts int `koanf:"maxpublishattempts" json:"maxpublishattempts" yaml:"maxpublishattempts" toml:"maxpublishattempts" mapstructure:"maxpublishattempts"`
 
 	// MaxDelay caps the reconnect backoff: the dial-failure ladder and the
-	// ladders of connections, and of the consumers' channel, that close within
+	// ladders of connections, and of the registry client's channel, that close within
 	// Delay of opening.
 	// Default: 60s. Prevents unbounded delays during prolonged outages.
 	MaxDelay time.Duration `koanf:"maxdelay" json:"maxdelay" yaml:"maxdelay" toml:"maxdelay" mapstructure:"maxdelay"`
