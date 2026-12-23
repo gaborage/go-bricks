@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -26,7 +25,7 @@ import (
 )
 
 func main() {
-	engine := flag.String("engine", "", "mutation engine command prefix, e.g. '.tools/gremlins-v0.8.0/gremlins'")
+	engine := flag.String("engine", "", "mutation engine command prefix, e.g. '.tools/gremlins-<version>/gremlins'")
 	base := flag.String("base", "origin/main", "ref to compute merge-base against")
 	mergeDir := flag.String("merge", "", "merge mode: directory of per-package shard reports to aggregate (skips the diff gate)")
 	mergeOut := flag.String("out", "gremlins-report.json", "merge mode: output path for the aggregated report")
@@ -256,7 +255,7 @@ type gateRun struct {
 // mutateAll walks the changed packages, consulting the result cache before each
 // one and populating it only from a package whose changed lines came back
 // entirely clean. "Entirely" is the load-bearing word: a survivor fails the
-// gate, and so does an ERRORED mutant; a NOT COVERED or TIMED OUT mutant, a
+// gate, and so does an ERRORED mutant; a NOT COVERED or timed-out mutant, a
 // vacuous or all-timed-out package or one in which no mutant compiled would have
 // to be replayed for the report to stay honest — so none of them are stored, and
 // a hit therefore contributes nothing at all to the verdict. A package with no
@@ -591,13 +590,13 @@ func reportFailures(failures []mutantVerdict, hinted bool, out io.Writer) bool {
 // indeterminate, which the caller needs in order not to claim a clean sweep.
 func reportWarnings(warnings []mutantVerdict, out io.Writer) (timedOut int) {
 	for _, w := range warnings {
-		if w.Status == statusTimedOut {
-			timedOut++
-			fmt.Fprintf(out, "WARN timed out (indeterminate — the mutant may hang the code, or the ceiling was too tight): %s:%d %s\n",
-				displayPath(w.File), w.Line, w.Operator)
+		if w.Status == statusNotCovered {
+			fmt.Fprintf(out, "WARN not covered: %s:%d %s\n", displayPath(w.File), w.Line, w.Operator)
 			continue
 		}
-		fmt.Fprintf(out, "WARN not covered: %s:%d %s\n", displayPath(w.File), w.Line, w.Operator)
+		timedOut++
+		fmt.Fprintf(out, "WARN %s (indeterminate — the mutant may hang the code, or the ceiling was too tight): %s:%d %s\n",
+			w.Status, displayPath(w.File), w.Line, w.Operator)
 	}
 	return timedOut
 }
@@ -613,7 +612,7 @@ func pkgVerdict(pkg string, t reportTally, out io.Writer) pkgClass {
 	case pkgNoViable:
 		fmt.Fprintf(out, "WARN %s: no mutant on the changed lines compiled (%d NOT VIABLE) — nothing was decided\n", displayPath(pkg), t.notViable)
 	case pkgTimedOut:
-		fmt.Fprintf(out, "WARN %s: no mutant on the changed lines was decided (%d TIMED OUT)\n", displayPath(pkg), t.timedOut)
+		fmt.Fprintf(out, "WARN %s: no mutant on the changed lines was decided (%d timed out)\n", displayPath(pkg), t.timedOut)
 	}
 	return class
 }
@@ -638,19 +637,15 @@ func stopSignals(hupIgnored bool) []os.Signal {
 	return signals
 }
 
-// errMissingReport marks a report file the engine exited zero without writing.
-// It is deliberately distinct from fs.ErrNotExist: an unavailable engine binary
-// also fails with a chain wrapping ENOENT, and that must stay fatal.
-var errMissingReport = errors.New("engine exited zero without writing a report")
-
 // runEngine invokes gremlins for pkg and returns the report it wrote. extra
 // carries the engine flags (--diff, the timeout flags, the worker count).
 // A non-zero exit whose report holds no KILLED or LIVED mutant but at least one
-// TIMED OUT, ERRORED or NOT VIABLE one is gremlins' "no verdict" exit (19 from
+// timed-out, ERRORED or NOT VIABLE one is gremlins' "no verdict" exit (19 from
 // v0.8.0); the report is returned for judging. This keys on the report, not the
 // exit status, which `go run` flattens to 1 when it wraps the engine. Only
 // an engine that ran and exited counts: a failure to start stays fatal whatever
-// file sits at reportPath.
+// file sits at reportPath. A zero exit without a report is fatal too: from
+// v0.9.0 the engine writes one even for a package with no mutants.
 func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string, extra []string, out io.Writer) ([]byte, error) {
 	args := slices.Concat(engineArgs, []string{"unleash"}, extra, []string{"--output", reportPath, pkg})
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...) // #nosec G204 -- dev tool; engine comes from the Makefile pin, not user input
@@ -686,9 +681,6 @@ func runEngine(ctx context.Context, engineArgs []string, pkg, reportPath string,
 		return nil, fmt.Errorf("engine failed for %s: %w", displayPath(pkg), runErr)
 	}
 	if readErr != nil {
-		if errors.Is(readErr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("no report for %s: %w", displayPath(pkg), errMissingReport)
-		}
 		return nil, fmt.Errorf("no report for %s: %w", displayPath(pkg), readErr)
 	}
 	return reportJSON, nil
@@ -704,24 +696,15 @@ type pkgRun struct {
 
 // mutatePackage makes one engine run, which --diff in flags narrows to the
 // mutants on the branch's changed lines; the rest come back SKIPPED. ran is
-// false when the engine wrote no report, or when no mutant landed on the
-// package's own changed lines and none ran in its subpackages; such a package
-// costs no cooldown and is cached as a clean pass. One whose run executed only
+// false when the engine failed, or when no mutant landed on the package's own
+// changed lines and none ran in its subpackages; the latter costs no cooldown
+// and is cached as a clean pass. One whose run executed only
 // subpackage mutants, which their own packages judge, records a clean pass and
 // costs a cooldown.
 func mutatePackage(ctx context.Context, engineArgs []string, pkg, reportDir string, changed map[string][]lineRange, flags []string, out io.Writer) (pkgRun, error) {
 	fmt.Fprintf(out, "mutatediff: mutating %s\n", displayPath(pkg))
 	reportJSON, err := runEngine(ctx, engineArgs, pkg, reportPathFor(pkg, reportDir), flags, out)
 	if err != nil {
-		// A missing report after a zero exit is gremlins' shape for a package with
-		// no mutatable statements (e.g. constants-only): it prints "No mutants in
-		// scope: nothing was tested." and writes nothing. runEngine tags exactly that case with
-		// errMissingReport; every other failure — including an engine binary whose
-		// own error chain wraps ENOENT — stays fatal.
-		if errors.Is(err, errMissingReport) {
-			fmt.Fprintf(out, "mutatediff: %s produced no report (no mutatable statements), skipping\n", displayPath(pkg))
-			return pkgRun{}, nil
-		}
 		return pkgRun{}, err
 	}
 	rep, err := parseReport(reportJSON)

@@ -602,7 +602,7 @@ and applies this policy to mutants that land on changed lines:
 | `LIVED` | **fail** (exit 1) | A mutant on a line you wrote survived your tests |
 | `ERRORED` | **fail** (exit 1) | The engine could not run the mutant's tests to a verdict; its stderr names the cause |
 | `NOT COVERED` | warn | Coverage is SonarCloud's gate; no double-gating |
-| `TIMED OUT` | warn | Indeterminate — see the timeout ceiling below |
+| `TIMED OUT`, `RUN TIMED OUT` | warn | Indeterminate — see the timeout ceiling below |
 | `KILLED` | pass | |
 | `SKIPPED` | **fail** (exit 2) | A `//nomutant` directive suppresses it, the engine was interrupted, or its diff disagrees with the gate's (a `diff.external` in git config does this) |
 
@@ -633,7 +633,7 @@ of mutants instead of 616. The gate still judges only the lines of its own
 `merge-base..HEAD` diff (`changedMutants`) and ignores anything else the engine
 decided, including when it classes a package as all-timed-out or no-viable.
 gremlins prints `Warning: --diff without --fail-on …` on every narrowed run;
-the wrapper judges `TIMED OUT` and `ERRORED` itself, so the warning does not
+the wrapper judges timeouts and `ERRORED` itself, so the warning does not
 apply. The engine also mutates a package's subpackages, but the gate judges a
 changed file only in its own directory's package run, so no mutant is judged
 twice. When no mutant lands on a package's own changed lines it **passes** —
@@ -743,7 +743,7 @@ doing work twice:
 
 - **PASS only, and only a *fully* clean pass.** A surviving mutant is never
   stored, nor is an `ERRORED` one — and neither is a `NOT COVERED` or
-  `TIMED OUT` one, a vacuous package, or a package in which no mutant on the
+  timed-out one, a vacuous package, or a package in which no mutant on the
   changed lines was decided and at least one timed out, or none compiled. A package with no mutant on a changed line is stored:
   that is read from the report's full enumeration, so it is a clean pass.
   A timeout is indeterminate and load-dependent, so freezing one into
@@ -790,32 +790,32 @@ dependency-closure rule doing its job, not a cache miss to debug.
 
 ### Timeout ceiling
 
-gremlins derives each mutant's wall-clock ceiling from the suite time its
-coverage pass measured, and enforces it with a hard deadline that must cover
-the mutant's whole `go test` invocation — **compiling and linking the mutated
-binary, then running the suite**. Scaled from the suite alone, that ceiling
-lands below what one mutant of a fast suite costs, and every mutant reports
-`TIMED OUT` without ever being evaluated.
+gremlins derives a timeout for each mutant's tests from the time its package's
+suite took in the coverage pass. Too tight a timeout ends mutants without
+evaluating them. A mutant whose tests started and outran it is `RUN TIMED OUT`.
+Building the mutated test binary is not charged to it: the engine allows the
+build 2 minutes on top (`--compile-allowance`, left at its default), and a mutant
+still running when both are spent is `TIMED OUT`.
 
-That status is excluded from both of gremlins' published metrics
+Both statuses are excluded from both of gremlins' published metrics
 (`efficacy = KILLED/(KILLED+LIVED)`, `coverage = (KILLED+LIVED)/(KILLED+LIVED+NOT COVERED)`),
 so the failure is invisible in the score. The first nightly baseline
 (run `30423362023`) published a clean 86.2% efficacy over a run in which 38% of
 mutants never produced a verdict — `observability` alone produced 241 timeouts
-and zero verdicts. That is why the ceiling has a floor, and why a package with no
+and zero verdicts, on an engine that still charged the build to the ceiling. That is why the ceiling has a floor, and why a package with no
 `KILLED` or `LIVED` mutant never passes silently: it fails when one `ERRORED`,
 and when at least one timed out, or none compiled, it warns, is never cached,
 and the run does not end on the clean-sweep line.
 
-The rule, from gremlins v0.8.0, whose coverage pass runs with `-count=1` and so
-times the real suite: the engine computes `max(suite, 1s) × coefficient`, raises
-it to `--timeout-min`, and caps it at `--timeout-max` when set. Both make targets
-pass coefficient 3 and a 30s floor, so a mutant's ceiling is
-`max(3 × max(suite, 1s), 30s)` — at least `suite + 20s` for every suite, which is
-the headroom the build needs. `MUTATE_CEILING_FLOOR` raises the floor (a
-`time.ParseDuration` string with a unit, such as `45s`); it cannot lower it,
-because below 30s the headroom is gone, so a value below 30s or without a unit
-stops the run. The flags live in `scripts/mutatediff/timeout.go`;
+The rule: the engine computes `max(suite, 1s) × coefficient`, raises it to
+`--timeout-min` (which also replaces the engine's own 60s per-package floor), and
+caps it at `--timeout-max` when set. The coverage pass runs with `-count=1`, so
+it times the real suite. Both make targets pass coefficient 3 and a 30s floor, so
+a mutant's ceiling is `max(3 × max(suite, 1s), 30s)`. The floor covers mutants of
+a fast suite that wait on a fixed delay before a test fails them.
+`MUTATE_CEILING_FLOOR` raises it (a `time.ParseDuration` string with a unit, such
+as `45s`); it cannot lower it, so a value below 30s or without a unit stops the run.
+The flags live in `scripts/mutatediff/timeout.go`;
 `mutatediff -timeout-args` prints them so the baseline loop shares one
 implementation; `.gremlins.yaml` carries no timeout keys, so a bare
 `gremlins unleash` runs with the engine's own defaults. From v0.8.0 the engine
@@ -856,8 +856,8 @@ single 20s `TestNewProviderEnvironmentAwareBatchTimeout` sets the price for all
 268 of its mutants. Speeding up the slowest tests is the lever, not raising the
 ceiling.
 
-A `TIMED OUT` mutant warns rather than passing silently: a mutant that hangs the
-code really is caught by the suite, so it should not block a push, but it carries
+A `TIMED OUT` or `RUN TIMED OUT` mutant warns rather than passing silently: a
+mutant that hangs the code really is caught by the suite, so it should not block a push, but it carries
 no verdict and must stay visible. A run with outstanding timeouts does not report
 "all mutants killed".
 
@@ -871,19 +871,27 @@ From v0.8.0 the engine also skips every file the default build does not compile
 (another platform's `_windows.go`, a `//go:build` tag the gate does not set): a
 change confined to such a file yields no mutants and reads as "no mutants on
 changed lines", so the file's own platform tests are its only net.
+From v0.9.0 the engine tests mutants outside function bodies in any package with
+tests: an arithmetic constant such as `const grace = 500 * time.Millisecond` is
+`LIVED`, which fails the gate, when no test depends on its value, where it used to
+be `NOT COVERED`. Assert the value in a test; no setting turns this off.
 Engine version is pinned via `GREMLINS_VERSION` in the Makefile;
-runtime knobs live in `.gremlins.yaml`. The nightly `Mutation Baseline`
+runtime knobs live in `.gremlins.yaml`, which turns off two engine defaults.
+Test selection (on since v0.10.0) would judge a mutant by the mapped tests alone,
+not the whole suite. `invert-logical`, `invert-assignments`, `invert-bwassign`
+and `remove-self-assignments` (on since v0.9.0) would widen the gate, so no `&&`
+or `||` is mutated. The nightly `Mutation Baseline`
 workflow runs every package except `scripts/`, for which the job has no time
 budget left (the gate still judges it), in advisory mode (one engine process
 per package, so a crashed engine process only loses that package's shard; the artifact
 carries the raw per-package shards alongside the merged report, so even a
 failed merge keeps the run's data) and publishes overall efficacy
 plus a table of files with LIVED / NOT COVERED findings (first 50 rows) to the
-job summary; the JSON artifact is the complete record. The engine has no
-top-level counter for undecided mutants, so the merge tallies them from the
-per-mutant statuses: the merged report adds `mutants_timed_out`,
+job summary; the JSON artifact is the complete record. The merge tallies undecided mutants
+from the per-mutant statuses, with the gate's own classes: the merged report adds `mutants_timed_out`,
 `mutants_errored` and `shards_without_verdict` (packages with no KILLED or
-LIVED mutant but at least one TIMED OUT, ERRORED or NOT VIABLE one). It also
+LIVED mutant but at least one timed-out, ERRORED or NOT VIABLE one). `mutants_timed_out`
+sums `TIMED OUT` and `RUN TIMED OUT`. It also
 carries `mutants_not_viable`, summed from the engine's own counter, which
 explains a package without a verdict whose mutants all failed to compile, and
 `shards_skipped`, the per-package reports the merge skipped. The

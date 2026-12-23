@@ -1,6 +1,20 @@
 unleash:
   workers: 4
+  # The engine's default (true since v0.10.0) runs only the tests its map says
+  # reach the mutated line. The gate judges each mutant by the whole suite.
+  test-selection: false
   # The make targets pass the per-mutant timeout flags explicitly
   # (scripts/mutatediff/timeout.go), so a bare `gremlins unleash` runs with the
   # engine's own timeout defaults. Only known keys are allowed here: from v0.8.0
   # an unknown key fails the run.
+# On by default since v0.9.0. Off so the engine bump keeps the gate's mutator set;
+# turning one on makes the gate stricter and moves the nightly score.
+mutants:
+  invert-logical:
+    enabled: false
+  invert-assignments:
+    enabled: false
+  invert-bwassign:
+    enabled: false
+  remove-self-assignments:
+    enabled: false

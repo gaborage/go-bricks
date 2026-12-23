@@ -35,9 +35,12 @@ const (
 	statusLived      = "LIVED"
 	statusNotCovered = "NOT COVERED"
 	statusTimedOut   = "TIMED OUT"
-	statusErrored    = "ERRORED"
-	statusNotViable  = "NOT VIABLE"
-	statusSkipped    = "SKIPPED"
+	// statusRunTimedOut is a mutant whose tests started and outran their timeout;
+	// statusTimedOut also covers a build that never ended.
+	statusRunTimedOut = "RUN TIMED OUT"
+	statusErrored     = "ERRORED"
+	statusNotViable   = "NOT VIABLE"
+	statusSkipped     = "SKIPPED"
 )
 
 func parseReport(reportJSON []byte) (gremlinsReport, error) {
@@ -71,7 +74,7 @@ func changedMutants(rep gremlinsReport, pkgDir string, changed map[string][]line
 }
 
 // classify buckets the selected mutants: LIVED and ERRORED fail the gate; NOT
-// COVERED warns (SonarCloud owns coverage) and so does TIMED OUT, which is
+// COVERED warns (SonarCloud owns coverage) and so do both timeouts, which are
 // indeterminate rather than clean — see timeout.go for why the engine reports it
 // for reasons that have nothing to do with the mutant. ERRORED blocks because the
 // mutant was never judged, and gremlins v0.5.1 reported the same
@@ -86,7 +89,7 @@ func classify(ms []mutantVerdict) (failures, warnings []mutantVerdict, err error
 		switch v.Status {
 		case statusLived, statusErrored:
 			failures = append(failures, v)
-		case statusNotCovered, statusTimedOut:
+		case statusNotCovered, statusTimedOut, statusRunTimedOut:
 			warnings = append(warnings, v)
 		case statusKilled, statusNotViable:
 			// pass: died or didn't compile
@@ -199,7 +202,7 @@ func (t reportTally) with(status string) reportTally {
 	switch status {
 	case statusKilled, statusLived:
 		t.decided++
-	case statusTimedOut:
+	case statusTimedOut, statusRunTimedOut:
 		t.timedOut++
 	case statusErrored:
 		t.errored++
@@ -210,7 +213,7 @@ func (t reportTally) with(status string) reportTally {
 }
 
 // noVerdict reports whether a report holds no KILLED or LIVED mutant and at
-// least one TIMED OUT, ERRORED or NOT VIABLE one — the report shape behind
+// least one timed out, ERRORED or NOT VIABLE one — the report shape behind
 // gremlins' non-zero "no verdict" exit. An unparsable report is false.
 func noVerdict(reportJSON []byte) bool {
 	t, err := tallyReport(reportJSON)

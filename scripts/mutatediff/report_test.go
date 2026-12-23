@@ -274,12 +274,12 @@ func appReport(statuses ...string) string {
 }
 
 func TestTallyReportCountsEachStatus(t *testing.T) {
-	got, err := tallyReport([]byte(reportOf(statusKilled, statusLived, statusTimedOut, statusErrored, statusErrored,
+	got, err := tallyReport([]byte(reportOf(statusKilled, statusLived, statusTimedOut, statusRunTimedOut, statusErrored, statusErrored,
 		statusNotViable, statusNotViable, statusNotViable, statusNotCovered, statusSkipped, statusSkipped)))
 	if err != nil {
 		t.Fatalf("tallyReport: %v", err)
 	}
-	want := reportTally{decided: 2, timedOut: 1, errored: 2, notViable: 3}
+	want := reportTally{decided: 2, timedOut: 2, errored: 2, notViable: 3}
 	if got != want {
 		t.Errorf("tally = %+v, want %+v", got, want)
 	}
@@ -318,6 +318,7 @@ func TestNoVerdictMatchesOnlyVerdictlessReports(t *testing.T) {
 		want   bool
 	}{
 		{name: "all_timed_out", report: reportOf(statusTimedOut), want: true},
+		{name: "all_run_timed_out", report: reportOf(statusRunTimedOut), want: true},
 		{name: "all_errored", report: reportOf(statusErrored), want: true},
 		{name: "all_not_viable", report: reportOf(statusNotViable), want: true},
 		{name: "killed_present", report: reportOf(statusTimedOut, statusKilled), want: false},

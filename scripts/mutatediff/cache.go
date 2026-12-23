@@ -27,7 +27,7 @@ import (
 // wrong only in the direction of doing work twice.
 //
 //  1. PASS only, and only a *fully* clean pass. A survivor or an ERRORED mutant
-//     is never stored, and neither is a NOT COVERED or TIMED OUT mutant, a
+//     is never stored, and neither is a NOT COVERED or timed-out mutant, a
 //     vacuous package, or one in which no mutant compiled. A
 //     timeout is indeterminate and load-dependent (timeout.go), so caching one
 //     would let a laptop under thermal load mint a permanent pass for a mutant

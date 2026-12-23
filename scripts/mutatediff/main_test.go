@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,13 +39,13 @@ func TestReportWarningsDistinguishesTimeoutsFromUncovered(t *testing.T) {
 	got := reportWarnings([]mutantVerdict{
 		{File: "observability/logs.go", Line: 27, Operator: "CONDITIONALS_NEGATION", Status: statusTimedOut},
 		{File: "observability/logs.go", Line: 33, Operator: "ARITHMETIC_BASE", Status: statusNotCovered},
-		{File: "messaging/client.go", Line: 91, Operator: "CONDITIONALS_BOUNDARY", Status: statusTimedOut},
+		{File: "messaging/client.go", Line: 91, Operator: "CONDITIONALS_BOUNDARY", Status: statusRunTimedOut},
 	}, &buf)
 	if got != 2 {
 		t.Errorf("timedOut = %d, want 2", got)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "WARN timed out") || !strings.Contains(out, "indeterminate") {
+	if !strings.Contains(out, "WARN TIMED OUT (") || !strings.Contains(out, "WARN RUN TIMED OUT (") || !strings.Contains(out, "indeterminate") {
 		t.Errorf("timeouts must read as indeterminate, got: %s", out)
 	}
 	if !strings.Contains(out, "WARN not covered: observability/logs.go:33") {
@@ -263,7 +262,7 @@ func TestPkgVerdictClassifiesTheJudgedMutants(t *testing.T) {
 			name:      "timed_out",
 			judged:    []string{statusTimedOut, statusNotCovered, statusNotViable},
 			wantClass: pkgTimedOut,
-			wantLog:   "WARN ./pkg: no mutant on the changed lines was decided (1 TIMED OUT)\n",
+			wantLog:   "WARN ./pkg: no mutant on the changed lines was decided (1 timed out)\n",
 		},
 		{name: "judged", judged: []string{statusKilled, statusNotViable}, wantClass: pkgJudged},
 		{name: "nothing_judged", wantClass: pkgJudged},
@@ -374,29 +373,41 @@ func TestRunNoOpDiffLeavesEnvironmentAlone(t *testing.T) {
 	}
 }
 
-// TestMutatePackageSkipsWhenEngineWritesNoReport pins the constants-only
-// package case: gremlins exits 0 without writing a report when a package has
-// no mutatable statements, and the gate must skip it rather than abort the
-// whole run. `true` reproduces that shape — zero exit, no report file.
-func TestMutatePackageSkipsWhenEngineWritesNoReport(t *testing.T) {
+// TestMutatePackageFailsWithoutAReport: from v0.9.0 the engine writes a report
+// for every run, so a zero exit without one tested nothing and must not pass.
+// `true` reproduces that shape.
+func TestMutatePackageFailsWithoutAReport(t *testing.T) {
 	var buf bytes.Buffer
 	res, err := mutatePackage(t.Context(), []string{"true"}, "./internal/testutil",
 		t.TempDir(), map[string][]lineRange{}, engineFlags(defaultCeilingFloor, 1, testMergeBase), &buf)
-	if err != nil {
-		t.Fatalf("want nil error for a zero-exit engine with no report, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "no report for ./internal/testutil") {
+		t.Fatalf("err = %v, want a missing-report failure", err)
 	}
 	if res.ran {
 		t.Error("ran = true, want false when no mutants were executed")
 	}
-	if !strings.Contains(buf.String(), "./internal/testutil produced no report (no mutatable statements), skipping") {
-		t.Errorf("skip reason not reported, output: %q", buf.String())
+}
+
+// TestMutatePackageSkipsAnEmptyReport pins the engine's report for a package
+// with no mutants, such as a constants-only one.
+func TestMutatePackageSkipsAnEmptyReport(t *testing.T) {
+	t.Setenv(helperReportEnv, `{"schema_version":1,"mutants_total":0,"files":[]}`)
+	var buf bytes.Buffer
+	res, err := mutatePackage(t.Context(), helperEngine(t, "touch"), "./internal/testutil",
+		t.TempDir(), map[string][]lineRange{}, engineFlags(defaultCeilingFloor, 1, testMergeBase), &buf)
+	if err != nil {
+		t.Fatalf("mutatePackage: %v", err)
+	}
+	if res.ran {
+		t.Error("ran = true, want false when no mutants were executed")
+	}
+	if !strings.Contains(buf.String(), "./internal/testutil has no mutants on changed lines, skipping") {
+		t.Errorf("skip not reported, output: %q", buf.String())
 	}
 }
 
-// TestMutatePackageUnavailableEngineStaysFatal pins the boundary of the skip:
-// an engine binary that does not exist fails with an error chain wrapping
-// fs.ErrNotExist (ENOENT), which must NOT be mistaken for the missing-report
-// zero-mutants case — a gate whose engine cannot start has verified nothing.
+// TestMutatePackageUnavailableEngineStaysFatal: a gate whose engine cannot start
+// has verified nothing.
 func TestMutatePackageUnavailableEngineStaysFatal(t *testing.T) {
 	var buf bytes.Buffer
 	missing := filepath.Join(t.TempDir(), "no-such-engine")
@@ -472,9 +483,6 @@ func TestRunEngineNonZeroExitStaysFatal(t *testing.T) {
 			_, err := runEngine(t.Context(), []string{"false"}, "./pkg", reportPath, nil, &buf)
 			if err == nil || !strings.Contains(err.Error(), "engine failed") {
 				t.Fatalf("err = %v, want an engine failure", err)
-			}
-			if errors.Is(err, errMissingReport) {
-				t.Errorf("non-zero exit tagged errMissingReport, which mutatePackage treats as a skip: %v", err)
 			}
 		})
 	}
@@ -609,7 +617,7 @@ func TestReportVerdictOfAnIncompleteRunNeverCloses(t *testing.T) {
 func TestFakeEngineRejectsAnUnknownMode(t *testing.T) {
 	var buf bytes.Buffer
 	_, err := runEngine(t.Context(), helperEngine(t, "no-such-mode"), "./pkg", filepath.Join(t.TempDir(), "r.json"), nil, &buf)
-	if err == nil || errors.Is(err, errMissingReport) {
+	if err == nil || !strings.Contains(err.Error(), "engine failed") {
 		t.Errorf("err = %v, want an engine failure", err)
 	}
 }
@@ -725,9 +733,18 @@ func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 			name:   "every_mutant_timed_out",
 			report: reportAt("app.go", 8, statusTimedOut, statusSkipped),
 			wantLines: []string{
-				"WARN timed out (indeterminate — the mutant may hang the code, or the ceiling was too tight): app/app.go:8 X",
-				"WARN ./app: no mutant on the changed lines was decided (1 TIMED OUT)\n",
+				"WARN TIMED OUT (indeterminate — the mutant may hang the code, or the ceiling was too tight): app/app.go:8 X",
+				"WARN ./app: no mutant on the changed lines was decided (1 timed out)\n",
 				"but 1 package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)\n",
+			},
+			wantAbsent: []string{clean, "FAIL"},
+		},
+		{
+			name:   "every_mutant_run_timed_out",
+			report: reportAt("app.go", 8, statusRunTimedOut, statusSkipped),
+			wantLines: []string{
+				"WARN RUN TIMED OUT (indeterminate — the mutant may hang the code, or the ceiling was too tight): app/app.go:8 X",
+				"WARN ./app: no mutant on the changed lines was decided (1 timed out)\n",
 			},
 			wantAbsent: []string{clean, "FAIL"},
 		},
@@ -735,7 +752,7 @@ func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 			name:       "timed_out_off_the_changed_lines_is_not_judged",
 			report:     reportAt("app.go", 8, statusNotCovered, statusTimedOut),
 			wantLines:  []string{"WARN not covered: app/app.go:8 X", "mutatediff: no mutant on a changed line was run, 1 not covered\n"},
-			wantAbsent: []string{"decided no mutant", "was decided (1 TIMED OUT)"},
+			wantAbsent: []string{"decided no mutant", "was decided (1 timed out)"},
 		},
 		{
 			name:       "errored_in_an_excluded_path_is_not_judged",
@@ -752,14 +769,14 @@ func TestMutateAllVerdictPerPackageShape(t *testing.T) {
 		{
 			name:       "killed_off_the_changed_lines_hides_no_timed_out_set",
 			report:     `{"files":[{"file_name":"app.go","mutations":[{"line":5,"type":"X","status":"TIMED OUT"},{"line":30,"type":"X","status":"KILLED"}]}]}`,
-			wantLines:  []string{"WARN ./app: no mutant on the changed lines was decided (1 TIMED OUT)\n", "but 1 package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)\n"},
+			wantLines:  []string{"WARN ./app: no mutant on the changed lines was decided (1 timed out)\n", "but 1 package(s) decided no mutant on the changed lines (some timed out, none was killed or survived)\n"},
 			wantAbsent: []string{clean},
 		},
 		{
 			name:       "killed_and_timed_out",
 			report:     appReport(statusKilled, statusTimedOut),
-			wantLines:  []string{"WARN timed out", "but 1 timed out without a verdict"},
-			wantAbsent: []string{clean, "decided no mutant", "was decided (1 TIMED OUT)"},
+			wantLines:  []string{"WARN TIMED OUT", "but 1 timed out without a verdict"},
+			wantAbsent: []string{clean, "decided no mutant", "was decided (1 timed out)"},
 		},
 		{
 			name:       "errored",

@@ -7,29 +7,25 @@ import (
 	"time"
 )
 
-// gremlins derives each mutant's wall-clock ceiling as
-// max(coverage_elapsed, 1s) × timeout-coefficient, raises it to --timeout-min,
-// and enforces it with a hard deadline over the mutant's whole `go test`. Its
-// coverage pass runs with -count=1, so coverage_elapsed is the real suite, and
-// the engine timeout is max(3 × max(suite, 1s), floor).
+// gremlins derives the timeout of each mutant's tests from the time its package's
+// tests took in the coverage pass: max(suite, 1s) × timeout-coefficient, raised
+// to --timeout-min, which also replaces the engine's own 60s per-package floor.
+// With the flags below that is max(3 × max(suite, 1s), floor). The coverage pass
+// runs with -count=1, so it times the real suite.
 //
-// The floor carries the cost of compiling and linking the mutated test binary,
-// which the suite time alone does not cover; without it the engine reports TIMED
-// OUT for every mutant of a fast suite and the gate has nothing to judge. With
-// coefficient c, floor × (c−1)/c ≥ 20s of build headroom is the invariant that
-// makes max(c × suite, floor) ≥ suite + 20s hold for every suite (30s × 2/3 = 20s).
+// The timeout bounds the test run alone: building the mutated test binary gets
+// the engine's --compile-allowance (2m) on top. The floor is there for a mutant
+// of a fast suite that waits on a fixed delay before a test fails it.
 //
 // These constants are the single source: both make targets pass the flags
 // (`make mutate-baseline` through `mutatediff -timeout-args`) and .gremlins.yaml
-// carries no timeout keys. MUTATE_CEILING_FLOOR can only RAISE the floor: below
-// 30s the invariant breaks, so a lower value, or one without a unit, stops the
-// run rather than silently thinning the build headroom. See
-// wiki/testing.md#timeout-ceiling.
+// carries no timeout keys. MUTATE_CEILING_FLOOR can only RAISE the floor: a
+// lower value, or one without a unit, stops the run rather than silently trading
+// verdicts for timeouts. See wiki/testing.md#timeout-ceiling.
 const (
 	// engineTimeoutCoefficient multiplies the real suite time.
 	engineTimeoutCoefficient = 3
-	// defaultCeilingFloor is the minimum per-mutant ceiling; see the invariant
-	// above.
+	// defaultCeilingFloor is the minimum per-mutant ceiling.
 	defaultCeilingFloor = 30 * time.Second
 	// ceilingFloorEnv lets an operator raise the floor without a code change.
 	ceilingFloorEnv = "MUTATE_CEILING_FLOOR"
@@ -51,7 +47,7 @@ func ceilingFloor() (time.Duration, error) {
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil || d < defaultCeilingFloor {
-		return 0, fmt.Errorf("%s=%q: want a duration of at least %s (the build headroom the ceiling rule relies on), such as 45s",
+		return 0, fmt.Errorf("%s=%q: want a duration of at least %s (a lower floor times out mutants that wait on a fixed delay), such as 45s",
 			ceilingFloorEnv, raw, defaultCeilingFloor)
 	}
 	return d, nil
