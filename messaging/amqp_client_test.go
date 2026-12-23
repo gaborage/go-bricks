@@ -4275,3 +4275,30 @@ func TestHandleReconnectNotReadyDuringRedialWait(t *testing.T) {
 		})
 	}
 }
+
+// TestAMQPClientReopensAClosedChannelOnTheSameConnection drives a client from
+// dial to ready, closes its channel, and pins that the client opens the next
+// channel on the connection it already has.
+func TestAMQPClientReopensAClosedChannelOnTheSameConnection(t *testing.T) {
+	first, second := &fakeChannel{}, &fakeChannel{}
+	conn := newFakeConnection(first, second)
+	var dials atomic.Int32
+	swapDialFunc(t, func(string) (amqpConnection, error) { dials.Add(1); return conn, nil })
+
+	c := NewAMQPClient(amqpHost, &stubLogger{})
+	t.Cleanup(func() { closeAndWaitForReconnect(c) })
+	waitClientReady(t, c, 1)
+
+	first.notifyCloseCh <- &amqp.Error{Code: amqp.NotFound, Reason: "NOT_FOUND"}
+	waitClientReady(t, c, 2)
+
+	channel, err := c.readyChannel()
+	require.NoError(t, err)
+	assert.Same(t, second, channel)
+	assert.Equal(t, 2, conn.channelsOpened())
+	assert.Equal(t, int32(1), dials.Load(), "a channel close must not redial")
+
+	require.NoError(t, c.Close())
+	waitSignal(t, c.reconnectDone, "reconnect goroutine to exit")
+	assert.Equal(t, 1, conn.closeCount())
+}

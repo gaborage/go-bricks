@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,4 +46,19 @@ func TestAmqpDialFuncPropagatesError(t *testing.T) {
 	conn, err := getAmqpDialFunc()(amqpURLIdle)
 	assert.Nil(t, conn)
 	assert.ErrorIs(t, err, wantErr)
+}
+
+// TestVendorConnectionChannelErrorYieldsNilInterface compares with == because
+// assert.Nil also passes a typed nil, the value the adapter must not return.
+func TestVendorConnectionChannelErrorYieldsNilInterface(t *testing.T) {
+	conn, err := serveFakeBroker(-1)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+
+	ch, err := conn.Channel()
+
+	require.ErrorIs(t, err, amqp.ErrClosed)
+	if ch != nil {
+		t.Fatalf("a failed open must yield a nil interface, got a typed nil %T", ch)
+	}
 }
