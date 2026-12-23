@@ -3377,13 +3377,14 @@ func TestRegistryTopologyStepsDeclareOwnedBeforeExternal(t *testing.T) {
 	for _, exchange := range []string{"ext.a", "owned.b", "amq.topic", "owned.a"} {
 		registry.RegisterBinding(&BindingDeclaration{Queue: "queue.a", Exchange: exchange, RoutingKey: "k"})
 	}
+	registry.RegisterBinding(&BindingDeclaration{Queue: "queue.undeclared", Exchange: "owned.a", RoutingKey: "k"})
 
 	want := []string{
 		"exchange:owned.a", "exchange:owned.b", "exchange:owned.c",
 		"queue:queue.a", "queue:queue.b", "queue:queue.c",
 		"binding[1]:queue.a|owned.b|k", "binding[3]:queue.a|owned.a|k",
 		"exchange:ext.a", "exchange:ext.b",
-		"binding[0]:queue.a|ext.a|k", "binding[2]:queue.a|amq.topic|k",
+		"binding[0]:queue.a|ext.a|k", "binding[2]:queue.a|amq.topic|k", "binding[4]:queue.undeclared|owned.a|k",
 	}
 	for range 50 {
 		steps := registry.topologySteps()

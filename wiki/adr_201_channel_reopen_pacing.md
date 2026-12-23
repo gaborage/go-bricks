@@ -89,7 +89,8 @@ the client's re-open was paced when it was not.
   kept every queue from being restored. A queue the broker lost, an auto-delete queue included, is
   now re-created during the outage and bound to owned exchanges. Its consumers subscribe only after a
   pass gets past the external exchanges, so it collects messages until then, however long that is,
-  where a publish to its owned exchange used to find no queue.
+  where a publish to its owned exchange used to find no queue. If it also expires messages and
+  dead-letters them to the missing exchange, the broker drops them, although the publish was confirmed.
   A fixed order has a cost: a declaration the broker keeps refusing with anything but
   `PRECONDITION_FAILED`, such as `ACCESS_REFUSED`, stops the same later steps on every pass, where a
   later exchange could once be reached by luck. The refusal closes the channel, so the pass cannot
