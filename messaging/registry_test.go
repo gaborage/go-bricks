@@ -3386,8 +3386,9 @@ func TestRegistryTopologyStepsDeclareOwnedBeforeExternal(t *testing.T) {
 		"binding[0]:queue.a|ext.a|k", "binding[2]:queue.a|amq.topic|k",
 	}
 	for range 50 {
-		var got []string
-		for _, step := range registry.topologySteps() {
+		steps := registry.topologySteps()
+		got := make([]string, 0, len(steps))
+		for _, step := range steps {
 			got = append(got, step.key)
 		}
 		require.Equal(t, want, got)
