@@ -71,9 +71,14 @@ the client's re-open was paced when it was not.
   factory that hands one client to both, single-tenant or not. Its publishes meet the same waits: one
   to an exchange that stays missing takes about 50s on average at the defaults, and may end in
   `ErrNotConnected`. Publish on a client of its own to avoid that.
-- A publisher's new channel still drives a redeclare pass, which declares through the registry's
-  client. During a wait that pass fails at once, and the topology comes back with that client's next
-  channel, so a publish that relies on the repair can use up its attempts first.
+- **A publish that relies on topology repair can now fail while the registry's client waits.** A
+  publisher's new channel still drives a redeclare pass, but the pass declares through the registry's
+  client. When one exchange stays missing and an exchange this service owns is then deleted too, the
+  passes a publish drives fail at once, and the publish returns `ErrPublishRetriesExhausted` (wrapping
+  `ErrPublishNacked`) after about 0.4s at the defaults, where the repair used to win. The owned
+  exchange comes back in a pass on a later channel of the registry's client: each wait is up to
+  `maxdelay`, and a pass ends at its first refusal in no fixed order, so it can take more than one.
+  An owned exchange deleted while that client is healthy is repaired at once, as before.
 - A redeclare pass that meets several `PRECONDITION_FAILED` conflicts spends one channel on each, so
   it now takes a backoff per conflict to get past them. Each is still skipped until restart.
 - A broker restart recovers as before: it closes the connection, so the redial paces it and the

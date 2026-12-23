@@ -1186,7 +1186,8 @@ exchange closes with a 404 on every pass, is replaced after a full-jitter backof
 ready during that wait, so it holds up every consumer sharing it, and topology comes back at most
 `reconnect.maxdelay` after the exchange does. A pooled publisher has a client of its own, which is
 not paced: its channel is replaced at once, and `reconnect.maxpublishattempts` bounds a publish that
-keeps closing it. A client you pass to `NewRegistry` and also publish on is paced for both.
+keeps closing it. The repair that publish may need still runs on the registry's client, so it does
+not happen during a wait. A client you pass to `NewRegistry` and also publish on is paced for both.
 On each new channel the registry re-declares every exchange, queue and binding it declared at
 startup — once per channel, not once per attempt — so a broker that lost its topology (a restart
 without durable definitions, a deleted queue or exchange) is repaired without a process restart.

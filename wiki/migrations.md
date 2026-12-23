@@ -19389,9 +19389,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   client is not ready during the wait, so every consumer on it stays unsubscribed, and under (b) a
   new publish waits `messaging.reconnect.readytimeout` and returns `ErrNotConnected`. **Unchanged**:
   every other client, the manager's pooled publisher clients included, which re-open a channel at
-  once, so a publish to a missing exchange fails as fast as before; the redial after a connection
+  once, so a publish to an exchange that stays missing fails as fast as before; the redial after a connection
   close, a broker restart included; `messaging.reconnect.reinitdelay`, the wait after a channel that
   failed to open; startup, where a refused declare still fails; every signature and config key.
+  **Not unchanged for publishers**: topology repair runs on the waiting client, so if an exchange
+  this service declares is deleted while another one is already missing, a publish to it returns
+  `ErrPublishRetriesExhausted` until a pass after one of the waits restores it, where the repair
+  used to land within the publish's own attempts.
 - before (v0.75.0): the channel was re-opened at once whatever its age, so a missing exchange
   repeated `Messaging topology redeclare failed, the next channel retries` at broker round-trip speed,
   and recovery followed the exchange's return at once.
@@ -19400,7 +19404,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   come back when the wait after the exchange's return ends.
 - apply: lower the threshold of an alert that counted the flood, or alert on the new WARN with
   `attempt` of 3 or more. If recovery must be faster, lower `messaging.reconnect.maxdelay` (never
-  below `delay`), which also caps the redial. Under (b), publish on a client of its own.
+  below `delay`), which also caps the redial. Under (b), publish on a client of its own. Publish
+  through the outbox what must survive a missing exchange.
 - verify: on a test broker, delete an external exchange, make the consumers' channel close, and
   expect the new WARN with a growing `attempt` instead of a flood; re-create the exchange and expect
   the binding and the consumer back.
