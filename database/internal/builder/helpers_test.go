@@ -1324,28 +1324,38 @@ func nestingDoors() []nestingDoor {
 		return qb.Select("id").From("t").Where(f.Eq("a", 7)).Where(embedded).Where(f.Eq("b", 9))
 	}
 	return []nestingDoor{
-		{name: "not", frame: "SELECT id FROM t WHERE a = ? AND NOT (%s) AND b = ?",
+		{
+			name: "not", frame: "SELECT id FROM t WHERE a = ? AND NOT (%s) AND b = ?",
 			build: func(qb *QueryBuilder, pred dbtypes.Filter, _ dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
 				return between(qb, qb.Filter().Not(pred))
-			}},
-		{name: "exists", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND EXISTS (SELECT id FROM s WHERE %s) AND b = ?",
+			},
+		},
+		{
+			name: "exists", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND EXISTS (SELECT id FROM s WHERE %s) AND b = ?",
 			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
 				return between(qb, qb.Filter().Exists(sub))
-			}},
-		{name: "not_exists", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND NOT EXISTS (SELECT id FROM s WHERE %s) AND b = ?",
+			},
+		},
+		{
+			name: "not_exists", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND NOT EXISTS (SELECT id FROM s WHERE %s) AND b = ?",
 			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
 				return between(qb, qb.Filter().NotExists(sub))
-			}},
-		{name: "in_subquery", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND id IN (SELECT id FROM s WHERE %s) AND b = ?",
+			},
+		},
+		{
+			name: "in_subquery", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND id IN (SELECT id FROM s WHERE %s) AND b = ?",
 			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
 				return between(qb, qb.Filter().InSubquery("id", sub))
-			}},
-		{name: "subquery_column", subquery: true, frame: "SELECT (SELECT id FROM u WHERE a = ?) AS m, (SELECT id FROM s WHERE %s) AS n FROM t WHERE b = ?",
+			},
+		},
+		{
+			name: "subquery_column", subquery: true, frame: "SELECT (SELECT id FROM u WHERE a = ?) AS m, (SELECT id FROM s WHERE %s) AS n FROM t WHERE b = ?",
 			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
 				f := qb.Filter()
 				first := qb.Select("id").From("u").Where(f.Eq("a", 7))
 				return qb.Select().SubqueryColumn(first, "m").SubqueryColumn(sub, "n").From("t").Where(f.Eq("b", 9))
-			}},
+			},
+		},
 	}
 }
 
