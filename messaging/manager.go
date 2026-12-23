@@ -445,8 +445,9 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 
 	// Until the registry is installed, only consumerCtx lets a stop reach its handlers.
 	if err := registry.StartConsumers(consumerCtx); err != nil {
-		if consumerCtx.Err() != nil {
-			// The stop ended the start: the key is stopped, not failed.
+		if consumerCtx.Err() != nil && errors.Is(err, context.Canceled) {
+			// The stop ended the start: the key is stopped, not failed. A subscription the
+			// broker refused while a stop was landing is still a failure of its own.
 			return m.installConsumers(consumerCtx, entry, declHash, &owned)
 		}
 		// The registry is dropped here, so no later stop could join a handler it started. Background:

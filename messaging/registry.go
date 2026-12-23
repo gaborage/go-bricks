@@ -494,7 +494,8 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 // else: every delivery's context starts from a root of the registry's own, so no
 // other value of ctx reaches a handler (ADR-198). If ctx ends before the
 // start returns, no further consumer subscribes, those that did are canceled, and the
-// start returns ctx's error. A start that fails, for that or any other reason, does not
+// start returns ctx's error; a subscription that fails returns its own error, whether or
+// not ctx has ended. A start that fails, for that or any other reason, does not
 // wait for a handler already running: the next StopConsumers joins it, after a retry too.
 func (r *Registry) StartConsumers(ctx context.Context) error {
 	r.rearmRedeclaring()

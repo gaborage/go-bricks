@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-23
-**Breaking:** no compile break; one silent-behavior atom, `[C76.10]` in [migrations.md](migrations.md). No signature or configuration key changes and no error value is added. A custom `ClientFactory` or resource source must be safe for concurrent calls. Two returns change: an `EnsureConsumers` whose setup completes after `Close` began returns the existing `ErrManagerClosed` (one that fails still returns its own error), and a direct `Registry.StartConsumers(ctx)` whose `ctx` ends before the call returns gives back that context's error; both returned nil.
+**Breaking:** no compile break; one silent-behavior atom, `[C76.10]` in [migrations.md](migrations.md). No signature or configuration key changes and no error value is added. A custom `ClientFactory` or resource source must be safe for concurrent calls. Two returns change: an `EnsureConsumers` whose setup completes after `Close` began returns the existing `ErrManagerClosed` (one that fails still returns its own error), and a direct `Registry.StartConsumers(ctx)` whose `ctx` ends before the call returns gives back that context's error (a subscription that fails still returns its own); both returned nil.
 **Related:** [ADR-029](adr_029_graceful_shutdown_order.md) (shutdown order and the bounded consumer stop; its known limit is lifted here) · [ADR-113](adr_113_amqp_topology_redeclare_on_reconnect.md) (topology repair driven by a pooled publisher) · [ADR-114](adr_114_critical_consumer_readiness.md) (consumer state in readiness)
 
 ## Context
@@ -38,7 +38,9 @@ installed into a manager that `Close` has drained; and no consumer left running 
    the installed consumers: 5s, or the caller's deadline when that is earlier. A stopped pass opens
    no further subscription. The stop does not cancel the pass's readiness wait or its declares.
 5. **After `StopConsumers` the key is installed but stopped**, exactly as a key installed earlier, so
-   a later `EnsureConsumers` does not dial again while the service drains.
+   a later `EnsureConsumers` does not dial again while the service drains. A pass that fails on its
+   own is not a stopped one: a subscription the broker refuses while a stop is landing still returns
+   that failure and leaves the key free.
 6. **A start that ends midway keeps its supervisors joined.** Its first consumers may already be in a
    handler when a later subscription fails or the context ends. A registry counts them as members of
    its next start, so a stop joins both, and a failed setup joins them itself, for at most 5s,

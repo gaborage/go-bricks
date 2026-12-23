@@ -394,6 +394,10 @@ func TestManagerFailedSetupLeavesTheKeyFree(t *testing.T) {
 		first func() AMQPClient
 	}{
 		{name: "start_refused", first: func() AMQPClient { return &simpleMockAMQPClient{isReady: true, consumeErr: assert.AnError} }},
+		{
+			name:  "start_refused_with_a_cancellation_error_and_no_stop",
+			first: func() AMQPClient { return &simpleMockAMQPClient{isReady: true, consumeErr: context.Canceled} },
+		},
 		{name: "factory_panics", first: func() AMQPClient { panic("factory") }},
 	}
 	for _, tt := range failures {
@@ -488,4 +492,56 @@ func TestManagerStoppedPassOpensNoFurtherSubscription(t *testing.T) {
 	require.NoError(t, manager.EnsureConsumers(context.Background(), tenant1ID, decls))
 
 	assert.Equal(t, 1, client.consumerCount(), "a stop that had begun let the pass subscribe again")
+}
+
+// refusingSetupClient parks a setup pass inside its first subscription, then refuses it.
+type refusingSetupClient struct {
+	*stubAMQPClient
+	gate *testutil.BlockedCreate
+}
+
+func (c *refusingSetupClient) ConsumeFromQueue(context.Context, ConsumeOptions) (<-chan amqp.Delivery, error) {
+	c.gate.Arrive()
+	return nil, assert.AnError
+}
+
+// TestManagerSetupKeepsItsOwnFailureOverAStop pins which error wins when the broker refuses a
+// subscription while a stop is landing: the refusal, and the key stays free.
+func TestManagerSetupKeepsItsOwnFailureOverAStop(t *testing.T) {
+	stops := []struct {
+		name string
+		stop func(*Manager)
+	}{
+		{name: "stop_consumers", stop: func(m *Manager) { m.StopConsumers(context.Background()) }},
+		{name: "close", stop: func(m *Manager) { _ = m.Close() }},
+	}
+	for _, tt := range stops {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var gate *testutil.BlockedCreate
+				manager := NewMessagingManager(
+					&stubMessagingSource{urls: map[string]string{tenant1ID: amqpURLTenant1}},
+					newRecordingLogger(),
+					ManagerOptions{MaxPublishers: 5, IdleTTL: time.Minute},
+					func(string, logger.Logger) AMQPClient {
+						return &refusingSetupClient{stubAMQPClient: &stubAMQPClient{}, gate: gate}
+					},
+				)
+				t.Cleanup(func() { _ = manager.Close() })
+				// Registered after the Close cleanup, so it releases the gate before Close runs.
+				gate = testutil.NewBlockedCreate(t)
+
+				result := make(chan error, 1)
+				go func() { result <- manager.EnsureConsumers(context.Background(), tenant1ID, newSetupDeclarations()) }()
+				awaitSignal(t, gate.Started, "the setup pass never reached its gate")
+				stopped := runInBackground(func() { tt.stop(manager) })
+				synctest.Wait()
+
+				gate.Release()
+				require.ErrorIs(t, <-result, assert.AnError)
+				<-stopped
+				assert.Nil(t, manager.registryFor(tenant1ID), "a pass that failed was installed as stopped")
+			})
+		})
+	}
 }
