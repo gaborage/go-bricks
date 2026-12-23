@@ -241,7 +241,16 @@ func TestRefusedPredicateSurfacesWhereverItIsNested(t *testing.T) {
 		{name: "and", build: func(qb *QueryBuilder, p dbtypes.Filter) sqlRenderer {
 			return selectFrom(qb).Where(qb.Filter().And(qb.Filter().Eq("a", 1), p))
 		}},
+		{name: "or", build: func(qb *QueryBuilder, p dbtypes.Filter) sqlRenderer {
+			return selectFrom(qb).Where(qb.Filter().Or(qb.Filter().Eq("a", 1), p))
+		}},
 		{name: "not", build: func(qb *QueryBuilder, p dbtypes.Filter) sqlRenderer { return selectFrom(qb).Where(qb.Filter().Not(p)) }},
+		{name: "update_beside_real", build: func(qb *QueryBuilder, p dbtypes.Filter) sqlRenderer {
+			return qb.Update("t").Set("a", 1).Where(qb.Filter().Eq("a", 1)).Where(p)
+		}},
+		{name: "delete_beside_real", build: func(qb *QueryBuilder, p dbtypes.Filter) sqlRenderer {
+			return qb.Delete("t").Where(qb.Filter().Eq("a", 1)).Where(p)
+		}},
 		{name: "exists", build: func(qb *QueryBuilder, p dbtypes.Filter) sqlRenderer {
 			return selectFrom(qb).Where(qb.Filter().Exists(selectFrom(qb).Where(p)))
 		}},
