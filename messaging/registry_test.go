@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -2589,6 +2590,34 @@ func TestRegistryConsumerStatesMaskGivenUpAfterStopConsumers(t *testing.T) {
 	assert.False(t, stopped.Subscribed)
 	assert.Zero(t, stopped.FailStreak)
 	assert.False(t, stopped.GivenUp(), "a stopped registry has no consumer that gave up")
+}
+
+// TestSuperviseConsumerPacesACancelOnASurvivingChannel pins the floor the
+// client's pacing cannot replace: no channel closed, so none is re-opened.
+func TestSuperviseConsumerPacesACancelOnASurvivingChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := make(chan amqp.Delivery)
+		client := &resubscribingMockClient{
+			simpleMockAMQPClient: &simpleMockAMQPClient{isReady: true},
+			results:              []consumeResult{{ch: first}},
+		}
+		registry := NewRegistry(client, &stubLogger{})
+		registry.RegisterConsumer(&ConsumerDeclaration{
+			Queue: testQueueName, EventType: testEventType, Workers: 1, Handler: &countingTestHandler{},
+		})
+		require.NoError(t, registry.StartConsumers(t.Context()))
+		defer registry.StopConsumers(context.Background())
+
+		time.Sleep(time.Second)
+		close(first)
+		time.Sleep(defaultConsumerResubscribeDelay - time.Second - time.Nanosecond)
+		synctest.Wait()
+		assert.Equal(t, 1, client.consumeCallCount(), "a short session waits out the rest of the floor")
+
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		assert.Equal(t, 2, client.consumeCallCount())
+	})
 }
 
 // TestRegistrySetResubscribeDelayIgnoresANonPositiveDelay pins the guard's boundary: the

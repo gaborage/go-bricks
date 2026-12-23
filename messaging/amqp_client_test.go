@@ -268,7 +268,24 @@ func (f *fakeChannel) ExchangeDeclare(name, _ string, _, _, _, _ bool, args amqp
 
 func (f *fakeChannel) ExchangeDeclarePassive(name, _ string, _, _, _, _ bool, _ amqp.Table) error {
 	f.verifiedExchange = name
+	var refusal *amqp.Error
+	if errors.As(f.exVerifyErr, &refusal) {
+		f.closeFromBroker(refusal)
+	}
 	return f.exVerifyErr
+}
+
+// closeFromBroker ends the channel as a channel-level exception does: the close
+// listener gets the reason, and the consumer's deliveries end.
+func (f *fakeChannel) closeFromBroker(reason *amqp.Error) {
+	select {
+	case f.notifyCloseCh <- reason:
+	default:
+		return // no listener, or already closed
+	}
+	if f.consumeCh != nil {
+		close(f.consumeCh)
+	}
 }
 
 func (f *fakeChannel) QueueBind(name, key, exchange string, _ bool, args amqp.Table) error {
