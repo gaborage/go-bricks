@@ -19410,9 +19410,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   was published for it meanwhile was unroutable.
 - after: each short-lived channel of that client logs one WARN, `AMQP channel closed soon after it
   opened, waiting before re-open`, with `uptime`, `attempt` and `backoff`. The bindings to
-  the missing exchange and every consumer come back when the wait after the exchange's return ends. A
-  restored queue has no consumer until then and keeps what its owned exchanges route to it, with no
-  limit but its own.
+  the missing exchange come back when the wait after the exchange's return ends. Each consumer then
+  re-subscribes on its own retry backoff, which that return does not wake: up to about 60 seconds
+  more, a cap `messaging.reconnect.maxdelay` does not move. A restored queue has no consumer until
+  its consumer re-subscribes and keeps what its owned exchanges route to it, with no limit but its
+  own.
 - apply: lower the threshold of an alert that counted the flood, or alert on the new WARN with
   `attempt` of 3 or more. If recovery must be faster, lower `messaging.reconnect.maxdelay` (never
   below `delay`), which also caps the redial. Under (b), publish on a client of its own. Publish

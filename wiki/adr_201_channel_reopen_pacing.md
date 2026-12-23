@@ -85,9 +85,10 @@ the client's re-open was paced when it was not.
   its order decides what a missing external exchange holds back. The order is fixed: owned exchanges,
   queues and the bindings between them, then external exchanges, then every other binding; exchanges
   and queues by name, bindings in registration order. Only a binding that needs an exchange this
-  service does not own, or a queue this registry does not declare, waits for a missing one. Every exchange used to come before any queue, so a missing one
-  kept every queue from being restored. A queue the broker lost, an auto-delete queue included, is
-  now re-created during the outage and bound to owned exchanges. Its consumers subscribe only after a
+  service does not own, or a queue this registry does not declare, waits for a missing one. Every
+  exchange used to come before any queue, so a missing one kept every queue from being restored. A
+  queue the broker lost, an auto-delete queue included, is now re-created during the outage and
+  bound to owned exchanges. Its consumers subscribe only after a
   pass gets past the external exchanges, so it collects messages until then, however long that is,
   where a publish to its owned exchange used to find no queue. If it also expires messages and
   dead-letters them to the missing exchange, the broker drops them, although the publish was confirmed.
