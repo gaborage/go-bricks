@@ -24,7 +24,7 @@ import (
 func newRedeclareFixture(t *testing.T, log logger.Logger, exchange, queue string, opts ...ClientOption) (*AMQPClientImpl, *amqp.Channel) {
 	t.Helper()
 	brokerURL := setupTestBroker(t)
-	client := NewAMQPClient(brokerURL, log, append([]ClientOption{WithReinitDelay(50 * time.Millisecond)}, opts...)...)
+	client := NewAMQPClient(brokerURL, log, append([]ClientOption{WithReinitDelay(50 * time.Millisecond), WithReconnectDelay(50 * time.Millisecond), WithReconnectMaxDelay(time.Second)}, opts...)...)
 	t.Cleanup(func() { _ = client.Close() })
 	require.Eventually(t, client.IsReady, 10*time.Second, 100*time.Millisecond, clientReadyMsg)
 
@@ -125,7 +125,7 @@ func TestRegistryConsumesFromAnExternalExchangeWithoutConfigurePermission(t *tes
 	// permission reaches the exchange name.
 	nonOwnerURL := nonOwnerURLFor(ctx, t, broker, queue)
 
-	client := NewAMQPClient(nonOwnerURL, log, WithReinitDelay(50*time.Millisecond))
+	client := NewAMQPClient(nonOwnerURL, log, WithReinitDelay(50*time.Millisecond), WithReconnectDelay(50*time.Millisecond), WithReconnectMaxDelay(time.Second))
 	t.Cleanup(func() { _ = client.Close() })
 	require.Eventually(t, client.IsReady, 10*time.Second, 100*time.Millisecond, clientReadyMsg)
 
@@ -177,7 +177,7 @@ func TestRegistryDeclareInfrastructureFailsOnAnAbsentExternalExchange(t *testing
 	defer cancel()
 
 	absent, queue := uniqueName(t, "absent_exchange"), uniqueName(t, "nonowner_queue")
-	client := NewAMQPClient(nonOwnerURLFor(ctx, t, broker, queue), log, WithReinitDelay(50*time.Millisecond))
+	client := NewAMQPClient(nonOwnerURLFor(ctx, t, broker, queue), log, WithReinitDelay(50*time.Millisecond), WithReconnectDelay(50*time.Millisecond), WithReconnectMaxDelay(time.Second))
 	t.Cleanup(func() { _ = client.Close() })
 	require.Eventually(t, client.IsReady, 10*time.Second, 100*time.Millisecond, clientReadyMsg)
 

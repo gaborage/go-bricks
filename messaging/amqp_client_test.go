@@ -3826,6 +3826,7 @@ type redialStep struct {
 	err    error
 	hold   time.Duration
 	broker bool
+	conn   amqpConnection // served as is, when set
 }
 
 // redialHarness drives handleReconnect through a scripted dialer inside a
@@ -3882,6 +3883,9 @@ func (h *redialHarness) dial(string) (amqpConnection, error) {
 	step := h.steps[min(n, len(h.steps)-1)]
 	if step.err != nil {
 		return nil, step.err
+	}
+	if step.conn != nil {
+		return step.conn, nil
 	}
 	if step.broker {
 		return serveFakeBroker(step.hold)
@@ -4303,7 +4307,7 @@ func TestAMQPClientReopensAClosedChannelOnTheSameConnection(t *testing.T) {
 	var dials atomic.Int32
 	swapDialFunc(t, func(string) (amqpConnection, error) { dials.Add(1); return conn, nil })
 
-	c := NewAMQPClient(amqpHost, &stubLogger{})
+	c := NewAMQPClient(amqpHost, &stubLogger{}, WithReconnectDelay(time.Millisecond))
 	t.Cleanup(func() { closeAndWaitForReconnect(c) })
 	waitClientReady(t, c, 1)
 
@@ -4319,4 +4323,258 @@ func TestAMQPClientReopensAClosedChannelOnTheSameConnection(t *testing.T) {
 	require.NoError(t, c.Close())
 	waitSignal(t, c.reconnectDone, "reconnect goroutine to exit")
 	assert.Equal(t, 1, conn.closeCount())
+}
+
+// ===== Channel re-open pacing (#1851) =====
+
+const (
+	pacedReopenMsg = "AMQP channel closed soon after it opened, waiting before re-open"
+	reopenBase     = 5 * time.Second
+	reopenMaxDelay = time.Minute
+	// reopenChannelBound ends a loop that never blocks: fake time would not
+	// advance under it, so the test would hang instead of failing on the count.
+	reopenChannelBound = 200
+)
+
+func errExchangeGone() *amqp.Error {
+	return &amqp.Error{Code: amqp.NotFound, Reason: "NOT_FOUND"}
+}
+
+// externalExchangeFixture is a registry that binds and consumes a queue on an
+// exchange another service owns, over a broker that answers its passive declare
+// with a 404 for as long as the exchange is absent.
+type externalExchangeFixture struct {
+	h        *redialHarness
+	conn     *fakeConnection
+	registry *Registry
+	absent   atomic.Bool
+	last     atomic.Pointer[fakeChannel]
+}
+
+func newExternalExchangeFixture(t *testing.T) *externalExchangeFixture {
+	t.Helper()
+	f := &externalExchangeFixture{}
+	f.conn = &fakeConnection{script: func(n int) *fakeChannel {
+		if n >= reopenChannelBound {
+			_ = f.h.c.Close()
+			return nil
+		}
+		ch := &fakeChannel{consumeCh: make(chan amqp.Delivery)}
+		if f.absent.Load() {
+			ch.exVerifyErr = errExchangeGone()
+		}
+		f.last.Store(ch)
+		return ch
+	}}
+	f.h = newRedialHarness(t, reopenBase, reopenMaxDelay, redialStep{conn: f.conn})
+	synctest.Wait()
+
+	f.registry = NewRegistry(f.h.c, f.h.log)
+	f.registry.RegisterExchange(NewExternalExchange(testExchangeName))
+	f.registry.RegisterQueue(&QueueDeclaration{Name: testQueueName})
+	f.registry.RegisterBinding(&BindingDeclaration{Queue: testQueueName, Exchange: testExchangeName})
+	f.registry.RegisterConsumer(&ConsumerDeclaration{
+		Queue: testQueueName, EventType: testEventType, Workers: 1, Handler: &countingTestHandler{},
+	})
+	require.NoError(t, f.registry.DeclareInfrastructure(t.Context()))
+	require.NoError(t, f.registry.StartConsumers(t.Context()))
+	return f
+}
+
+// loseExchange removes the exchange and closes the channel that was using it.
+func (f *externalExchangeFixture) loseExchange() {
+	f.absent.Store(true)
+	f.last.Load().closeFromBroker(errExchangeGone())
+}
+
+func (f *externalExchangeFixture) stop() {
+	f.registry.StopConsumers(context.Background())
+	f.h.stop()
+}
+
+func TestRegistryAbsentExternalExchangeDoesNotSpinTheChannel(t *testing.T) {
+	runRedialBubble(t, func(t *testing.T) {
+		f := newExternalExchangeFixture(t)
+		defer f.stop()
+		time.Sleep(reopenBase)
+
+		f.loseExchange()
+		synctest.Wait()
+		assert.Equal(t, 2, f.conn.channelsOpened(), "a healthy channel is replaced at once")
+
+		time.Sleep(10 * reopenMaxDelay)
+		synctest.Wait()
+		opened := f.conn.channelsOpened()
+		assert.Greater(t, opened, 3, "the client must keep re-opening the channel")
+		assert.Less(t, opened, 100, "an exchange that stays absent must not re-open the channel unpaced")
+	})
+}
+
+func TestRegistryRecoversOnceTheAbsentExternalExchangeIsBack(t *testing.T) {
+	runRedialBubble(t, func(t *testing.T) {
+		f := newExternalExchangeFixture(t)
+		defer f.stop()
+
+		f.loseExchange()
+		time.Sleep(5 * reopenMaxDelay)
+		f.absent.Store(false)
+		// One capped re-open wait, then one capped re-subscribe wait.
+		time.Sleep(2 * reopenMaxDelay)
+		synctest.Wait()
+
+		require.True(t, f.h.c.IsReady())
+		assert.Equal(t, testQueueName, f.last.Load().boundQueue.q, "the binding must be restored on the live channel")
+		states := f.registry.ConsumerStates()
+		require.Len(t, states, 1)
+		assert.True(t, states[0].Subscribed)
+	})
+}
+
+// newReopenHarness is a connected client whose nth channel is channels[n].
+func newReopenHarness(t *testing.T, channels ...*fakeChannel) (*redialHarness, *fakeConnection) {
+	t.Helper()
+	conn := newFakeConnection(channels...)
+	h := newRedialHarness(t, reopenBase, reopenMaxDelay, redialStep{conn: conn}, redialStep{hold: -1})
+	synctest.Wait()
+	require.True(t, h.c.IsReady())
+	return h, conn
+}
+
+func TestHandleReInitStabilityWindowBoundary(t *testing.T) {
+	tests := []struct {
+		name        string
+		hold        time.Duration
+		opened      int
+		pacedUptime []string
+	}{
+		{name: "uptime_equal_to_window_reopens_at_once", hold: reopenBase, opened: 2},
+		{name: "uptime_one_nanosecond_short_is_paced", hold: reopenBase - time.Nanosecond, opened: 1, pacedUptime: []string{"4.999999999s"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			runRedialBubble(t, func(t *testing.T) {
+				first := &fakeChannel{}
+				h, conn := newReopenHarness(t, first, &fakeChannel{})
+				defer h.stop()
+
+				time.Sleep(tc.hold)
+				first.closeFromBroker(errExchangeGone())
+				synctest.Wait()
+
+				assert.Equal(t, tc.opened, conn.channelsOpened())
+				var uptimes []string
+				for _, line := range h.log.Matching(pacedReopenMsg) {
+					uptimes = append(uptimes, line.Values("uptime")...)
+				}
+				assert.Equal(t, tc.pacedUptime, uptimes)
+				assert.Equal(t, tc.opened == 2, h.c.IsReady(), "the client is not ready while it waits")
+			})
+		})
+	}
+}
+
+func TestHandleReInitHealthyChannelResetsTheLadder(t *testing.T) {
+	runRedialBubble(t, func(t *testing.T) {
+		channels := []*fakeChannel{{}, {}, {}, {}, {}}
+		h, conn := newReopenHarness(t, channels...)
+		defer h.stop()
+
+		for i, uptime := range []time.Duration{0, time.Second, reopenBase, 0} {
+			require.Equal(t, i+1, conn.channelsOpened())
+			time.Sleep(uptime)
+			channels[i].closeFromBroker(errExchangeGone())
+			waitNextChannel(t, h, uint64(i+2))
+		}
+
+		var attempts []string
+		for _, line := range h.log.Matching(pacedReopenMsg) {
+			attempts = append(attempts, line.Values("attempt")...)
+		}
+		assert.Equal(t, []string{"1", "2", "1"}, attempts)
+		assert.Equal(t, 1, h.dialCount(), "a channel close must not redial")
+	})
+}
+
+// waitNextChannel advances fake time in small steps until the client is ready
+// on generation, so the next channel's uptime starts within one step of now.
+func waitNextChannel(t *testing.T, h *redialHarness, generation uint64) {
+	t.Helper()
+	for range reopenMaxDelay / time.Millisecond {
+		synctest.Wait()
+		if current, ready := h.c.channelGeneration(); ready && current == generation {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("the client never became ready on generation %d", generation)
+}
+
+func TestHandleReInitWaitEndsWhenTheClientOrConnectionCloses(t *testing.T) {
+	tests := []struct {
+		name  string
+		end   func(h *redialHarness, conn *fakeConnection)
+		stops bool
+	}{
+		{name: "client_close", end: func(h *redialHarness, _ *fakeConnection) { _ = h.c.Close() }, stops: true},
+		{name: "connection_close", end: func(_ *redialHarness, conn *fakeConnection) { conn.closeFromBroker() }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			runRedialBubble(t, func(t *testing.T) {
+				first := &fakeChannel{}
+				h, conn := newReopenHarness(t, first, &fakeChannel{})
+				defer h.stop()
+				first.closeFromBroker(errExchangeGone())
+				synctest.Wait()
+				require.Len(t, h.log.Matching(pacedReopenMsg), 1)
+
+				before := time.Now()
+				tc.end(h, conn)
+				synctest.Wait()
+				if tc.stops {
+					<-h.c.reconnectDone
+				}
+
+				assert.Zero(t, time.Since(before), "the wait must end without fake time advancing")
+				assert.Equal(t, !tc.stops, len(h.log.Matching(pacedRedialMsg)) == 1, "only a connection close hands over to the redial")
+				assert.Equal(t, 1, conn.channelsOpened(), "no channel may be opened on a closed client or connection")
+			})
+		})
+	}
+}
+
+// TestAMQPClientInFlightPublishRidesOutThePacedReopen pins that a publish whose
+// channel closed is retried on the next channel, not failed as not connected
+// while the client waits to open it.
+func TestAMQPClientInFlightPublishRidesOutThePacedReopen(t *testing.T) {
+	runRedialBubble(t, func(t *testing.T) {
+		first, second := &fakeChannel{}, &fakeChannel{autoAck: true}
+		h, _ := newReopenHarness(t, first, second)
+		defer h.stop()
+		h.c.connectionTimeout = defaultConnectionTimeout
+
+		result := make(chan error, 1)
+		go func() {
+			result <- h.c.publishBytes(t.Context(), publishOptions{Exchange: testExchangeName}, []byte(testMessageBody))
+		}()
+		synctest.Wait()
+		require.Len(t, first.publishedMessages(), 1)
+		first.closeFromBroker(errExchangeGone())
+
+		require.NoError(t, <-result)
+		assert.Len(t, h.log.Matching(pacedReopenMsg), 1)
+		assert.Len(t, second.publishedMessages(), 1)
+	})
+}
+
+func TestReopenBackoffIsQuietAfterClose(t *testing.T) {
+	log := newRecordingLogger()
+	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: log, done: make(chan bool)}
+	close(c.done)
+
+	next, delay := c.reopenBackoff(3, 0)
+
+	assert.Equal(t, 3, next, "a closing client must not climb the ladder")
+	assert.Zero(t, delay)
+	assert.Empty(t, log.Matching(pacedReopenMsg), "a closing client must log no paced wait")
 }

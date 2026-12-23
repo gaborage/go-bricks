@@ -1204,10 +1204,9 @@ func consumerLogFields(consumer *ConsumerDeclaration) map[string]any {
 // or the context is canceled. Returns (channel, true) on success and
 // (nil, false) on cancellation.
 //
-// The client does not pace a channel that opens and then closes at once: it waits
-// reInitDelay only after one that failed to open. What keeps a success followed
-// by an immediate close from spinning this loop is superviseConsumer's floor on
-// short sessions. While the client is not ready ConsumeFromQueue returns
+// A success-then-immediately-closing channel cannot become a tight spin: the
+// client backs off before it re-opens a channel that closed soon after it opened
+// (handleReInit), and while the client is not ready ConsumeFromQueue returns
 // errNotConnected, which takes the backoff path below.
 func (r *Registry) resubscribe(ctx context.Context, consumer *ConsumerDeclaration, resume *streamResume, state *consumerState) (<-chan amqp.Delivery, bool) {
 	log := r.logger.WithFields(consumerLogFields(consumer))
