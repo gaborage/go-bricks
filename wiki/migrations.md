@@ -19395,7 +19395,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   **Not unchanged for publishers**: topology repair runs on the waiting client, so if an exchange
   this service declares is deleted while another one is already missing, a publish to it returns
   `ErrPublishRetriesExhausted` until a pass after one of the waits restores it, where the repair
-  used to land within the publish's own attempts.
+  used to land within the publish's own attempts. A direct `Registry.StartConsumers` on a client that
+  is waiting returns `AMQP client is not ready`: retry it once `IsReady` reports true.
 - before (v0.75.0): the channel was re-opened at once whatever its age, so a missing exchange
   repeated `Messaging topology redeclare failed, the next channel retries` at broker round-trip speed,
   and recovery followed the exchange's return at once.

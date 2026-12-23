@@ -81,6 +81,10 @@ the client's re-open was paced when it was not.
   exchange comes back in a pass on a later channel of the registry's client: each wait is up to
   `maxdelay`, and a pass ends at its first refusal in no fixed order, so it can take more than one.
   An owned exchange deleted while that client is healthy is repaired at once, as before.
+- **A direct `Registry.StartConsumers` during the wait fails.** It checks readiness once and returns
+  `AMQP client is not ready`, for up to `maxdelay` instead of one channel open. Only a service that
+  stops and restarts consumers on its own registry can meet it: the manager starts a registry once,
+  on a new client. A second registry's `DeclareInfrastructure` on that client waits up to 30s.
 - A redeclare pass that meets several `PRECONDITION_FAILED` conflicts spends one channel on each, so
   it now takes a backoff per conflict to get past them. Each is still skipped until restart.
 - A broker restart recovers as before: it closes the connection, so the redial paces it and the
