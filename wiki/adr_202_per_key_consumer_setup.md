@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-23
-**Breaking:** no compile break; one silent-behavior atom, `[C76.10]` in [migrations.md](migrations.md). No signature or configuration key changes and no error value is added. A custom `ClientFactory` or resource source must be safe for concurrent calls. Two returns change: an `EnsureConsumers` whose setup completes after `Close` began returns the existing `ErrManagerClosed` (one that fails still returns its own error), and a direct `Registry.StartConsumers(ctx)` whose `ctx` ends before every consumer has subscribed returns that context's error; both returned nil.
+**Breaking:** no compile break; one silent-behavior atom, `[C76.10]` in [migrations.md](migrations.md). No signature or configuration key changes and no error value is added. A custom `ClientFactory` or resource source must be safe for concurrent calls. Two returns change: an `EnsureConsumers` whose setup completes after `Close` began returns the existing `ErrManagerClosed` (one that fails still returns its own error), and a direct `Registry.StartConsumers(ctx)` whose `ctx` ends before the call returns gives back that context's error; both returned nil.
 **Related:** [ADR-029](adr_029_graceful_shutdown_order.md) (shutdown order and the bounded consumer stop; its known limit is lifted here) · [ADR-113](adr_113_amqp_topology_redeclare_on_reconnect.md) (topology repair driven by a pooled publisher) · [ADR-114](adr_114_critical_consumer_readiness.md) (consumer state in readiness)
 
 ## Context
@@ -39,7 +39,11 @@ installed into a manager that `Close` has drained; and no consumer left running 
    no further subscription. The stop does not cancel the pass's readiness wait or its declares.
 5. **After `StopConsumers` the key is installed but stopped**, exactly as a key installed earlier, so
    a later `EnsureConsumers` does not dial again while the service drains.
-6. **A pooled publisher's new channel waits for its own key's setup.** Its repair pass needs the
+6. **A start that ends midway keeps its supervisors joined.** Its first consumers may already be in a
+   handler when a later subscription fails or the context ends. A registry counts them as members of
+   its next start, so a stop joins both, and a failed setup joins them itself, for at most 5s,
+   because it drops the registry no later stop could reach.
+7. **A pooled publisher's new channel waits for its own key's setup.** Its repair pass needs the
    registry that setup installs, and skipping it would lose that repair. It waits for no other key.
 
 ## Alternatives rejected

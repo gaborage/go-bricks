@@ -492,8 +492,10 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 //
 // ctx contributes its tenant and its cancellation to the consumers, and nothing
 // else: every delivery's context starts from a root of the registry's own, so no
-// other value of ctx reaches a handler (ADR-198). If ctx ends before every
-// consumer has subscribed, no further one does and the start returns its error.
+// other value of ctx reaches a handler (ADR-198). If ctx ends before the
+// start returns, no further consumer subscribes, those that did are canceled, and the
+// start returns ctx's error. A start that fails, for that or any other reason, does not
+// wait for a handler already running: the next StopConsumers joins it, after a retry too.
 func (r *Registry) StartConsumers(ctx context.Context) error {
 	r.rearmRedeclaring()
 
@@ -533,7 +535,7 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 	}
 	// Installed before the loop so a start that fails midway still leaves the
 	// supervisors it did spawn for the next stop to join.
-	r.supervisors = newSupervisorGroup()
+	r.supervisors = newSupervisorGroup(r.supervisors)
 
 	// Start each consumer with a handler
 	for _, key := range r.consumerOrder {
@@ -563,6 +565,12 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 			r.cancelConsumers() // Cancel all consumers on error
 			return fmt.Errorf("failed to start consumer for queue %s: %w", consumer.Queue, err)
 		}
+	}
+
+	// The last subscription can outlast ctx too.
+	if err := ctx.Err(); err != nil {
+		r.cancelConsumers()
+		return fmt.Errorf("consumer start canceled: %w", err)
 	}
 
 	r.consumersActive = true
@@ -724,8 +732,15 @@ type supervisorGroup struct {
 	reported atomic.Bool
 }
 
-func newSupervisorGroup() *supervisorGroup {
-	return &supervisorGroup{done: make(chan struct{})}
+// newSupervisorGroup returns a group that also counts previous, when there is one, as a
+// member: supervisors of a start that failed midway, or that a stop gave up on, can outlive
+// the next start, and the registry holds one group for a stop to join.
+func newSupervisorGroup(previous *supervisorGroup) *supervisorGroup {
+	group := &supervisorGroup{done: make(chan struct{})}
+	if previous != nil {
+		group.wg.Go(func() { <-previous.drained() })
+	}
+	return group
 }
 
 // drained returns a channel closed once every supervisor in the group has exited.

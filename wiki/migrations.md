@@ -19394,9 +19394,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - after: a setup excludes its own key only. `StopConsumers` and `Close` no longer wait for one to
   finish: they cancel its consumers and join it for at most 5s, and an `EnsureConsumers` whose
   setup completes after `Close` began returns the existing `messaging.ErrManagerClosed`, where it
-  returned nil; a setup that fails on its own still returns its own error, `Close` or not. A direct `Registry.StartConsumers(ctx)` whose `ctx` ends before every consumer has subscribed
-  subscribes no further one and returns that context's error, where it subscribed them all and
-  returned nil.
+  returned nil; a setup that fails on its own still returns its own error, `Close` or not.
+  A direct `Registry.StartConsumers(ctx)` whose `ctx` ends before the call returns subscribes no
+  further consumer, cancels those it had and returns that context's error, where it subscribed them
+  all and returned nil. After a start that failed midway, a later `StopConsumers` also joins the
+  handlers that start left running, where a successful retry hid them from it; a setup whose start
+  fails joins them, for at most 5s, before `EnsureConsumers` returns the error.
 - apply: guard the factory's or the source's shared state with a mutex, or make it per call (a).
   Match the shutdown case with `errors.Is(err, messaging.ErrManagerClosed)` instead of reporting a
   failed setup (b). Pass `StartConsumers` a context that lives as long as the consumers should, and

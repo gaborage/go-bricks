@@ -452,6 +452,8 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 			// The stop ended the start: the key is stopped, not failed.
 			return m.installConsumers(stopCtx, entry, declHash, &owned)
 		}
+		// The registry is dropped here, so no later stop could join a handler it started.
+		registry.StopConsumers(context.Background())
 		m.closeClientOnRollback(client, key, "start_consumers")
 		return fmt.Errorf("failed to start messaging consumers: %w", err)
 	}

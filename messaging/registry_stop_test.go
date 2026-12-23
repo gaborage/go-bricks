@@ -2,9 +2,11 @@ package messaging
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -459,7 +461,7 @@ func TestStartConsumersCanceledMidSubscribeRunsNoHandler(t *testing.T) {
 			Workers:   1,
 			Handler:   handler,
 		})
-		require.NoError(t, registry.StartConsumers(ctx))
+		require.ErrorIs(t, registry.StartConsumers(ctx), context.Canceled, "the start reported canceled consumers as running")
 		registry.StopConsumers(context.Background())
 	}
 	assert.Zero(t, handler.calls.Load(), "a canceled consumer handed a delivery to its handler")
@@ -483,4 +485,77 @@ func TestStartConsumersWarnsOfASharedQueue(t *testing.T) {
 	line := log.Line(t, "Multiple consumers registered for same queue - may indicate duplicate declarations")
 	assert.Contains(t, line.Pairs, [2]string{"queue", testQueueName})
 	assert.Contains(t, line.Pairs, [2]string{"consumer_count", "2"})
+}
+
+// scriptedSubscribeClient answers each subscription with subscribe, numbered from 1.
+type scriptedSubscribeClient struct {
+	*simpleMockAMQPClient
+	subscribe func(call int) (<-chan amqp.Delivery, error)
+	calls     int
+}
+
+func (c *scriptedSubscribeClient) ConsumeFromQueue(context.Context, ConsumeOptions) (<-chan amqp.Delivery, error) {
+	c.calls++
+	return c.subscribe(c.calls)
+}
+
+// partialStart scripts a start of several consumers whose second subscription ends it with end
+// while the first consumer's handler is running. Later subscriptions stay idle.
+func partialStart(handler *gatedHandler, end func() error) *scriptedSubscribeClient {
+	return &scriptedSubscribeClient{
+		simpleMockAMQPClient: &simpleMockAMQPClient{isReady: true},
+		subscribe: func(call int) (<-chan amqp.Delivery, error) {
+			deliveries := make(chan amqp.Delivery, 1)
+			switch call {
+			case 1:
+				deliveries <- amqp.Delivery{}
+			case 2:
+				<-handler.entered
+				return deliveries, end()
+			}
+			return deliveries, nil
+		},
+	}
+}
+
+// assertWaitsForHandler fails if done closes before handler is released, then releases it.
+// It runs inside a synctest bubble.
+func assertWaitsForHandler(t *testing.T, handler *gatedHandler, done <-chan struct{}, failure string) {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case <-done:
+		t.Error(failure)
+	default:
+	}
+	close(handler.release)
+	<-done
+	assert.Equal(t, int64(1), handler.finished.Load())
+}
+
+// TestStopConsumersJoinsAPartialStartAfterARetry pins that a start which ended midway keeps its
+// supervisors joined: a retry must not hide them from the stop that follows.
+func TestStopConsumersJoinsAPartialStartAfterARetry(t *testing.T) {
+	for _, canceled := range []bool{true, false} {
+		t.Run("canceled_"+strconv.FormatBool(canceled), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				wantErr, end := assert.AnError, func() error { return assert.AnError }
+				if canceled {
+					wantErr, end = context.Canceled, func() error { cancel(); return nil }
+				}
+				handler := newGatedHandler()
+				registry := NewRegistry(partialStart(handler, end), newRecordingLogger())
+				for _, tag := range []string{"first", "second", "third"} {
+					registry.RegisterConsumer(&ConsumerDeclaration{Queue: testQueueName, Consumer: tag, Workers: 1, Handler: handler})
+				}
+
+				require.ErrorIs(t, registry.StartConsumers(ctx), wantErr)
+				require.NoError(t, registry.StartConsumers(context.Background()))
+				stopped := stopAsync(context.Background(), registry, func() {})
+				assertWaitsForHandler(t, handler, stopped, "the stop returned while the first start's handler ran")
+			})
+		})
+	}
 }

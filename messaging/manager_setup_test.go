@@ -417,3 +417,27 @@ func TestManagerFailedSetupLeavesTheKeyFree(t *testing.T) {
 		})
 	}
 }
+
+// TestManagerFailedStartJoinsItsConsumers pins a setup whose second subscription is refused while
+// the first consumer's handler runs: the pass drops its registry, so no later stop could join that
+// handler, and must not return before it.
+func TestManagerFailedStartJoinsItsConsumers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := newGatedHandler()
+		client := partialStart(handler, func() error { return assert.AnError })
+		m := NewMessagingManager(&stubMessagingSource{}, logger.New("disabled", false), ManagerOptions{},
+			func(string, logger.Logger) AMQPClient { return client })
+		t.Cleanup(func() { _ = m.Close() })
+		decls := NewDeclarations()
+		decls.RegisterQueue(&QueueDeclaration{Name: testQueue})
+		for _, tag := range []string{"first", "second"} {
+			decls.RegisterConsumer(&ConsumerDeclaration{Queue: testQueue, Consumer: tag, Workers: 1, Handler: handler})
+		}
+
+		var err error
+		returned := runInBackground(func() { err = m.EnsureConsumers(context.Background(), tenant1ID, decls) })
+		time.Sleep(time.Second) // past the readiness poll, inside the stop budget
+		assertWaitsForHandler(t, handler, returned, "the failed setup returned while its handler ran")
+		require.ErrorIs(t, err, assert.AnError)
+	})
+}
