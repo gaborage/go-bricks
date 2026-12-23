@@ -7,9 +7,11 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-// Internal interfaces to enable testing without a real broker
+// amqpConnection is the connection side of the broker port. It yields the
+// port's own amqpChannel, so an in-memory connection can hand the client an
+// in-memory channel.
 type amqpConnection interface {
-	Channel() (*amqp.Channel, error)
+	Channel() (amqpChannel, error)
 	NotifyClose(c chan *amqp.Error) chan *amqp.Error
 	Close() error
 }
@@ -42,16 +44,42 @@ type amqpChannel interface {
 	Close() error
 }
 
+// vendorConnection is the production adapter over the amqp091 connection.
+type vendorConnection struct{ conn *amqp.Connection }
+
+var (
+	_ amqpConnection = vendorConnection{}
+	_ amqpChannel    = (*amqp.Channel)(nil)
+)
+
+func dialVendorConnection(url string) (amqpConnection, error) {
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		return nil, err
+	}
+	return vendorConnection{conn: conn}, nil
+}
+
+// Channel returns an explicit nil beside an error: a typed nil in an
+// amqpChannel would read as an open channel.
+func (v vendorConnection) Channel() (amqpChannel, error) {
+	ch, err := v.conn.Channel()
+	if err != nil {
+		return nil, err
+	}
+	return ch, nil
+}
+
+func (v vendorConnection) NotifyClose(c chan *amqp.Error) chan *amqp.Error {
+	return v.conn.NotifyClose(c)
+}
+
+func (v vendorConnection) Close() error { return v.conn.Close() }
+
 // Pluggable dialer for tests
 var (
 	amqpDialMu   sync.RWMutex
-	amqpDialFunc = func(url string) (amqpConnection, error) {
-		conn, err := amqp.Dial(url)
-		if err != nil {
-			return nil, err
-		}
-		return conn, nil
-	}
+	amqpDialFunc = dialVendorConnection
 )
 
 func setAmqpDialFunc(f func(string) (amqpConnection, error)) {

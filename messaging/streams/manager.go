@@ -120,7 +120,7 @@ type Manager struct {
 	// dialEnvironment opens the Environment port. A field rather than a direct
 	// call so an in-package test can hand the manager a fake: the dial is the only
 	// thing between Start and every phase it drives. Same seam as the AMQP lane's
-	// amqpDialFunc (messaging/amqp_adapters.go:47), minus the process-global — a
+	// amqpDialFunc (messaging/amqp_adapters.go), minus the process-global — a
 	// Manager owns its own dialer, so tests need no save-and-restore.
 	dialEnvironment func(*stream.EnvironmentOptions) (environment, error)
 
