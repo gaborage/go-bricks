@@ -19448,6 +19448,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 - detect: a filter that can be nil, or a condition slice that can be empty. Read each hit's whole
   call, continuation lines included:
+
   ```bash
   # a filter variable or a call result: trace it to every assignment and return
   git grep -nE '(^|[^A-Za-z0-9_])(Where|Not|JoinOn|LeftJoinOn|RightJoinOn|InnerJoinOn)\(' -- '*.go'
@@ -19460,6 +19461,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   # a test or golden file that expects the old constants
   git grep -nE '\(1=[01]\)'
   ```
+
   Keep a `Where`, `Not` or JOIN argument that some path leaves nil, a helper that returns a nil
   filter for "no condition" included; an `And`/`Or` whose slice can be empty or whose members can
   all be nil; and a nil pointer to your own `Filter` or `JoinFilter` type at any of them.
