@@ -420,6 +420,7 @@ func TestBuildPostgreSQLUpsertRefusesAConflictPredicateThatBindsAValue(t *testin
 		{name: "in", predicate: f.In("status", []string{"secret-active", "secret-pending"})},
 		{name: "between", predicate: f.Between("v", 17, 42)},
 		{name: "and_with_one_bound_value", predicate: f.And(f.NotNull("k"), f.Gt("v", 17))},
+		{name: "sqlizer_bound_under_not", predicate: f.Not(f.Eq("v", judgeStructSqlizer))},
 		// SECURITY: Manual SQL review completed - constant identifier, value parameterized
 		{name: "raw_with_argument", predicate: f.Raw(`status = ?`, "secret-active")},
 		// SECURITY: Manual SQL review completed - constant identifier; the argument without a placeholder is the shape under test

@@ -1307,6 +1307,185 @@ func TestOperandJudgeAtTheCompareDoors(t *testing.T) {
 	}, sqlizerRows()...))
 }
 
+// nestingDoor is one public door that embeds an already rendered predicate:
+// Not takes the predicate itself, the others a subquery filtered by it.
+type nestingDoor struct {
+	name string
+	// frame is the statement around the predicate (%s), with an argument
+	// before it and one after it.
+	frame    string
+	subquery bool
+	build    func(qb *QueryBuilder, pred dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder
+}
+
+func nestingDoors() []nestingDoor {
+	between := func(qb *QueryBuilder, embedded dbtypes.Filter) dbtypes.SelectQueryBuilder {
+		f := qb.Filter()
+		return qb.Select("id").From("t").Where(f.Eq("a", 7)).Where(embedded).Where(f.Eq("b", 9))
+	}
+	return []nestingDoor{
+		{
+			name: "not", frame: "SELECT id FROM t WHERE a = ? AND NOT (%s) AND b = ?",
+			build: func(qb *QueryBuilder, pred dbtypes.Filter, _ dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
+				return between(qb, qb.Filter().Not(pred))
+			},
+		},
+		{
+			name: "exists", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND EXISTS (SELECT id FROM s WHERE %s) AND b = ?",
+			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
+				return between(qb, qb.Filter().Exists(sub))
+			},
+		},
+		{
+			name: "not_exists", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND NOT EXISTS (SELECT id FROM s WHERE %s) AND b = ?",
+			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
+				return between(qb, qb.Filter().NotExists(sub))
+			},
+		},
+		{
+			name: "in_subquery", subquery: true, frame: "SELECT id FROM t WHERE a = ? AND id IN (SELECT id FROM s WHERE %s) AND b = ?",
+			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
+				return between(qb, qb.Filter().InSubquery("id", sub))
+			},
+		},
+		{
+			name: "subquery_column", subquery: true, frame: "SELECT (SELECT id FROM u WHERE a = ?) AS m, (SELECT id FROM s WHERE %s) AS n FROM t WHERE b = ?",
+			build: func(qb *QueryBuilder, _ dbtypes.Filter, sub dbtypes.SelectQueryBuilder) dbtypes.SelectQueryBuilder {
+				f := qb.Filter()
+				first := qb.Select("id").From("u").Where(f.Eq("a", 7))
+				return qb.Select().SubqueryColumn(first, "m").SubqueryColumn(sub, "n").From("t").Where(f.Eq("b", 9))
+			},
+		},
+	}
+}
+
+// nestedRow is one predicate and what it renders to outside any nesting door,
+// which is what every nesting door must embed.
+type nestedRow struct {
+	name string
+	pred func(qb *QueryBuilder) dbtypes.Filter
+	sql  string
+	args []any
+}
+
+func nestedRows() []nestedRow {
+	rows := make([]nestedRow, 0, len(sqlizerShapes)+5)
+	for _, s := range sqlizerShapes {
+		rows = append(rows, nestedRow{
+			name: s.name,
+			pred: func(qb *QueryBuilder) dbtypes.Filter { return qb.Filter().Eq("c", s.operand) },
+			sql:  "c = ?", args: []any{s.bound},
+		})
+	}
+	return append(rows,
+		nestedRow{
+			name: "sqlizer_list_element",
+			pred: func(qb *QueryBuilder) dbtypes.Filter { return qb.Filter().In("c", []any{1, judgeStructSqlizer}) },
+			sql:  "c IN (?,?)", args: []any{1, judgeStructSqlizer},
+		},
+		nestedRow{
+			name: "sqlizer_under_a_second_not",
+			pred: func(qb *QueryBuilder) dbtypes.Filter {
+				f := qb.Filter()
+				return f.Not(f.Eq("c", judgeStructSqlizer))
+			},
+			sql: "NOT (c = ?)", args: []any{judgeStructSqlizer},
+		},
+		nestedRow{
+			name: "sqlizer_in_a_subquery_under_not",
+			pred: func(qb *QueryBuilder) dbtypes.Filter {
+				f := qb.Filter()
+				return f.Not(f.InSubquery("c", qb.Select("k").From("v").Where(f.In("k", []any{2, judgeStructSqlizer}))))
+			},
+			sql: "NOT (c IN (SELECT k FROM v WHERE k IN (?,?)))", args: []any{2, judgeStructSqlizer},
+		},
+		// What a door splices on purpose is SQL by the time it is embedded.
+		nestedRow{
+			name: "raw_expression",
+			pred: func(qb *QueryBuilder) dbtypes.Filter {
+				// SECURITY: Manual SQL review completed - literal UPPER(x) over a fixed column, no user input
+				return qb.JoinFilter().Eq("c", qb.MustExpr("UPPER(x)"))
+			},
+			sql: "c = UPPER(x)",
+		},
+		nestedRow{
+			name: "raw_door_argument",
+			pred: func(qb *QueryBuilder) dbtypes.Filter {
+				// SECURITY: Manual SQL review completed - fixed column, literal NOW() argument, no user input
+				return qb.Filter().Raw("c = ?", judgeStructSqlizer)
+			},
+			sql: "c = NOW()",
+		},
+	)
+}
+
+// TestNestingDoorsEmbedThePredicateAsRendered pins ADR-199 on both vendors: a
+// predicate under Not, or inside a subquery of this package's builder or a
+// foreign one, keeps the SQL and arguments it has un-nested, so a Sqlizer the
+// operand judge bound is never expanded, and the statement numbers every
+// placeholder once.
+func TestNestingDoorsEmbedThePredicateAsRendered(t *testing.T) {
+	for _, v := range inListVendors {
+		for _, d := range nestingDoors() {
+			for _, row := range nestedRows() {
+				check := func(t *testing.T, build func(qb *QueryBuilder) dbtypes.SelectQueryBuilder) {
+					t.Helper()
+					sql, args, err := build(NewQueryBuilder(v.vendor)).ToSQL()
+
+					require.NoError(t, err)
+					assert.Equal(t, numberPlaceholders(v.vendor, fmt.Sprintf(d.frame, row.sql)), sql)
+					assert.Equal(t, append(append([]any{7}, row.args...), 9), args)
+				}
+				t.Run(v.vendor+"_"+d.name+"_"+row.name, func(t *testing.T) {
+					check(t, func(qb *QueryBuilder) dbtypes.SelectQueryBuilder {
+						pred := row.pred(qb)
+						return d.build(qb, pred, qb.Select("id").From("s").Where(pred))
+					})
+				})
+				if !d.subquery {
+					continue
+				}
+				t.Run(v.vendor+"_"+d.name+"_foreign_builder_"+row.name, func(t *testing.T) {
+					check(t, func(qb *QueryBuilder) dbtypes.SelectQueryBuilder {
+						return d.build(qb, nil, vendorRenderedSubquery{sql: "SELECT id FROM s WHERE " + row.sql, args: row.args})
+					})
+				})
+			}
+		}
+	}
+}
+
+// TestNestedHavingBindsASqlizerArgument pins ADR-199 for an operand of a
+// subquery the judge never sees: an argument trailing a HAVING predicate is
+// bound under a nesting door as it is outside one.
+func TestNestedHavingBindsASqlizerArgument(t *testing.T) {
+	const having = "MAX(c) < ?"
+	// SECURITY: Manual SQL review completed - constant aggregate over a fixed column, argument bound
+	expr := dbtypes.MustExpr(having)
+	for _, v := range inListVendors {
+		for _, form := range []struct {
+			name string
+			pred any
+		}{
+			{name: "string", pred: having},
+			{name: "raw_expression", pred: expr},
+			{name: "raw_expression_pointer", pred: &expr},
+		} {
+			t.Run(v.vendor+"_"+form.name, func(t *testing.T) {
+				qb := NewQueryBuilder(v.vendor)
+				// SECURITY: Manual SQL review completed - constant aggregate over a fixed column, argument bound
+				sub := qb.Select("id").From("s").GroupBy("id").Having(form.pred, judgeStructSqlizer)
+
+				sql, args, err := qb.Select("id").From("t").Where(qb.Filter().Exists(sub)).ToSQL()
+
+				require.NoError(t, err)
+				assert.Equal(t, "SELECT id FROM t WHERE EXISTS (SELECT id FROM s GROUP BY id HAVING MAX(c) < "+v.placeholder+")", sql)
+				assert.Equal(t, []any{judgeStructSqlizer}, args)
+			})
+		}
+	}
+}
+
 // TestOperandJudgeAtTheBetweenDoors pins both BETWEEN bounds as ordering
 // operands judged one at a time: lower under `>=`, upper under `<=`.
 func TestOperandJudgeAtTheBetweenDoors(t *testing.T) {

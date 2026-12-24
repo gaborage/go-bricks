@@ -301,13 +301,12 @@ func (ff *FilterFactory) Not(filter dbtypes.Filter) dbtypes.Filter {
 		baseSqlizer = filter
 	}
 
-	// Use squirrel.Expr to wrap the filter in NOT()
 	sql, args, err := baseSqlizer.ToSql()
 	if err != nil {
 		// If ToSql fails, return a filter that will propagate the error
 		return Filter{sqlizer: baseSqlizer}
 	}
-	return Filter{sqlizer: squirrel.Expr("NOT ("+sql+")", args...)}
+	return Filter{sqlizer: boundSQL{sql: "NOT (" + sql + ")", args: args}}
 }
 
 // ========== Raw Escape Hatch ==========
@@ -343,44 +342,6 @@ func (ff *FilterFactory) Raw(condition string, args ...any) dbtypes.Filter {
 }
 
 // ========== Subquery Support ==========
-
-// existsFilter implements Filter for EXISTS(subquery) and NOT EXISTS(subquery).
-// It wraps the underlying squirrel.Sqlizer to integrate properly with placeholder numbering.
-type existsFilter struct {
-	sqlizer squirrel.Sqlizer
-}
-
-// ToSql generates the SQL fragment and arguments for EXISTS/NOT EXISTS.
-// Implements squirrel.Sqlizer interface (lowercase 's').
-//
-//nolint:revive // ToSql is required by squirrel.Sqlizer interface (lowercase 's')
-func (f *existsFilter) ToSql() (sql string, args []any, err error) {
-	return f.sqlizer.ToSql()
-}
-
-// ToSQL is a convenience method with idiomatic Go naming (uppercase SQL).
-func (f *existsFilter) ToSQL() (sql string, args []any, err error) {
-	return f.ToSql()
-}
-
-// inSubqueryFilter implements Filter for column IN (subquery).
-// It wraps the underlying squirrel.Sqlizer to integrate properly with placeholder numbering.
-type inSubqueryFilter struct {
-	sqlizer squirrel.Sqlizer
-}
-
-// ToSql generates the SQL fragment and arguments for IN with subquery.
-// Implements squirrel.Sqlizer interface (lowercase 's').
-//
-//nolint:revive // ToSql is required by squirrel.Sqlizer interface (lowercase 's')
-func (f *inSubqueryFilter) ToSql() (sql string, args []any, err error) {
-	return f.sqlizer.ToSql()
-}
-
-// ToSQL is a convenience method with idiomatic Go naming (uppercase SQL).
-func (f *inSubqueryFilter) ToSQL() (sql string, args []any, err error) {
-	return f.ToSql()
-}
 
 // Exists creates an EXISTS filter for checking if a subquery returns any rows.
 // The subquery should be a complete SELECT query.
@@ -422,9 +383,7 @@ func (ff *FilterFactory) buildExistsFilter(subquery dbtypes.SelectQueryBuilder, 
 	if err != nil {
 		return Filter{sqlizer: errorSqlizer{err: err}}
 	}
-	return Filter{sqlizer: &existsFilter{
-		sqlizer: squirrel.Expr(keyword+" ("+sql+")", args...),
-	}}
+	return Filter{sqlizer: boundSQL{sql: keyword + " (" + sql + ")", args: args}}
 }
 
 // InSubquery creates an IN filter where the values come from a subquery.
@@ -455,7 +414,5 @@ func (ff *FilterFactory) InSubquery(column string, subquery dbtypes.SelectQueryB
 		return Filter{sqlizer: errorSqlizer{err: err}}
 	}
 
-	return Filter{sqlizer: &inSubqueryFilter{
-		sqlizer: squirrel.Expr(quotedColumn+" IN ("+sql+")", args...),
-	}}
+	return Filter{sqlizer: boundSQL{sql: quotedColumn + " IN (" + sql + ")", args: args}}
 }
