@@ -19472,8 +19472,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   exact-text match on a nil `Having`.
 - scope: `Where` on SELECT, UPDATE and DELETE; `JoinOn`, `LeftJoinOn`, `RightJoinOn` and
   `InnerJoinOn`; `f.Not`; `And` and `Or` of `qb.Filter()` and `qb.JoinFilter()`, on PostgreSQL and
-  Oracle. **Unchanged**: every signature; a nil member of `And`/`Or` beside a non-nil one, still
-  skipped; an `Update` or `Delete` with no `Where` call; an empty list at `In`/`NotIn`, still
+  Oracle. **Unchanged**: every signature; an untyped nil member of `And`/`Or` beside a non-nil
+  one, still skipped; an `Update` or `Delete` with no `Where` call; an empty list at `In`/`NotIn`, still
   `(1=0)`/`(1=1)`; `errors.Is(err, dbtypes.ErrUnsupportedHavingPredicate)` on a nil `Having`,
   whose text does change (see after); `testing/mocks`.
 - gate: match = a kept hit. no-match = every filter is non-nil and every `And`/`Or` has a fixed
