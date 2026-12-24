@@ -60,6 +60,13 @@ var (
 	// type (%T), never its value.
 	ErrUnsupportedHavingPredicate = errors.New("HAVING predicate must be a string, a RawExpression (or a non-nil pointer to one) or a Filter")
 
+	// ErrPredicateRequired is returned when a predicate door receives a nil
+	// filter, a typed-nil pointer included, or And/Or receives no non-nil one. It
+	// surfaces from ToSQL, or from BuildUpsert for WithConflictPredicate, and the
+	// message names the door. Having and WithConflictPredicate match it beside
+	// ErrUnsupportedHavingPredicate and ErrUpsertInvalidOption (ADR-200).
+	ErrPredicateRequired = errors.New("a non-nil predicate is required")
+
 	// ErrAliasInValue is returned when a RawExpression carrying an alias is passed
 	// to Set, SetMap or Values. A SET or VALUES cell projects nothing, so an alias
 	// has nowhere to render; accepting one silently would drop it.

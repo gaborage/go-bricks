@@ -154,6 +154,23 @@ Every door binds the value it RESOLVED (`int64(5)`), never the wrapper (`sql.Nul
 
 The two families now agree on spelling as well as meaning: `jf.NotEq` and `jff.NotEqColumn` render `<>`, the operator `f.NotEq` has always rendered (#1200). Prefer the explicit spelling — `f.In`/`f.Null` and `jf.In`/`jf.Null` — when you know the shape: it says what you mean and does not depend on a runtime type test. And note what the contract makes of a nil check at a call site: an UNGUARDED nil operand MEANS `IS NULL`, so a guard around such a call is no longer a workaround — it is the only way left to say "emit no predicate at all". Delete it only if you meant `IS NULL`.
 
+**Nil predicates (ADR-200):** a predicate door takes a filter, never nil. `Where`, `f.Not` and `JoinOn`/`LeftJoinOn`/`RightJoinOn`/`InnerJoinOn` fail `ToSQL()` with `dbtypes.ErrPredicateRequired` on one, so a forgotten filter never runs unfiltered. `And`/`Or` skip a nil member beside a non-nil one, so an optional condition can be passed as is, and fail the same way when no member is non-nil. A nil pointer to a filter type is always refused. `Having` and the upsert conflict predicate match the same sentinel on a nil, beside their own. The error surfaces however deeply the refused filter is nested. When there may be no condition at all, call `Where` only if there is one:
+
+```go
+var filters []dbtypes.Filter
+if status != "" {
+    filters = append(filters, f.Eq("status", status))
+}
+q := qb.Select("id", "name").From("users")
+if len(filters) > 0 {
+    q = q.Where(f.And(filters...))
+}
+```
+
+The guard needs at least one non-nil member, so append no nil to the slice: a slice of only nils passes `len(filters) > 0` and is still refused. It is right for `And`, whose empty form meant every row. An empty `Or` was a constant false, and skipping `Where` for it would read every row instead: decide that case before building the query, and produce what the statement returned with the constant in place. `[C76.8]` in [migrations.md](migrations.md) lists the cases, an aggregate and a group nested in a larger filter included.
+
+For a JOIN condition the same constant sat in the `ON` clause: decide the empty case before adding the JOIN, by its kind. `CrossJoinOn` replaces only an inner JOIN on an empty `jf.And`; an outer JOIN kept its preserved side's rows, which `[C76.8]` covers.
+
 **Escape Hatch:** `f.Raw(condition, args...)` (and `jf.Raw(...)` for JOIN conditions) — user must manually quote Oracle reserved words and parameterize all value sides. Every call site MUST carry a `// SECURITY: Manual SQL review completed - <rationale>` comment.
 
 ## Table Aliases

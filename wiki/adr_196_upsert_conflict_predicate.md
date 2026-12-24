@@ -1,9 +1,13 @@
 # ADR-196: An Upsert Conflict Target Can Carry a Predicate That Binds No Value
 
 **Status:** Accepted
-**Date:** 2026-12-20
+**Date:** 2026-12-20 (amended 2026-12-23, ADR-200)
 **Breaking:** yes, for implementers only. `types.QueryBuilderInterface.BuildUpsert` gains a trailing `opts ...UpsertOption` parameter, so a type that implements it stops compiling until it adds the parameter (`[C76.5]`). Every existing call compiles unchanged and, without an option, renders byte-identical SQL and arguments on both vendors.
 **Related:** [ADR-028](adr_028_pg_upsert_binds_update_values.md) (PostgreSQL upsert binds update values, vendor parity) · [ADR-071](adr_071_upsert_column_sets_name_each_column_once.md) (upsert column sets name each column once) · [ADR-082](adr_082_identifier_arguments_validated_at_every_door.md) (raw-SQL doors carry a review annotation)
+
+> **Amended (2026-12-23, by [ADR-200](adr_200_nil_predicate_refused.md)):** an `And` or `Or` with no
+> non-nil member is refused as a conflict predicate on both vendors, where PostgreSQL's build check
+> passed an empty `And` as the constant `(1=1)`.
 
 ## Context
 
@@ -87,8 +91,8 @@ not: Oracle enforces uniqueness on a partly-null key, where a PostgreSQL partial
 - A partial index whose predicate compares to a constant (`WHERE status = 'active'`) stays on the
   insert builder's `Suffix`, with its review annotation. The Filter API binds every value, and
   rendering constants inline from it would give up its value parameterization.
-- On PostgreSQL, a predicate that renders a constant, an empty `In` (`(1=0)`) or an empty `And`
-  (`(1=1)`), passes the build check, by the maintainer's choice; Oracle refuses it (item 3). The
+- On PostgreSQL, a predicate that renders a constant, such as an empty `In` (`(1=0)`), passes the
+  build check, by the maintainer's choice; Oracle refuses it (item 3). The
   server refuses it for a partial index on every execution ("no unique or exclusion constraint
   matching the ON CONFLICT specification", checked on PostgreSQL 18), and accepts it only for a
   full unique index, where the statement succeeds and does what it does without the predicate.

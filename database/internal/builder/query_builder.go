@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/Masterminds/squirrel"
@@ -923,6 +922,7 @@ func (sqb *SelectQueryBuilder) SubqueryColumn(sub dbtypes.SelectQueryBuilder, al
 
 // Where adds a filter to the WHERE clause.
 // Multiple calls to Where() will be combined with AND logic.
+// A nil filter fails ToSQL() with dbtypes.ErrPredicateRequired.
 //
 // Create filters using the FilterFactory obtained from QueryBuilder.Filter():
 //
@@ -958,6 +958,10 @@ func (sqb *SelectQueryBuilder) SubqueryColumn(sub dbtypes.SelectQueryBuilder, al
 //	    f.Gt("balance", 1000),
 //	))
 func (sqb *SelectQueryBuilder) Where(filter dbtypes.Filter) dbtypes.SelectQueryBuilder {
+	if err := admitPredicate("Where", filter); err != nil {
+		sqb.Fail(err)
+		return sqb
+	}
 	// Pass the filter directly to squirrel - it implements squirrel.Sqlizer
 	// Squirrel will call ToSql() and handle placeholder numbering across multiple Where() calls
 	sqb.selectBuilder = sqb.selectBuilder.Where(filter)
@@ -1030,6 +1034,10 @@ func (sqb *SelectQueryBuilder) joinOn(
 	sqb.hasRowSource = true
 	quotedTable, ok := sqb.validateJoinTable(door, table)
 	if !ok {
+		return sqb
+	}
+	if err := admitPredicate(door, filter); err != nil {
+		sqb.Fail(err)
 		return sqb
 	}
 	condition, args, err := filter.ToSQL()
@@ -1182,22 +1190,19 @@ func (sqb *SelectQueryBuilder) appendClauseValue(processed *[]string, value any,
 // each is judged and the refusal of every other form are documented on
 // dbtypes.SelectQueryBuilder.Having (ADR-177).
 func (sqb *SelectQueryBuilder) Having(pred any, rest ...any) dbtypes.SelectQueryBuilder {
+	if pred == nil || isNilPointer(pred) {
+		// The sentinel every other door refuses a nil predicate with, beside HAVING's own (ADR-200).
+		sqb.Fail(fmt.Errorf("%w: %w", unsupportedHaving(pred), dbtypes.ErrPredicateRequired))
+		return sqb
+	}
 	switch p := pred.(type) {
 	case string:
 		sqb.selectBuilder = sqb.selectBuilder.Having(p, rest...)
 	case dbtypes.RawExpression:
 		sqb.havingExpr(p, rest)
 	case *dbtypes.RawExpression:
-		if p == nil {
-			sqb.Fail(unsupportedHaving(pred))
-			return sqb
-		}
 		sqb.havingExpr(*p, rest)
 	case dbtypes.Filter:
-		if isNilPointer(p) {
-			sqb.Fail(unsupportedHaving(pred))
-			return sqb
-		}
 		if len(rest) != 0 {
 			sqb.Fail(fmt.Errorf("%w: got %T with %d trailing argument(s) (a Filter binds its own)",
 				dbtypes.ErrUnsupportedHavingPredicate, pred, len(rest)))
@@ -1214,12 +1219,6 @@ func (sqb *SelectQueryBuilder) Having(pred any, rest ...any) dbtypes.SelectQuery
 // naming its type (%T), never its value.
 func unsupportedHaving(pred any) error {
 	return fmt.Errorf("%w: got %T", dbtypes.ErrUnsupportedHavingPredicate, pred)
-}
-
-// isNilPointer reports a typed-nil pointer, which squirrel would dereference.
-func isNilPointer(v any) bool {
-	r := reflect.ValueOf(v)
-	return r.Kind() == reflect.Pointer && r.IsNil()
 }
 
 // havingExpr judges and renders a RawExpression HAVING predicate.
@@ -1449,7 +1448,12 @@ func (uqb *UpdateQueryBuilder) SetStruct(instance any, fields ...string) dbtypes
 
 // Where adds a filter to the WHERE clause.
 // Multiple calls to Where() will be combined with AND logic.
+// A nil filter fails ToSQL() with dbtypes.ErrPredicateRequired.
 func (uqb *UpdateQueryBuilder) Where(filter dbtypes.Filter) dbtypes.UpdateQueryBuilder {
+	if err := admitPredicate("Where", filter); err != nil {
+		uqb.Fail(err)
+		return uqb
+	}
 	uqb.updateBuilder = uqb.updateBuilder.Where(filter)
 	return uqb
 }
@@ -1466,7 +1470,12 @@ func (uqb *UpdateQueryBuilder) ToSQL() (sql string, args []any, err error) {
 
 // Where adds a filter to the WHERE clause.
 // Multiple calls to Where() will be combined with AND logic.
+// A nil filter fails ToSQL() with dbtypes.ErrPredicateRequired.
 func (dqb *DeleteQueryBuilder) Where(filter dbtypes.Filter) dbtypes.DeleteQueryBuilder {
+	if err := admitPredicate("Where", filter); err != nil {
+		dqb.Fail(err)
+		return dqb
+	}
 	dqb.deleteBuilder = dqb.deleteBuilder.Where(filter)
 	return dqb
 }

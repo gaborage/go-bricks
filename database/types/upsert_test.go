@@ -1,6 +1,8 @@
 package types
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Masterminds/squirrel"
@@ -43,6 +45,7 @@ func TestResolveUpsertOptionsRefusesMisuse(t *testing.T) {
 			resolved, err := ResolveUpsertOptions(tt.opts...)
 			require.ErrorIs(t, err, ErrUpsertInvalidOption)
 			assert.Contains(t, err.Error(), tt.want)
+			assert.Equal(t, strings.HasPrefix(tt.want, "conflict predicate is"), errors.Is(err, ErrPredicateRequired))
 			assert.Nil(t, resolved.ConflictPredicate())
 		})
 	}

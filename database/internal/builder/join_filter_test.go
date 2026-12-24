@@ -167,30 +167,6 @@ func TestJoinFilterRaw(t *testing.T) {
 	})
 }
 
-func TestJoinFilterEmptyAnd(t *testing.T) {
-	qb := NewQueryBuilder(dbtypes.PostgreSQL)
-	jf := qb.JoinFilter()
-
-	// Empty AND should produce tautology (always true)
-	filter := jf.And()
-	sql, args, err := filter.ToSQL()
-	require.NoError(t, err)
-	assert.Equal(t, "(1=1)", sql)
-	assert.Empty(t, args)
-}
-
-func TestJoinFilterEmptyOr(t *testing.T) {
-	qb := NewQueryBuilder(dbtypes.PostgreSQL)
-	jf := qb.JoinFilter()
-
-	// Empty OR should produce contradiction (always false)
-	filter := jf.Or()
-	sql, args, err := filter.ToSQL()
-	require.NoError(t, err)
-	assert.Equal(t, "(1=0)", sql)
-	assert.Empty(t, args)
-}
-
 // ========== Nil JoinFilter Handling Tests ==========
 
 func TestJoinFilterAndOrNilHandling(t *testing.T) {
@@ -215,17 +191,6 @@ func TestJoinFilterAndOrNilHandling(t *testing.T) {
 		assert.Empty(t, args) // No placeholders in column comparisons
 	})
 
-	t.Run("And with all nil filters", func(t *testing.T) {
-		// All nil filters should produce empty And
-		combinedFilter := jf.And(nil, nil, nil)
-
-		sql, args, err := combinedFilter.ToSQL()
-		require.NoError(t, err)
-		// Empty And() produces (1=1)
-		assert.Equal(t, "(1=1)", sql)
-		assert.Empty(t, args)
-	})
-
 	t.Run("Or with nil join filters", func(t *testing.T) {
 		// Mix of nil and valid join filters
 		combinedFilter := jf.Or(
@@ -240,17 +205,6 @@ func TestJoinFilterAndOrNilHandling(t *testing.T) {
 		assert.Contains(t, sql, "users.primary_email = contacts.email")
 		assert.Contains(t, sql, "users.secondary_email = contacts.email")
 		assert.Contains(t, sql, "OR")
-		assert.Empty(t, args)
-	})
-
-	t.Run("Or with all nil filters", func(t *testing.T) {
-		// All nil filters should produce empty Or
-		combinedFilter := jf.Or(nil, nil)
-
-		sql, args, err := combinedFilter.ToSQL()
-		require.NoError(t, err)
-		// Empty Or() produces (1=0)
-		assert.Equal(t, "(1=0)", sql)
 		assert.Empty(t, args)
 	})
 

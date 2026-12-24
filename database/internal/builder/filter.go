@@ -234,7 +234,8 @@ func (ff *FilterFactory) Between(column string, lowerBound, upperBound any) dbty
 
 // And combines multiple filters with AND logic.
 // Returns a filter that matches when ALL provided filters match.
-// Nil filters are treated as no-ops and skipped.
+// A nil filter beside a non-nil one is skipped. With no non-nil filter, ToSQL()
+// fails with dbtypes.ErrPredicateRequired.
 //
 // Example:
 //
@@ -244,12 +245,13 @@ func (ff *FilterFactory) Between(column string, lowerBound, upperBound any) dbty
 //	    f.Gt("age", 18),
 //	)
 func (ff *FilterFactory) And(filters ...dbtypes.Filter) dbtypes.Filter {
-	return combineLogical[dbtypes.Filter, squirrel.And](filters, wrapFilter)
+	return combineLogical[dbtypes.Filter, squirrel.And](andDoor, filters, wrapFilter)
 }
 
 // Or combines multiple filters with OR logic.
 // Returns a filter that matches when ANY provided filter matches.
-// Nil filters are treated as no-ops and skipped.
+// A nil filter beside a non-nil one is skipped. With no non-nil filter, ToSQL()
+// fails with dbtypes.ErrPredicateRequired.
 //
 // Example:
 //
@@ -259,7 +261,7 @@ func (ff *FilterFactory) And(filters ...dbtypes.Filter) dbtypes.Filter {
 //	    f.Eq("role", "admin"),
 //	)
 func (ff *FilterFactory) Or(filters ...dbtypes.Filter) dbtypes.Filter {
-	return combineLogical[dbtypes.Filter, squirrel.Or](filters, wrapFilter)
+	return combineLogical[dbtypes.Filter, squirrel.Or](orDoor, filters, wrapFilter)
 }
 
 // wrapFilter lifts a bare squirrel.Sqlizer into the family's own dbtypes.Filter.
@@ -271,12 +273,17 @@ func wrapFilter(sqlizer squirrel.Sqlizer) dbtypes.Filter {
 
 // Not negates a filter.
 // Returns a filter that matches when the provided filter does NOT match.
+// A nil filter fails ToSQL() with dbtypes.ErrPredicateRequired.
 //
 // Example:
 //
 //	f := qb.Filter()
 //	filter := f.Not(f.Eq("status", "deleted"))
 func (ff *FilterFactory) Not(filter dbtypes.Filter) dbtypes.Filter {
+	if err := admitPredicate("Not", filter); err != nil {
+		return Filter{sqlizer: errorSqlizer{err: err}}
+	}
+
 	// Extract the underlying sqlizer
 	var baseSqlizer squirrel.Sqlizer
 	if concreteFilter, ok := filter.(Filter); ok {

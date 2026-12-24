@@ -3609,6 +3609,7 @@ func TestSelectQueryBuilderHavingStringUnchanged(t *testing.T) {
 // The message names the received type and the accepted forms, never the value.
 func TestSelectQueryBuilderHavingRefusesUnsupportedPredicate(t *testing.T) {
 	const accepted = "HAVING predicate must be a string, a RawExpression (or a non-nil pointer to one) or a Filter: got "
+	const required = ": a non-nil predicate is required"
 	var nilExpr *dbtypes.RawExpression
 	// SECURITY: Manual SQL review completed - constant test predicates, no user
 	// input; each is refused before rendering.
@@ -3622,11 +3623,12 @@ func TestSelectQueryBuilderHavingRefusesUnsupportedPredicate(t *testing.T) {
 		{name: "squirrel_eq", pred: func(*QueryBuilder) any { return squirrel.Eq{"total": "secret-bound"} }, wantMsg: accepted + "squirrel.Eq"},
 		{name: "squirrel_lt", pred: func(*QueryBuilder) any { return squirrel.Lt{"total": 5} }, wantMsg: accepted + "squirrel.Lt"},
 		{name: "squirrel_expr", pred: func(*QueryBuilder) any { return squirrel.Expr("SUM(amount) > ?", 5) }, wantMsg: accepted + "squirrel.expr"},
-		{name: "nil", pred: func(*QueryBuilder) any { return nil }, wantMsg: accepted + "<nil>"},
+		{name: "nil", pred: func(*QueryBuilder) any { return nil }, wantMsg: accepted + "<nil>" + required},
 		{name: "int", pred: func(*QueryBuilder) any { return 42 }, wantMsg: accepted + "int"},
-		{name: "typed_nil_expression_pointer", pred: func(*QueryBuilder) any { return nilExpr }, wantMsg: accepted + "*types.RawExpression"},
-		{name: "typed_nil_filter_pointer", pred: func(*QueryBuilder) any { return (*Filter)(nil) }, wantMsg: accepted + "*builder.Filter"},
-		{name: "typed_nil_filter_pointer_with_trailing_args", pred: func(*QueryBuilder) any { return (*Filter)(nil) }, rest: []any{"secret-bound"}, wantMsg: accepted + "*builder.Filter"},
+		{name: "typed_nil_expression_pointer", pred: func(*QueryBuilder) any { return nilExpr }, wantMsg: accepted + "*types.RawExpression" + required},
+		{name: "typed_nil_unaccepted_pointer", pred: func(*QueryBuilder) any { return (*int)(nil) }, wantMsg: accepted + "*int" + required},
+		{name: "typed_nil_filter_pointer", pred: func(*QueryBuilder) any { return (*Filter)(nil) }, wantMsg: accepted + "*builder.Filter" + required},
+		{name: "typed_nil_filter_pointer_with_trailing_args", pred: func(*QueryBuilder) any { return (*Filter)(nil) }, rest: []any{"secret-bound"}, wantMsg: accepted + "*builder.Filter" + required},
 		{
 			name:    "filter_with_trailing_args",
 			pred:    func(qb *QueryBuilder) any { return qb.Filter().Gt("number", 100) },
@@ -3647,6 +3649,7 @@ func TestSelectQueryBuilderHavingRefusesUnsupportedPredicate(t *testing.T) {
 
 				require.ErrorIs(t, err, dbtypes.ErrUnsupportedHavingPredicate)
 				require.EqualError(t, err, tt.wantMsg)
+				assert.Equal(t, strings.HasSuffix(tt.wantMsg, required), errors.Is(err, dbtypes.ErrPredicateRequired))
 				assert.NotContains(t, err.Error(), "secret-bound")
 				assert.Empty(t, sql)
 				assert.Nil(t, args)
