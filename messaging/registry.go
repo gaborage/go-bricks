@@ -1169,12 +1169,11 @@ func (r *Registry) superviseConsumer(ctx context.Context, consumer *ConsumerDecl
 		}
 		state.markUnsubscribed()
 
-		// Rapid-flap guard: if the session barely lasted, the broker is handing
-		// back channels that close almost immediately. Pace re-subscribes by the
-		// backoff floor so this can't become a tight loop. A healthy (long-lived)
-		// session falls through and re-subscribes immediately for fast recovery.
+		// Rapid-flap guard, and the only wait for a consumer the broker cancels while
+		// its channel survives, since no channel re-opens then. A long-lived session
+		// falls through and re-subscribes immediately.
 		if elapsed := time.Since(sessionStart); elapsed < r.resubscribeDelay {
-			if !sleepCtx(ctx, r.resubscribeDelay-elapsed) {
+			if !pipeline.Wait(ctx, r.resubscribeDelay-elapsed) {
 				return
 			}
 		}
@@ -1184,22 +1183,6 @@ func (r *Registry) superviseConsumer(ctx context.Context, consumer *ConsumerDecl
 			return // context canceled while waiting to re-subscribe
 		}
 		deliveries = next
-	}
-}
-
-// sleepCtx waits for d, or until ctx is canceled, whichever comes first. It
-// returns true if the full duration elapsed and false if ctx was canceled.
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
 	}
 }
 
@@ -1221,10 +1204,11 @@ func consumerLogFields(consumer *ConsumerDeclaration) map[string]any {
 // or the context is canceled. Returns (channel, true) on success and
 // (nil, false) on cancellation.
 //
-// A success-then-immediately-closing channel cannot become a tight spin: the
-// client only hands out a fresh usable channel via its own reconnect supervisor
-// (handleReInit, paced by reInitDelay), and while the client is not ready
-// ConsumeFromQueue returns errNotConnected, which takes the backoff path below.
+// The client does not pace a channel that opens and then closes at once: it waits
+// reInitDelay only after one that failed to open. What keeps a success followed
+// by an immediate close from spinning this loop is superviseConsumer's floor on
+// short sessions. While the client is not ready ConsumeFromQueue returns
+// errNotConnected, which takes the backoff path below.
 func (r *Registry) resubscribe(ctx context.Context, consumer *ConsumerDeclaration, resume *streamResume, state *consumerState) (<-chan amqp.Delivery, bool) {
 	log := r.logger.WithFields(consumerLogFields(consumer))
 

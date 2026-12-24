@@ -13,25 +13,32 @@ import (
 var errNoScriptedChannel = errors.New("fake connection: no channel left in the script")
 
 // fakeConnection is the in-memory adapter of the broker port: each Channel call
-// yields the next scripted channel, and fails once the script runs out.
+// yields the script's channel for that open, counted from zero, and fails once
+// the script answers nil.
 type fakeConnection struct {
-	mu       sync.Mutex
-	channels []*fakeChannel
-	opened   int
-	closed   int
+	mu     sync.Mutex
+	script func(n int) *fakeChannel
+	opened int
+	closed int
 }
 
 func newFakeConnection(channels ...*fakeChannel) *fakeConnection {
-	return &fakeConnection{channels: channels}
+	return &fakeConnection{script: func(n int) *fakeChannel {
+		if n >= len(channels) {
+			return nil
+		}
+		return channels[n]
+	}}
 }
 
 func (f *fakeConnection) Channel() (amqpChannel, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.opened == len(f.channels) {
+	// Outside the lock: a script may close the client, which closes f.
+	ch := f.script(f.channelsOpened())
+	if ch == nil {
 		return nil, errNoScriptedChannel
 	}
-	ch := f.channels[f.opened]
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.opened++
 	return ch, nil
 }
