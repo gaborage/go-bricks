@@ -167,9 +167,7 @@ if len(filters) > 0 {
 }
 ```
 
-The guard needs at least one non-nil member, so append no nil to the slice: a slice of only nils passes `len(filters) > 0` and is still refused. It is right for `And`, whose empty form meant every row. An empty `Or` meant no row, and skipping `Where` for it would read every row instead: decide that case before building the query, usually by returning the empty result without querying.
-
-That is for a group that is the whole condition. Nested in a larger filter, an empty group was a constant, false for an `Or` and true for an `And`, and the rest of the filter still decided: `f.Or(f.Or(), f.Eq("id", 1))` matched `id = 1`. Leave the member out where the enclosing group ignores that constant (an `Or` holding a false, an `And` holding a true), and settle the enclosing group where it does not.
+The guard needs at least one non-nil member, so append no nil to the slice: a slice of only nils passes `len(filters) > 0` and is still refused. It is right for `And`, whose empty form meant every row. An empty `Or` was a constant false, and skipping `Where` for it would read every row instead: decide that case before building the query, and produce what the statement returned with the constant in place. `[C76.8]` in [migrations.md](migrations.md) lists the cases, an aggregate and a group nested in a larger filter included.
 
 For a JOIN condition, an empty `jf.And` joined every row pair and an empty `jf.Or` joined none: decide the empty case before adding the JOIN, and call `CrossJoinOn` if every pair is intended.
 
