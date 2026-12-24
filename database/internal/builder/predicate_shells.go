@@ -19,27 +19,19 @@ type logicalContainer interface {
 	squirrel.Sqlizer
 }
 
-// combineLogical is the shared body of Filter.And/Or and JoinFilter.And/Or.
-// Both walked an identical loop — skip a nil filter as a deliberate no-op,
-// unwrap the family's own concrete type down to the squirrel.Sqlizer it
-// wraps, or fall back to the filter's own Sqlizer implementation for
-// anything else — differing only in the concrete wrapper (Filter vs
-// JoinFilter) and the squirrel container (And vs Or, selected by C).
-//
-// classify carries the one part that differs per FAMILY rather than per
-// operator: the nil check and the concrete-type unwrap. It reports
-// (sqlizer, false) to skip a filter outright (the nil case) and
-// (sqlizer, true) to append, having already resolved which sqlizer that is.
+// combineLogical is the shared body of Filter.And/Or and JoinFilter.And/Or. The
+// families differ only in the concrete wrapper, the operators only in the
+// squirrel container C. A nil member is skipped.
 func combineLogical[T squirrel.Sqlizer, C logicalContainer](
 	filters []T,
-	classify func(T) (sqlizer squirrel.Sqlizer, include bool),
 	wrap func(squirrel.Sqlizer) T,
 ) T {
 	sqlizers := make(C, 0, len(filters))
 	for _, filter := range filters {
-		if sqlizer, include := classify(filter); include {
-			sqlizers = append(sqlizers, sqlizer)
+		if any(filter) == nil {
+			continue
 		}
+		sqlizers = append(sqlizers, filter)
 	}
 	return wrap(sqlizers)
 }

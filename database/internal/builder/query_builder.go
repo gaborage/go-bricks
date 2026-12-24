@@ -995,83 +995,49 @@ func (sqb *SelectQueryBuilder) validateJoinTable(method string, table any) (quot
 //	jf := qb.JoinFilter()
 //	query.JoinOn(Table("profiles").As("p"), jf.EqColumn("users.id", "p.user_id"))
 func (sqb *SelectQueryBuilder) JoinOn(table any, filter dbtypes.JoinFilter) dbtypes.SelectQueryBuilder {
-	sqb.hasRowSource = true
-	quotedTable, ok := sqb.validateJoinTable("JoinOn", table)
-	if !ok {
-		return sqb
-	}
-	condition, args, err := filter.ToSQL()
-	if err != nil {
-		// Capture error to be returned from ToSQL()
-		sqb.Fail(fmt.Errorf("JoinOn filter error: %w", err))
-		return sqb
-	}
-
-	joinClause := fmt.Sprintf(joinOnPlaceholder, quotedTable, condition)
-	sqb.selectBuilder = sqb.selectBuilder.Join(joinClause, args...)
-	return sqb
+	return sqb.joinOn("JoinOn", table, filter, squirrel.SelectBuilder.Join)
 }
 
 // LeftJoinOn adds a type-safe LEFT JOIN clause to the query using JoinFilter.
 // Accepts either a string table name or *TableRef instance with optional alias.
 // The table name is automatically quoted according to vendor rules.
 func (sqb *SelectQueryBuilder) LeftJoinOn(table any, filter dbtypes.JoinFilter) dbtypes.SelectQueryBuilder {
-	sqb.hasRowSource = true
-	quotedTable, ok := sqb.validateJoinTable("LeftJoinOn", table)
-	if !ok {
-		return sqb
-	}
-	condition, args, err := filter.ToSQL()
-	if err != nil {
-		// Capture error to be returned from ToSQL()
-		sqb.Fail(fmt.Errorf("LeftJoinOn filter error: %w", err))
-		return sqb
-	}
-
-	joinClause := fmt.Sprintf(joinOnPlaceholder, quotedTable, condition)
-	sqb.selectBuilder = sqb.selectBuilder.LeftJoin(joinClause, args...)
-	return sqb
+	return sqb.joinOn("LeftJoinOn", table, filter, squirrel.SelectBuilder.LeftJoin)
 }
 
 // RightJoinOn adds a type-safe RIGHT JOIN clause to the query using JoinFilter.
 // Accepts either a string table name or *TableRef instance with optional alias.
 // The table name is automatically quoted according to vendor rules.
 func (sqb *SelectQueryBuilder) RightJoinOn(table any, filter dbtypes.JoinFilter) dbtypes.SelectQueryBuilder {
-	sqb.hasRowSource = true
-	quotedTable, ok := sqb.validateJoinTable("RightJoinOn", table)
-	if !ok {
-		return sqb
-	}
-	condition, args, err := filter.ToSQL()
-	if err != nil {
-		// Capture error to be returned from ToSQL()
-		sqb.Fail(fmt.Errorf("RightJoinOn filter error: %w", err))
-		return sqb
-	}
-
-	joinClause := fmt.Sprintf(joinOnPlaceholder, quotedTable, condition)
-	sqb.selectBuilder = sqb.selectBuilder.RightJoin(joinClause, args...)
-	return sqb
+	return sqb.joinOn("RightJoinOn", table, filter, squirrel.SelectBuilder.RightJoin)
 }
 
 // InnerJoinOn adds a type-safe INNER JOIN clause to the query using JoinFilter.
 // Accepts either a string table name or *TableRef instance with optional alias.
 // The table name is automatically quoted according to vendor rules.
 func (sqb *SelectQueryBuilder) InnerJoinOn(table any, filter dbtypes.JoinFilter) dbtypes.SelectQueryBuilder {
+	return sqb.joinOn("InnerJoinOn", table, filter, squirrel.SelectBuilder.InnerJoin)
+}
+
+// joinOn is the shared body of the four JOIN doors that take a filter; join is
+// the squirrel clause each renders. A bad table or filter is deferred to ToSQL().
+func (sqb *SelectQueryBuilder) joinOn(
+	door string,
+	table any,
+	filter dbtypes.JoinFilter,
+	join func(squirrel.SelectBuilder, string, ...any) squirrel.SelectBuilder,
+) dbtypes.SelectQueryBuilder {
 	sqb.hasRowSource = true
-	quotedTable, ok := sqb.validateJoinTable("InnerJoinOn", table)
+	quotedTable, ok := sqb.validateJoinTable(door, table)
 	if !ok {
 		return sqb
 	}
 	condition, args, err := filter.ToSQL()
 	if err != nil {
-		// Capture error to be returned from ToSQL()
-		sqb.Fail(fmt.Errorf("InnerJoinOn filter error: %w", err))
+		sqb.Fail(fmt.Errorf("%s filter error: %w", door, err))
 		return sqb
 	}
-
-	joinClause := fmt.Sprintf(joinOnPlaceholder, quotedTable, condition)
-	sqb.selectBuilder = sqb.selectBuilder.InnerJoin(joinClause, args...)
+	sqb.selectBuilder = join(sqb.selectBuilder, fmt.Sprintf(joinOnPlaceholder, quotedTable, condition), args...)
 	return sqb
 }
 

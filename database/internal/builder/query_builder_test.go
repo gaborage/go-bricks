@@ -800,6 +800,27 @@ func (m mockErrorJoinFilter) ToSQL() (sql string, args []any, err error) {
 	return "", nil, errors.New(m.msg)
 }
 
+// renderSpyJoinFilter records whether a door rendered it.
+type renderSpyJoinFilter struct{ rendered *bool }
+
+//nolint:revive // ToSql is required by squirrel.Sqlizer interface (lowercase 's')
+func (r renderSpyJoinFilter) ToSql() (sql string, args []any, err error) {
+	*r.rendered = true
+	return "1 = 1", nil, nil
+}
+
+func (r renderSpyJoinFilter) ToSQL() (sql string, args []any, err error) { return r.ToSql() }
+
+func TestJoinOnRefusedTableNeverRendersTheFilter(t *testing.T) {
+	rendered := false
+
+	_, _, err := NewQueryBuilder(dbtypes.PostgreSQL).Select(selectAll).From(tableUsers).
+		JoinOn(badTable, renderSpyJoinFilter{rendered: &rendered}).ToSQL()
+
+	require.ErrorContains(t, err, "JoinOn: ")
+	assert.False(t, rendered)
+}
+
 func TestJoinFilterErrorPropagation(t *testing.T) {
 	qb := NewQueryBuilder(dbtypes.PostgreSQL)
 	errorFilter := mockErrorJoinFilter{msg: joinFilterErrorMsg}
