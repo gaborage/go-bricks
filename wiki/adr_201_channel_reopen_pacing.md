@@ -91,7 +91,9 @@ the client's re-open was paced when it was not.
   bound to owned exchanges. Its consumers subscribe only after a
   pass gets past the external exchanges, so it collects messages until then, however long that is,
   where a publish to its owned exchange used to find no queue. If it also expires messages and
-  dead-letters them to the missing exchange, the broker drops them, although the publish was confirmed.
+  dead-letters them to the missing exchange, the broker drops them, although the publish was
+  confirmed. That is the default, at-most-once dead-lettering; a quorum queue declared with
+  `DeadLetterStrategyAtLeastOnce` keeps them in the queue instead, where they count toward its limits.
   A fixed order has a cost: a declaration the broker keeps refusing with anything but
   `PRECONDITION_FAILED`, such as `ACCESS_REFUSED`, stops the same later steps on every pass, where a
   later exchange could once be reached by luck. The refusal closes the channel, so the pass cannot
