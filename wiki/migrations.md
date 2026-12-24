@@ -19514,8 +19514,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
     `f.Or(f.Or(), f.Eq("id", 1))` matched `id = 1`. Leave the member out where the enclosing
     group ignores the constant (an `Or` holding a false, an `And` holding a true), and settle
     the enclosing group as above where it does not.
-  - an empty JOIN condition: decide the empty case before adding the JOIN. An empty `jf.And` meant
-    every row pair, which `CrossJoinOn(table)` asks for explicitly; an empty `jf.Or` meant none.
+  - an empty JOIN condition: the same constant sat in the `ON` clause, so decide the empty case
+    before adding the JOIN, by its kind. On `JoinOn` or `InnerJoinOn`, an empty `jf.And` joined
+    every row pair, which `CrossJoinOn(table)` asks for explicitly, and an empty `jf.Or` joined
+    none. On `LeftJoinOn` or `RightJoinOn` the preserved side's rows came back either way, with
+    NULLs where nothing joined, and `CrossJoinOn` drops them when the other table is empty. To
+    keep an outer JOIN on a constant, pass the constant through `jf.Raw` under its annotation
+    (`// SECURITY: Manual SQL review completed - literal constant, no user input`).
   - a mistake: return your own error, or let `ToSQL()` fail and match it with
     `errors.Is(err, dbtypes.ErrPredicateRequired)`.
   - an exact-text match on a nil `Having`: match with `errors.Is` instead, or append the suffix.

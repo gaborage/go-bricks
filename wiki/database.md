@@ -169,7 +169,7 @@ if len(filters) > 0 {
 
 The guard needs at least one non-nil member, so append no nil to the slice: a slice of only nils passes `len(filters) > 0` and is still refused. It is right for `And`, whose empty form meant every row. An empty `Or` was a constant false, and skipping `Where` for it would read every row instead: decide that case before building the query, and produce what the statement returned with the constant in place. `[C76.8]` in [migrations.md](migrations.md) lists the cases, an aggregate and a group nested in a larger filter included.
 
-For a JOIN condition, an empty `jf.And` joined every row pair and an empty `jf.Or` joined none: decide the empty case before adding the JOIN, and call `CrossJoinOn` if every pair is intended.
+For a JOIN condition the same constant sat in the `ON` clause: decide the empty case before adding the JOIN, by its kind. `CrossJoinOn` replaces only an inner JOIN on an empty `jf.And`; an outer JOIN kept its preserved side's rows, which `[C76.8]` covers.
 
 **Escape Hatch:** `f.Raw(condition, args...)` (and `jf.Raw(...)` for JOIN conditions) — user must manually quote Oracle reserved words and parameterize all value sides. Every call site MUST carry a `// SECURITY: Manual SQL review completed - <rationale>` comment.
 
