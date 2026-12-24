@@ -6,7 +6,8 @@
 //
 //	Site                         Jitter                         Reset                         base <= 0
 //	messaging computeBackoff     math/rand/v2 full jitter       reconnect resets after a      package default
-//	                             (#nosec G404 stays at caller)  connection up >= base;
+//	                             (#nosec G404 stays at caller)  connection up >= base, re-open
+//	                                                            after a channel up >= base;
 //	                                                            publish-retry is per-operation
 //	httpclient backoffDelay      crypto/rand full jitter        per-operation                 package default
 //	                             (RNG-failure fallback stays)

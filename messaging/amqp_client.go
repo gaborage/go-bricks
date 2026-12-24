@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,6 +60,10 @@ type AMQPClientImpl struct {
 	// replaced. Created on first ask, so a client nobody observes allocates none.
 	// Guarded by c.m.
 	chanReady chan struct{}
+
+	// redeclares marks the client a registry redeclares its topology through,
+	// the only one whose channel re-opens are paced: see reopenBackoff.
+	redeclares atomic.Bool
 
 	// pendingPublishes correlates broker confirmations to the in-flight publish
 	// that issued them. Keyed by (channel generation, DeliveryTag) →
@@ -300,6 +305,10 @@ func WithPublishTimeout(d time.Duration) ClientOption {
 // dial failure or a short-lived connection is up to 2*base. The base is also the
 // stability window: a connection up at least this long resets the ladder. It is
 // an upper bound, not a minimum spacing between attempts.
+// On the client a registry redeclares its topology through, channels climb a
+// ladder of their own on the same base and window: one that closes sooner than
+// base after it opened is re-opened after a backoff, and one that lived longer
+// at once. Every other client re-opens a channel at once.
 // Non-positive values are ignored, leaving the 5s default in place.
 func WithReconnectDelay(d time.Duration) ClientOption {
 	return func(c *AMQPClientImpl) {
@@ -310,7 +319,8 @@ func WithReconnectDelay(d time.Duration) ClientOption {
 }
 
 // WithReconnectMaxDelay overrides the ceiling of the connection-reconnect backoff.
-// It caps both ladders: dial failures and short-lived connections.
+// It caps every ladder: dial failures, short-lived connections and, on the
+// client a registry redeclares its topology through, short-lived channels.
 // The consumer re-subscribe loop (registry.go) keeps its own fixed cap.
 // Non-positive values are ignored, leaving the 60s default in place.
 func WithReconnectMaxDelay(d time.Duration) ClientOption {
@@ -321,7 +331,8 @@ func WithReconnectMaxDelay(d time.Duration) ClientOption {
 	}
 }
 
-// WithReinitDelay overrides the delay before channel reinitialization after failure.
+// WithReinitDelay overrides the delay after a channel that failed to open. It
+// does not apply to a channel that opened and then closed: see WithReconnectDelay.
 // Non-positive values are ignored, leaving the 2s default in place.
 func WithReinitDelay(d time.Duration) ClientOption {
 	return func(c *AMQPClientImpl) {
@@ -1172,6 +1183,13 @@ func (c *AMQPClientImpl) channelReadyNotify() (ready <-chan struct{}, open bool)
 	return c.chanReady, true
 }
 
+// markRedeclares records that a registry redeclares its topology through this
+// client. The mark is never cleared: a registry that stops can be re-armed on
+// the same client.
+func (c *AMQPClientImpl) markRedeclares() {
+	c.redeclares.Store(true)
+}
+
 // markReady flips the client to ready on the channel changeChannel just
 // installed and announces it. Don't flip back to ready if Close already ran: a
 // concurrent Close sets closed under c.m, and a closed client must stay
@@ -1416,8 +1434,8 @@ func (c *AMQPClientImpl) waitUnlessClosed(d time.Duration) bool {
 }
 
 // effectiveReconnectBase is the reconnect backoff base with its default
-// applied. It is also the stability window of waitBeforeRedial, so the two
-// cannot drift.
+// applied. It is also the stability window of waitBeforeRedial and of
+// reopenBackoff, so the three cannot drift.
 func effectiveReconnectBase(d time.Duration) time.Duration {
 	if d <= 0 {
 		return defaultReconnectDelay
@@ -1488,20 +1506,21 @@ func (c *AMQPClientImpl) connect() (amqpConnection, error) {
 	return ac, nil
 }
 
-// handleReInit manages channel initialization and reinitialization.
+// handleReInit opens channels on conn, one after another, until Close begins
+// (true) or the connection closes (false). It is the only place that paces a
+// re-open: whatever reacts to a new channel, such as the registry's redeclare
+// pass, may close it again at once and relies on the wait here.
 func (c *AMQPClientImpl) handleReInit(conn amqpConnection) bool {
+	attempt := 0
 	for {
 		// The select below picks at random among ready cases, so a close
 		// notification can win over done after Close; start no init then.
 		if c.isClosed() {
 			return true
 		}
-		c.m.Lock()
-		c.isReady = false
-		c.m.Unlock()
 
-		err := c.init(conn)
-		if err != nil {
+		delay := c.reInitDelay
+		if err := c.init(conn); err != nil {
 			// Any init error once Close has begun is shutdown noise, whatever
 			// its value; the same error on an open client is a real failure.
 			if c.isClosed() {
@@ -1509,27 +1528,70 @@ func (c *AMQPClientImpl) handleReInit(conn amqpConnection) bool {
 				return true
 			}
 			c.log.Error().Err(err).Msg("Failed to initialize AMQP channel, retrying...")
-
+		} else {
+			openedAt := time.Now()
 			select {
 			case <-c.done:
 				return true
 			case amqpErr := <-c.notifyConnClose:
 				c.onConnClose(amqpErr)
 				return false
-			case <-time.After(c.reInitDelay):
+			case amqpErr := <-c.notifyChanClose:
+				c.onChanClose(amqpErr)
+				attempt, delay = c.reopenBackoff(attempt, time.Since(openedAt))
 			}
-			continue
 		}
 
-		select {
-		case <-c.done:
-			return true
-		case amqpErr := <-c.notifyConnClose:
-			c.onConnClose(amqpErr)
-			return false
-		case amqpErr := <-c.notifyChanClose:
-			c.onChanClose(amqpErr)
+		if closed, interrupted := c.waitBeforeInit(delay); interrupted {
+			return closed
 		}
+	}
+}
+
+// reopenBackoff returns the wait before the channel that follows one which
+// stayed open for uptime, and the attempt that wait used. Only a client marked
+// by markRedeclares waits: there a new channel runs declares that can close it
+// again, a loop nothing else bounds. Elsewhere a channel closes under a caller's
+// publish, whose attempts are bounded, and a wait would only slow its failure.
+//
+// On a marked client a channel open at least the reconnect base is healthy: the
+// ladder resets and the re-open is immediate. A shorter one climbs the ladder
+// toward the cap, whatever closed it.
+func (c *AMQPClientImpl) reopenBackoff(attempt int, uptime time.Duration) (next int, delay time.Duration) {
+	// handleReInit's select can take the channel's close over done.
+	if c.isClosed() {
+		return attempt, 0
+	}
+	if !c.redeclares.Load() || uptime >= effectiveReconnectBase(c.reconnectDelay) {
+		return 0, 0
+	}
+	attempt++
+	delay = computeBackoff(c.reconnectDelay, c.reconnectMaxDelay, attempt)
+	c.log.Warn().Dur("uptime", uptime).
+		Int("attempt", attempt).
+		Dur("backoff", delay).
+		Msg("AMQP channel closed soon after it opened, waiting before re-open")
+	return attempt, delay
+}
+
+// waitBeforeInit waits d before the next channel init. interrupted reports that
+// Close or a connection close ended the wait, and closed which of the two it
+// was, as handleReInit returns it.
+func (c *AMQPClientImpl) waitBeforeInit(d time.Duration) (closed, interrupted bool) {
+	// Not ready for the whole wait, so a publish waits in waitForReady instead
+	// of taking the dead channel.
+	c.m.Lock()
+	c.isReady = false
+	c.m.Unlock()
+
+	select {
+	case <-c.done:
+		return true, true
+	case amqpErr := <-c.notifyConnClose:
+		c.onConnClose(amqpErr)
+		return false, true
+	case <-time.After(d):
+		return false, false
 	}
 }
 

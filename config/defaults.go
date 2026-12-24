@@ -84,7 +84,7 @@ const (
 // Messaging reconnection defaults
 const (
 	defaultReconnectDelay    = 5 * time.Second  // Reconnect backoff base and stability window
-	defaultReinitDelay       = 2 * time.Second  // Delay before channel reinitialization
+	defaultReinitDelay       = 2 * time.Second  // Delay after a channel that failed to open
 	defaultResendDelay       = 5 * time.Second  // Delay before retrying failed publishes
 	defaultConnectionTimeout = 30 * time.Second // Per-publish broker confirmation (ACK/NACK) wait
 	defaultReadyTimeout      = 5 * time.Second  // Pre-flight wait for a not-yet-ready client before a publish begins

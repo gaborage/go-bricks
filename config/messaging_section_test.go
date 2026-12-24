@@ -9,6 +9,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestMessagingReconnectDefaultsAreTheDocumentedValues pins the reconnect defaults to the
+// values the configuration reference states. The table below compares each default with
+// its own constant, so it cannot notice one that changed.
+func TestMessagingReconnectDefaultsAreTheDocumentedValues(t *testing.T) {
+	cfg := MessagingConfig{Broker: BrokerConfig{URL: testAMQPHost}}
+	require.NoError(t, normalizeMessaging(&cfg, false))
+
+	assert.Equal(t, 5*time.Second, cfg.Reconnect.Delay)
+	assert.Equal(t, 2*time.Second, cfg.Reconnect.ReinitDelay)
+	assert.Equal(t, 60*time.Second, cfg.Reconnect.MaxDelay)
+}
+
 func TestApplyMessagingDefaults(t *testing.T) {
 	tests := []struct {
 		name                      string

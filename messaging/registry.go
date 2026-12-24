@@ -1204,11 +1204,11 @@ func consumerLogFields(consumer *ConsumerDeclaration) map[string]any {
 // or the context is canceled. Returns (channel, true) on success and
 // (nil, false) on cancellation.
 //
-// The client does not pace a channel that opens and then closes at once: it waits
-// reInitDelay only after one that failed to open. What keeps a success followed
-// by an immediate close from spinning this loop is superviseConsumer's floor on
-// short sessions. While the client is not ready ConsumeFromQueue returns
-// errNotConnected, which takes the backoff path below.
+// A success-then-immediately-closing channel cannot become a tight spin: a
+// client the registry redeclares through backs off before it re-opens a channel
+// that closed soon after it opened (handleReInit), and while the client is not
+// ready ConsumeFromQueue returns errNotConnected, which takes the backoff path
+// below.
 func (r *Registry) resubscribe(ctx context.Context, consumer *ConsumerDeclaration, resume *streamResume, state *consumerState) (<-chan amqp.Delivery, bool) {
 	log := r.logger.WithFields(consumerLogFields(consumer))
 
@@ -1297,6 +1297,15 @@ type redeclareSource interface {
 
 var _ redeclareSource = (*AMQPClientImpl)(nil)
 
+// redeclareMarker is the optional client capability that paces the re-open of a
+// channel the registry's own declares can close. Only the registry's own client
+// is ever marked, never a source that merely drives a pass.
+type redeclareMarker interface {
+	markRedeclares()
+}
+
+var _ redeclareMarker = (*AMQPClientImpl)(nil)
+
 // redeclareToken is one driver's identity in the generation ledger, allocated
 // per source and keyed by its POINTER. Keying on the source value instead would
 // hash whatever a custom MessagingClientFactory returned, and the wrapper shape
@@ -1308,14 +1317,18 @@ type redeclareToken struct {
 	source channelGenerationer
 }
 
-// startRedeclaring opens the registry's topology-repair lifetime and, for a
-// client that announces its channels, starts the one goroutine that redeclares
-// on every new channel generation of that client — for as long as the registry
-// lives, consumers or not. The context is opened even when the client does not
-// announce, because it is also the halt signal: a source the registry does not
-// own is refused through that signal alone. Called from DeclareInfrastructure
-// with the pass locks held, and only there, so a registry never runs two.
+// startRedeclaring marks the registry's own client as the one that redeclares,
+// opens the registry's topology-repair lifetime and, for a client that announces
+// its channels, starts the one goroutine that redeclares on every new channel
+// generation of that client — for as long as the registry lives, consumers or
+// not. The context is opened even when the client does not announce, because it
+// is also the halt signal: a source the registry does not own is refused through
+// that signal alone. Called from DeclareInfrastructure with the pass locks held,
+// and only there, so a registry never runs two.
 func (r *Registry) startRedeclaring() {
+	if client, ok := r.client.(redeclareMarker); ok {
+		client.markRedeclares()
+	}
 	// Repair lives as long as the registry and serves no caller, so it keeps
 	// nothing of the call that armed it (ADR-198).
 	redeclareCtx, cancel := context.WithCancel(context.Background())

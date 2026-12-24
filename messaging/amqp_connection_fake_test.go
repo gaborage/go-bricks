@@ -16,10 +16,11 @@ var errNoScriptedChannel = errors.New("fake connection: no channel left in the s
 // yields the script's channel for that open, counted from zero, and fails once
 // the script answers nil.
 type fakeConnection struct {
-	mu     sync.Mutex
-	script func(n int) *fakeChannel
-	opened int
-	closed int
+	mu          sync.Mutex
+	script      func(n int) *fakeChannel
+	opened      int
+	closed      int
+	notifyClose chan *amqp.Error
 }
 
 func newFakeConnection(channels ...*fakeChannel) *fakeConnection {
@@ -43,7 +44,19 @@ func (f *fakeConnection) Channel() (amqpChannel, error) {
 	return ch, nil
 }
 
-func (f *fakeConnection) NotifyClose(c chan *amqp.Error) chan *amqp.Error { return c }
+func (f *fakeConnection) NotifyClose(c chan *amqp.Error) chan *amqp.Error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notifyClose = c
+	return c
+}
+
+// closeFromBroker reports a connection close to the client.
+func (f *fakeConnection) closeFromBroker() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notifyClose <- &amqp.Error{Code: amqp.ConnectionForced, Reason: "CONNECTION_FORCED"}
+}
 
 func (f *fakeConnection) Close() error {
 	f.mu.Lock()
