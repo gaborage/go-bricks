@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.76.0](https://github.com/gaborage/go-bricks/compare/v0.75.0...v0.76.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **database:** refuse a nil predicate at every builder door ([#2601](https://github.com/gaborage/go-bricks/issues/2601))
+* **database:** bind a nested Sqlizer operand as its filter does ([#2598](https://github.com/gaborage/go-bricks/issues/2598))
+* **messaging:** back off before re-opening a short-lived channel ([#2606](https://github.com/gaborage/go-bricks/issues/2606))
+* **messaging:** stop one key's consumer setup blocking the others ([#2604](https://github.com/gaborage/go-bricks/issues/2604))
+* **messaging:** start a long-lived consumer from a root of its own
+* **database:** let BuildUpsert target a partial unique index ([#2570](https://github.com/gaborage/go-bricks/issues/2570))
+* **outbox:** derive a keyed event's id from OutboxEvent.DedupKey ([#2561](https://github.com/gaborage/go-bricks/issues/2561))
+
+### Added
+
+* **database:** add the upsert option type and its sentinels ([#2569](https://github.com/gaborage/go-bricks/issues/2569)) ([b064043](https://github.com/gaborage/go-bricks/commit/b064043be40b3ad0c28e209611bfb15703e2ea71))
+* **database:** let BuildUpsert target a partial unique index ([#2570](https://github.com/gaborage/go-bricks/issues/2570)) ([6d584b7](https://github.com/gaborage/go-bricks/commit/6d584b791d53fc4e73d40d642396580827c26083))
+* **outbox:** derive a keyed event's id from OutboxEvent.DedupKey ([#2561](https://github.com/gaborage/go-bricks/issues/2561)) ([fec5acb](https://github.com/gaborage/go-bricks/commit/fec5acbc9438b80e137150208e8a44d9d1c56a57))
+* **outbox:** give the stores an insert that skips a duplicate id ([#2560](https://github.com/gaborage/go-bricks/issues/2560)) ([c7ca4fd](https://github.com/gaborage/go-bricks/commit/c7ca4fdb0bc60429706178b5d2978153c1651e20))
+
+
+### Fixed
+
+* **app:** warn at startup when a tenant database logs query parameters ([#2555](https://github.com/gaborage/go-bricks/issues/2555)) ([219ebd8](https://github.com/gaborage/go-bricks/commit/219ebd84737f7d866ff9462ea5603f8215c1db85))
+* **database:** bind a nested Sqlizer operand as its filter does ([#2598](https://github.com/gaborage/go-bricks/issues/2598)) ([39ef84c](https://github.com/gaborage/go-bricks/commit/39ef84c7dd62e7f4c7f444bac37247f359f4b22f))
+* **database:** rebind database and cache meters on provider swap ([#2565](https://github.com/gaborage/go-bricks/issues/2565)) ([ddf4e61](https://github.com/gaborage/go-bricks/commit/ddf4e6165a4b0cdcb827025316f90fe52a75829a))
+* **database:** refuse a nil predicate at every builder door ([#2601](https://github.com/gaborage/go-bricks/issues/2601)) ([1f2ffc4](https://github.com/gaborage/go-bricks/commit/1f2ffc42e9def1142a66f98788e6390099524ec7))
+* **database:** refuse a typed-nil conflict predicate in the options ([#2585](https://github.com/gaborage/go-bricks/issues/2585)) ([26d1701](https://github.com/gaborage/go-bricks/commit/26d17012201a0a9e7db8c276afc10cd70e04f569))
+* **deps:** update aws-sdk-go-v2 monorepo ([#2595](https://github.com/gaborage/go-bricks/issues/2595)) ([9aca481](https://github.com/gaborage/go-bricks/commit/9aca48164f742748f6722c79903edb2147206eae))
+* **deps:** update module github.com/go-viper/mapstructure/v2 to v2.6.0 ([#2553](https://github.com/gaborage/go-bricks/issues/2553)) ([69ab26a](https://github.com/gaborage/go-bricks/commit/69ab26a19a6e40f3bc8da01f01b28d2a914868c3))
+* **deps:** update module github.com/labstack/echo/v5 to v5.5.0 ([#2516](https://github.com/gaborage/go-bricks/issues/2516)) ([d29d07d](https://github.com/gaborage/go-bricks/commit/d29d07de8e89b1bde04c5f950e5a4cd55af4ba46))
+* **httpclient:** bind the client's log lines to the request context ([#2586](https://github.com/gaborage/go-bricks/issues/2586)) ([0cbfaca](https://github.com/gaborage/go-bricks/commit/0cbfaca0a7941daf3556c08fc286e63c91a6ecd0))
+* **httpclient:** mint one trace header id per call ([#2584](https://github.com/gaborage/go-bricks/issues/2584)) ([9110c8f](https://github.com/gaborage/go-bricks/commit/9110c8f4ff258acfa8f912295b892ad9de13b7c0))
+* **httpclient:** rebind meter and client tracer on provider swap ([#2567](https://github.com/gaborage/go-bricks/issues/2567)) ([99a19a1](https://github.com/gaborage/go-bricks/commit/99a19a1bfef0bdd3c10d84860f59918d4393f299))
+* **httpclient:** validate the outbound X-Request-ID before sending it ([#2558](https://github.com/gaborage/go-bricks/issues/2558)) ([2a5668b](https://github.com/gaborage/go-bricks/commit/2a5668bead450559ebd01cfc7bab0a896fd9c21e))
+* **messaging:** back off before re-opening a short-lived channel ([#2606](https://github.com/gaborage/go-bricks/issues/2606)) ([dc2369a](https://github.com/gaborage/go-bricks/commit/dc2369a034e59123047e52561a198d57e9b3c03e))
+* **messaging:** declare owned topology first in a redeclare pass ([#2607](https://github.com/gaborage/go-bricks/issues/2607)) ([04a6713](https://github.com/gaborage/go-bricks/commit/04a67132d8fb804d41db87e377ec5c70797790d4))
+* **messaging:** hand typed and sealed door refusals to the refusal handler ([#2592](https://github.com/gaborage/go-bricks/issues/2592)) ([56b17d0](https://github.com/gaborage/go-bricks/commit/56b17d09222c4eb31e4ea750533dbe7616a716d4))
+* **messaging:** let a consumer settle a delivery refused for its tenant stamp ([#2588](https://github.com/gaborage/go-bricks/issues/2588)) ([6d9da0c](https://github.com/gaborage/go-bricks/commit/6d9da0c44620bdb5591da0a42f8caff7f66195f8))
+* **messaging:** rebind meter and receive tracer on provider swap ([#2566](https://github.com/gaborage/go-bricks/issues/2566)) ([ea052c9](https://github.com/gaborage/go-bricks/commit/ea052c9ede04875beb78bc77e81c8903c4f1b7f0))
+* **messaging:** run a refusal handler with no tenant, whoever started it ([#2589](https://github.com/gaborage/go-bricks/issues/2589)) ([4fa6955](https://github.com/gaborage/go-bricks/commit/4fa6955eefd08ab7584a4ff4764c93db1bdd6493))
+* **messaging:** start a long-lived consumer from a root of its own ([d3a0f39](https://github.com/gaborage/go-bricks/commit/d3a0f391113e99cfffdf140bfbd6a63fbda2e0c9))
+* **messaging:** stop one key's consumer setup blocking the others ([#2604](https://github.com/gaborage/go-bricks/issues/2604)) ([0f615c1](https://github.com/gaborage/go-bricks/commit/0f615c1a857ed8a6508ba87071f2ef47fb492ea6))
+* **observability:** add a binding that follows the installed provider ([#2564](https://github.com/gaborage/go-bricks/issues/2564)) ([2f91652](https://github.com/gaborage/go-bricks/commit/2f9165297207b0e119eac8f39bb16fa99e5b07f2))
+* **observability:** cancel in-flight flushes when Shutdown starts ([#2559](https://github.com/gaborage/go-bricks/issues/2559)) ([5d2d1ef](https://github.com/gaborage/go-bricks/commit/5d2d1ef3fee89856c9840162b7ab2143fc76318d))
+* **scheduler:** store the run's correlation id in the job context ([#2556](https://github.com/gaborage/go-bricks/issues/2556)) ([e6dbbee](https://github.com/gaborage/go-bricks/commit/e6dbbeedb6da7733f73fa8cd73a91f1d4b7d9b2d))
+
+
+### Changed
+
+* **database:** share one body across the four JOIN doors ([#2599](https://github.com/gaborage/go-bricks/issues/2599)) ([bbc19c2](https://github.com/gaborage/go-bricks/commit/bbc19c206736a615b4a5dbc391aa5c3250a1a6fa))
+* **messaging:** drop the registry's own cancelable sleep ([#2605](https://github.com/gaborage/go-bricks/issues/2605)) ([a6f2957](https://github.com/gaborage/go-bricks/commit/a6f29576935ff023b9779b1a07cb55d673b1bbe4))
+* **messaging:** yield the port's channel from the connection ([#2597](https://github.com/gaborage/go-bricks/issues/2597)) ([efc4a77](https://github.com/gaborage/go-bricks/commit/efc4a77bb6f90d221de62ca93d15ccde0cc260fe))
+* **trace:** validate request ids with a byte loop, not a regexp ([#2554](https://github.com/gaborage/go-bricks/issues/2554)) ([573fc31](https://github.com/gaborage/go-bricks/commit/573fc31e4ad5792b87e1a51503ca79d016e07841))
+
 ## [0.75.0](https://github.com/gaborage/go-bricks/compare/v0.74.0...v0.75.0) (2026-12-18)
 
 
