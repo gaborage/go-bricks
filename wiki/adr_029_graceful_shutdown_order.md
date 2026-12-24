@@ -68,12 +68,12 @@
 > context the phase is handed is not spent whole on a stuck handler before modules and the
 > telemetry flush run. On expiry it logs a WARN naming how many supervisors are still running and
 > the window it allowed, and returns while those supervisors may still run handlers and write consumer
-> state. Known limit: `Manager.StopConsumers(ctx)` acquires the manager's consumer lock before its
-> context applies, and an in-flight `EnsureConsumers` setup holds that lock for up to
-> `infraSetupTimeout` (45s, `messaging/constants.go`), so a stop that races a consumer setup can wait
-> on the lock past its deadline; the context bounds the join, not that lock wait. `Manager.Close()` keeps no context and joins within the
-> fixed cap alone; a join the stop phase already gave up on is not waited on again, so Close goes
-> on to close the clients. The context parameter is a compile break (`fix(messaging)!:`) rather
+> state. A stop that races an `EnsureConsumers` setup used to wait on the manager's consumer lock past
+> its deadline; since [ADR-202](adr_202_per_key_consumer_setup.md) it joins that setup within the same
+> window. `Manager.Close()` keeps no context and joins within the
+> fixed cap alone; supervisors the stop phase already gave up on are not waited on again, so Close goes
+> on to close the clients. A setup still in flight is: it can cost Close a second window of at most 5s
+> (ADR-202). The context parameter is a compile break (`fix(messaging)!:`) rather
 > than an additive `StopConsumersContext`: the no-argument form would have joined on a budget the
 > caller could not see or shorten. See `[C70.14]` in [migrations.md](migrations.md) and #1685.
 >

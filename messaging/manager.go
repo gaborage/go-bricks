@@ -20,13 +20,15 @@ import (
 
 // BrokerURLProvider provides per-key AMQP configurations.
 // This interface abstracts where tenant-specific messaging configs come from.
+// The manager calls it concurrently for different keys, so it must be safe for concurrent use.
 type BrokerURLProvider interface {
 	// BrokerURL returns the AMQP broker URL for the given key.
 	// For single-tenant apps, key will be "". For multi-tenant, key will be the tenant ID.
 	BrokerURL(ctx context.Context, key string) (string, error)
 }
 
-// ClientFactory creates AMQP clients from URLs
+// ClientFactory creates AMQP clients from URLs. The manager calls it concurrently for
+// different keys, so it must be safe for concurrent use.
 type ClientFactory func(string, logger.Logger) AMQPClient
 
 // ReleaseFunc releases a lease obtained from Publisher. Callers must invoke it (typically
@@ -60,16 +62,20 @@ type Manager struct {
 	// Publishers (evictable) — the resourcepool owns lease/LRU/idle-cleanup bookkeeping.
 	pubPool *resourcepool.Pool[AMQPClient]
 
-	// Consumers (long-lived)
+	// Consumers (long-lived). consMu guards the three maps and is never held across
+	// broker I/O: a setup pass takes it to begin and to install, and runs in between
+	// under its key's singleflight slot alone. Lock order is consMu before Registry.mu;
+	// a pass's own registry holds its mu across declares, which no consMu holder can
+	// wait on because the registry is unreachable from the map until it is installed.
 	consMu        sync.RWMutex
 	consumers     map[string]*consumerEntry
 	replayedHashs map[string]uint64 // Tracks declaration hashes to prevent duplicate replay
+	setups        map[string]*consumerSetup
 
 	// closed flips to true the moment Close begins, mirroring resourcepool.Pool's flag
 	// (the publisher side gets its closed state from the pool; the consumer side has no
-	// pool to ask). It is atomic rather than consMu-guarded because EnsureConsumers must
-	// read it without ever blocking on a lock an in-flight setup pass holds across a
-	// broker dial — see consumersReplayed's TryRLock rationale.
+	// pool to ask). It is atomic rather than consMu-guarded because Close sets it before
+	// the publisher teardown, ahead of the point where it takes consMu.
 	closed atomic.Bool
 
 	// Singleflight for concurrent consumer initialization
@@ -89,6 +95,13 @@ type consumerEntry struct {
 	registry *Registry
 	started  bool
 	key      string
+}
+
+// consumerSetup is one key's setup pass in flight. The pass is registered so a
+// StopConsumers or Close that lands during it can reach consumers no map holds yet.
+type consumerSetup struct {
+	stop context.CancelFunc
+	done chan struct{} // closed once the pass has installed its consumers or rolled back
 }
 
 // ManagerOptions configures the Manager
@@ -192,6 +205,7 @@ func NewMessagingManager(resourceSource BrokerURLProvider, log logger.Logger, op
 		}),
 		consumers:                make(map[string]*consumerEntry),
 		replayedHashs:            make(map[string]uint64),
+		setups:                   make(map[string]*consumerSetup),
 		tenantStamps:             opts.TenantStamps,
 		consumerResubscribeDelay: opts.ConsumerResubscribeDelay,
 	}
@@ -262,18 +276,16 @@ func (m *Manager) EnsureConsumers(ctx context.Context, key string, decls *Declar
 	}
 }
 
-// ensureConsumersInternal performs the actual consumer setup. declHash is computed once by
-// EnsureConsumers and threaded through, so the fast path and this path provably compare the
-// same value and the declarations are walked once per setup rather than twice.
-func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls *Declarations, declHash uint64) error {
+// beginSetup registers a setup pass for key, or returns a nil setup when there is nothing to
+// run: the key is already set up, its declarations differ from the replayed ones, or the
+// manager is closed. EnsureConsumers' singleflight admits one pass per key at a time.
+func (m *Manager) beginSetup(key string, declHash uint64, stop context.CancelFunc) (*consumerSetup, error) {
 	m.consMu.Lock()
 	defer m.consMu.Unlock()
 
-	// Re-check under the lock: 1.3's guard is a pre-lock read, so a Close that lands
-	// between it and this Lock would otherwise let the setup pass install a consumer into
-	// the map Close just drained — the very connection leak this change exists to close.
+	// EnsureConsumers' guard is a pre-lock read, so a Close can land after it.
 	if m.closed.Load() {
-		return ErrManagerClosed
+		return nil, ErrManagerClosed
 	}
 
 	// Check if we've already replayed these exact declarations
@@ -284,10 +296,10 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 				Str("key", key).
 				Uint64("hash", declHash).
 				Msg("Declarations already replayed for key - skipping (idempotent)")
-			return nil
+			return nil, nil
 		}
 		// Different declarations for same key - this is an error
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"messaging: attempt to replay different declarations for key %s (existing hash=%d, new hash=%d)",
 			key, existingHash, declHash,
 		)
@@ -297,9 +309,90 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 	if entry, exists := m.consumers[key]; exists {
 		if entry.started {
 			m.replayedHashs[key] = declHash
-			return nil // Already set up
+			return nil, nil // Already set up
 		}
 	}
+
+	setup := &consumerSetup{stop: stop, done: make(chan struct{})}
+	m.setups[key] = setup
+	return setup, nil
+}
+
+// endSetup retires a pass and releases everything waiting for it.
+func (m *Manager) endSetup(key string, setup *consumerSetup) {
+	m.consMu.Lock()
+	defer m.consMu.Unlock()
+	delete(m.setups, key)
+	close(setup.done)
+}
+
+// awaitSetup waits until key has no setup pass in flight, or ctx ends.
+func (m *Manager) awaitSetup(ctx context.Context, key string) {
+	m.consMu.RLock()
+	setup := m.setups[key]
+	m.consMu.RUnlock()
+	if setup == nil {
+		return
+	}
+	select {
+	case <-setup.done:
+	case <-ctx.Done():
+	}
+}
+
+// installConsumers hands a finished pass's client and registry to the consumers map, setting
+// *owned as it does. A manager that closed during the pass gets nothing installed: the pass
+// stops its own consumers, closes its client and returns ErrManagerClosed. A StopConsumers that
+// landed during the pass (consumerCtx ended) leaves the key installed but stopped, as it leaves
+// every key that was already installed.
+func (m *Manager) installConsumers(consumerCtx context.Context, entry *consumerEntry, declHash uint64, owned *bool) error {
+	*owned = m.recordConsumers(entry, declHash)
+	if !*owned || consumerCtx.Err() != nil {
+		// Background: the stop belongs to no caller, and the registry's own budget bounds the join.
+		entry.registry.StopConsumers(context.Background()) // NOSONAR S8239: deliberate, see the comment above
+	}
+	if !*owned {
+		m.closeClientOnRollback(entry.client, entry.key, "manager_closed")
+		return ErrManagerClosed
+	}
+	return nil
+}
+
+// recordConsumers writes entry and its declaration hash together, unless the manager closed.
+// closed is read under consMu because Close sets it before it drains the maps under the same
+// lock: a pass either sees the flag here or installs early enough to be drained.
+func (m *Manager) recordConsumers(entry *consumerEntry, declHash uint64) bool {
+	m.consMu.Lock()
+	defer m.consMu.Unlock()
+	if m.closed.Load() {
+		return false
+	}
+	m.consumers[entry.key] = entry
+	m.replayedHashs[entry.key] = declHash
+	return true
+}
+
+// ensureConsumersInternal performs the actual consumer setup. declHash is computed once by
+// EnsureConsumers and threaded through, so the fast path and this path provably compare the
+// same value and the declarations are walked once per setup rather than twice.
+func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls *Declarations, declHash uint64) error {
+	// The consumers' context is the key and nothing else. In multi-tenant mode they
+	// start lazily from an HTTP request context, and neither half of it may reach
+	// them: its cancellation would stop every consumer when that first request ends,
+	// and its values would be handed to every later delivery (see lifetimeContext).
+	// The key is set on a new root, so an empty key leaves no tenant at all rather
+	// than the starter's. Consumer lifetime is governed solely by StopConsumers/Close.
+	//
+	// The pass reads this same context to learn that it was stopped: a second one could
+	// still look live after the registry had already seen the stop. It is not canceled on
+	// return, because installed consumers keep running under it.
+	consumerCtx, stop := context.WithCancel(multitenant.SetTenant(context.Background(), key)) // NOSONAR S8239: deliberate, see the comment above
+
+	setup, err := m.beginSetup(key, declHash, stop)
+	if setup == nil {
+		return err
+	}
+	defer m.endSetup(key, setup)
 
 	// Setup runs on its own best-effort budget, detached from the caller's
 	// deadline: a lazy-start request's ~5s deadline expiring mid-declare
@@ -320,7 +413,8 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 	// EnsureConsumers' singleflight closure, one frame up and past them — leaving
 	// the client unclosed with its reconnect supervisor still dialing, and
 	// recording nothing, so every later request for the key builds another one.
-	// The flag flips at the map write below, past which the entry owns the client.
+	// The flag flips at the map write (installConsumers), past which the entry owns
+	// the client.
 	owned := false
 	defer func() { m.closeOnPanicUnlessOwned(recover(), client, key, &owned) }()
 
@@ -338,27 +432,34 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 		return fmt.Errorf("failed to declare messaging infrastructure: %w", err)
 	}
 
-	// The consumers' context is the key and nothing else. In multi-tenant mode they
-	// start lazily from an HTTP request context, and neither half of it may reach
-	// them: its cancellation would stop every consumer when that first request ends,
-	// and its values would be handed to every later delivery (see lifetimeContext).
-	// The key is set on a new root, so an empty key leaves no tenant at all rather
-	// than the starter's. Consumer lifetime is governed solely by StopConsumers/Close.
-	consumerCtx := multitenant.SetTenant(context.Background(), key)
-	if err := registry.StartConsumers(consumerCtx); err != nil {
-		m.closeClientOnRollback(client, key, "start_consumers")
-		return fmt.Errorf("failed to start messaging consumers: %w", err)
-	}
-
-	m.consumers[key] = &consumerEntry{
+	entry := &consumerEntry{
 		client:   client,
 		registry: registry,
 		started:  true,
 		key:      key,
 	}
-	owned = true // the map owns the client now: closing it here would kill live consumers
+	if consumerCtx.Err() != nil {
+		// Never started: the modules behind these handlers may already be shutting down.
+		return m.installConsumers(consumerCtx, entry, declHash, &owned)
+	}
 
-	m.replayedHashs[key] = declHash
+	// Until the registry is installed, only consumerCtx lets a stop reach its handlers.
+	if err := registry.StartConsumers(consumerCtx); err != nil {
+		if consumerCtx.Err() != nil && errors.Is(err, context.Canceled) {
+			// The stop ended the start: the key is stopped, not failed. A subscription the
+			// broker refused while a stop was landing is still a failure of its own.
+			return m.installConsumers(consumerCtx, entry, declHash, &owned)
+		}
+		// The registry is dropped here, so no later stop could join a handler it started. Background:
+		// the join belongs to no caller, and the registry's own budget bounds it.
+		registry.StopConsumers(context.Background()) // NOSONAR S8239: deliberate, see the comment above
+		m.closeClientOnRollback(client, key, "start_consumers")
+		return fmt.Errorf("failed to start messaging consumers: %w", err)
+	}
+
+	if err := m.installConsumers(consumerCtx, entry, declHash, &owned); err != nil {
+		return err
+	}
 
 	m.logger.Info().
 		Str("key", key).
@@ -372,17 +473,9 @@ func (m *Manager) ensureConsumersInternal(ctx context.Context, key string, decls
 // consumersReplayed reports whether key's consumers were already set up from exactly these
 // declarations — i.e. whether ensureConsumersInternal would return nil without doing any work.
 //
-// TryRLock, not RLock: ensureConsumersInternal holds consMu in WRITE mode for its whole pass,
-// including the broker dial, and consMu is manager-wide rather than per-key. A blocking RLock here
-// would therefore park any caller — even one for an unrelated key — behind an in-flight setup,
-// before the select that is supposed to honor its context, reinstating the very uncancelable wait
-// this path exists to remove and widening it across tenants. Failing to acquire only costs the
-// fast path: the caller falls through to DoChan, where ensureConsumersInternal re-checks
-// idempotency under the real lock, so the answer is never wrong — just not free.
+// It takes no context, which is safe because no consMu holder waits on a broker.
 func (m *Manager) consumersReplayed(key string, declHash uint64) bool {
-	if !m.consMu.TryRLock() {
-		return false
-	}
+	m.consMu.RLock()
 	defer m.consMu.RUnlock()
 	existing, ok := m.replayedHashs[key]
 	return ok && existing == declHash
@@ -491,6 +584,9 @@ func (m *Manager) observePublisherChannels(key string, client AMQPClient, pooled
 		defer close(done)
 		defer m.forgetPublisher(key, token)
 		observeChannelReady(source, observerCtx.Done(), func() {
+			// A wake during the key's own setup waits for the registry that setup
+			// installs: skipping it would lose this rotation's repair.
+			m.awaitSetup(observerCtx, key)
 			if registry := m.registryFor(key); registry != nil {
 				registry.redeclareTopologyFrom(observerCtx, token)
 			}
@@ -509,10 +605,8 @@ func (m *Manager) forgetPublisher(key string, token *redeclareToken) {
 }
 
 // registryFor returns the consumer registry installed for key, or nil when the
-// key has none — before its first EnsureConsumers, and after Close drained the
-// map. A plain RLock, not consumersReplayed's TryRLock: this runs on a background
-// observer, where waiting out an in-flight setup pass costs nothing and losing the
-// pass would cost a repair.
+// key has none — before its first EnsureConsumers installs one, and after Close
+// drained the map.
 func (m *Manager) registryFor(key string) *Registry {
 	m.consMu.RLock()
 	defer m.consMu.RUnlock()
@@ -632,7 +726,8 @@ func (m *Manager) StopCleanup() {
 // shared window — ctx's deadline, capped at consumerStopBudget — so it returns once no handler
 // is running or the window closed.
 // The join happens after consMu is released, so a handler reading ConsumerStates cannot
-// deadlock it. Idempotent:
+// deadlock it. A setup pass in flight is stopped too and joined under the same window: it
+// leaves its key installed but stopped, or free if it fails on its own. Idempotent:
 // Registry.StopConsumers guards on its active flag, so a subsequent Close (which also stops
 // consumers) is safe. Registry.StopConsumers also halts topology repair, outside its active-flag
 // guard so a publisher-only registry stops too. Unlike Close it does not mark the manager closed
@@ -646,8 +741,20 @@ func (m *Manager) StopCleanup() {
 func (m *Manager) StopConsumers(ctx context.Context) {
 	m.consMu.Lock()
 	pending := cancelRegistries(m.consumers)
+	setups := stopSetups(m.setups)
 	m.consMu.Unlock()
-	joinRegistries(ctx, pending)
+	m.joinStopped(ctx, pending, setups)
+}
+
+// stopSetups tells every setup pass in flight to leave no consumer running, without waiting.
+// Callers hold consMu.
+func stopSetups(inFlight map[string]*consumerSetup) []*consumerSetup {
+	stopped := make([]*consumerSetup, 0, len(inFlight))
+	for _, setup := range inFlight {
+		setup.stop()
+		stopped = append(stopped, setup)
+	}
+	return stopped
 }
 
 // registryJoin is a canceled registry and the supervisors it still has to join.
@@ -671,14 +778,31 @@ func cancelRegistries(consumers map[string]*consumerEntry) []registryJoin {
 	return pending
 }
 
-// joinRegistries waits for every canceled registry's supervisors under ONE shared window,
-// ctx's deadline capped at consumerStopBudget, so N registries cost at most one window
-// rather than N. Callers must not hold consMu.
-func joinRegistries(ctx context.Context, pending []registryJoin) {
+// joinStopped waits for every canceled registry's supervisors and every stopped setup pass
+// under ONE shared window, ctx's deadline capped at consumerStopBudget, so N of them cost at
+// most one window rather than N. Callers must not hold consMu.
+func (m *Manager) joinStopped(ctx context.Context, pending []registryJoin, setups []*consumerSetup) {
 	ctx, cancel, budget := stopWindow(ctx, consumerStopBudget)
 	defer cancel()
 	for _, p := range pending {
 		p.registry.waitSupervisors(ctx, p.supervisors, budget)
+	}
+	for _, setup := range setups {
+		select {
+		case <-setup.done:
+		case <-ctx.Done():
+			// The supervisors may have used up the window: a pass that has finished ties
+			// with ctx in the select above and must not be reported as still in flight.
+			select {
+			case <-setup.done:
+				continue
+			default:
+			}
+			m.logger.Warn().
+				Dur("stop_budget", budget).
+				Msg("Consumer setup still in flight after the stop budget; it will stop its own consumers")
+			return
+		}
 	}
 }
 
@@ -691,8 +815,8 @@ func joinRegistries(ctx context.Context, pending []registryJoin) {
 // under the historical "errors closing messaging clients" prefix.
 func (m *Manager) Close() error {
 	// Flip closed BEFORE any teardown, matching resourcepool.Close: it establishes the
-	// happens-before that lets ensureConsumersInternal's re-check see the flag once it
-	// acquires consMu after this drain releases it.
+	// happens-before that lets recordConsumers see the flag once it acquires consMu
+	// after this drain releases it.
 	m.closed.Store(true)
 
 	var allErrs []error
@@ -707,17 +831,18 @@ func (m *Manager) Close() error {
 
 	// Close all consumers (and their registries). The clients close only after the
 	// supervisors are joined, so no handler is still running on one; the join runs outside
-	// consMu, which the swap below makes safe: ensureConsumersInternal re-checks closed
-	// under consMu and never sees these entries again.
+	// consMu, which the swap below makes safe: a setup pass re-checks closed under
+	// consMu before it installs, and rolls itself back.
 	m.consMu.Lock()
 	consumers := m.consumers
 	pending := cancelRegistries(consumers)
+	setups := stopSetups(m.setups)
 	m.consumers = make(map[string]*consumerEntry)
 	m.replayedHashs = make(map[string]uint64)
 	m.consMu.Unlock()
 
 	// Close takes no context: its join is bounded by consumerStopBudget alone.
-	joinRegistries(context.Background(), pending)
+	m.joinStopped(context.Background(), pending, setups)
 	for key, entry := range consumers {
 		if err := entry.client.Close(); err != nil {
 			allErrs = append(allErrs, fmt.Errorf("error closing consumer for key %s: %w", key, err))

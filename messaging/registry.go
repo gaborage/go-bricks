@@ -492,7 +492,11 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 //
 // ctx contributes its tenant and its cancellation to the consumers, and nothing
 // else: every delivery's context starts from a root of the registry's own, so no
-// other value of ctx reaches a handler (ADR-198).
+// other value of ctx reaches a handler (ADR-198). If ctx ends before the
+// start returns, no further consumer subscribes, those that did are canceled, and the
+// start returns ctx's error; a subscription that fails returns its own error, whether or
+// not ctx has ended. A start that fails, for that or any other reason, does not
+// wait for a handler already running: the next StopConsumers joins it, after a retry too.
 func (r *Registry) StartConsumers(ctx context.Context) error {
 	r.rearmRedeclaring()
 
@@ -520,19 +524,7 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 		Int("consumers_with_handlers", consumersWithHandlers).
 		Msg("Starting message consumers")
 
-	// Diagnostic: Detect duplicate queue consumers (warning only, not blocking)
-	queueCounts := make(map[string]int)
-	for _, key := range r.consumerOrder {
-		queueCounts[key.Queue]++
-	}
-	for queue, count := range queueCounts {
-		if count > 1 {
-			r.logger.Warn().
-				Str("queue", queue).
-				Int("consumer_count", count).
-				Msg("Multiple consumers registered for same queue - may indicate duplicate declarations")
-		}
-	}
+	r.warnSharedQueuesLocked()
 
 	// The consumers keep the starting context's tenant and its cancellation, and
 	// nothing else of it (see lifetimeContext).
@@ -544,7 +536,7 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 	}
 	// Installed before the loop so a start that fails midway still leaves the
 	// supervisors it did spawn for the next stop to join.
-	r.supervisors = newSupervisorGroup()
+	r.supervisors = newSupervisorGroup(r.supervisors)
 
 	// Start each consumer with a handler
 	for _, key := range r.consumerOrder {
@@ -555,6 +547,13 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 				Str("event_type", consumer.EventType).
 				Msg("Consumer has no handler, skipping (documentation only)")
 			continue
+		}
+
+		// Checked here because the client's subscribe ignores its context: a stop that
+		// lands during one subscription must not open the next.
+		if err := ctx.Err(); err != nil {
+			r.cancelConsumers()
+			return fmt.Errorf("consumer start canceled before queue %s: %w", consumer.Queue, err)
 		}
 
 		r.logger.Info().
@@ -569,9 +568,32 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 		}
 	}
 
+	// The last subscription can outlast ctx too.
+	if err := ctx.Err(); err != nil {
+		r.cancelConsumers()
+		return fmt.Errorf("consumer start canceled: %w", err)
+	}
+
 	r.consumersActive = true
 	r.logger.Info().Msg("All consumers started successfully")
 	return nil
+}
+
+// warnSharedQueuesLocked warns of each queue more than one consumer is registered on, which
+// may be a duplicate declaration. It blocks nothing. The caller holds mu.
+func (r *Registry) warnSharedQueuesLocked() {
+	queueCounts := make(map[string]int)
+	for _, key := range r.consumerOrder {
+		queueCounts[key.Queue]++
+	}
+	for queue, count := range queueCounts {
+		if count > 1 {
+			r.logger.Warn().
+				Str("queue", queue).
+				Int("consumer_count", count).
+				Msg("Multiple consumers registered for same queue - may indicate duplicate declarations")
+		}
+	}
 }
 
 // rearmRedeclaring reopens topology repair on a registry that declared and was
@@ -597,9 +619,8 @@ func (r *Registry) rearmRedeclaring() {
 	// Pre-checked under mu ALONE, which is legal because redeclareDone is written
 	// under redeclareMu and mu both, so either lock reads it. The point is to keep
 	// the common case — a start with nothing halted — off redeclareMu entirely: a
-	// pass holds that mutex across broker RPCs no context cancels, and the caller
-	// above us holds the manager-wide consMu across this whole call, so queueing
-	// here would stall every other key's EnsureConsumers behind one slow broker.
+	// pass holds that mutex across broker RPCs no context cancels, so queueing
+	// here would hold up a start that has nothing to re-arm.
 	r.mu.RLock()
 	needsRearm := r.declared && r.redeclareHalted()
 	r.mu.RUnlock()
@@ -712,8 +733,15 @@ type supervisorGroup struct {
 	reported atomic.Bool
 }
 
-func newSupervisorGroup() *supervisorGroup {
-	return &supervisorGroup{done: make(chan struct{})}
+// newSupervisorGroup returns a group that also counts previous, when there is one, as a
+// member: supervisors of a start that failed midway, or that a stop gave up on, can outlive
+// the next start, and the registry holds one group for a stop to join.
+func newSupervisorGroup(previous *supervisorGroup) *supervisorGroup {
+	group := &supervisorGroup{done: make(chan struct{})}
+	if previous != nil {
+		group.wg.Go(func() { <-previous.drained() })
+	}
+	return group
 }
 
 // drained returns a channel closed once every supervisor in the group has exited.
@@ -1129,7 +1157,10 @@ func (r *Registry) superviseConsumer(ctx context.Context, consumer *ConsumerDecl
 	// supervisor to justify them: subscribed forever, or given up forever.
 	defer state.markSupervisorStopped()
 
-	for {
+	// Checked before every session: a subscription can complete after its consumer was
+	// canceled, and handleMessages chooses at random between a waiting delivery and an
+	// ended context, so it could hand one to a module that has shut down.
+	for ctx.Err() == nil {
 		// Run one subscription session until the delivery channel closes
 		// (reconnect needed) or the context is canceled (stop for good).
 		sessionStart := time.Now()

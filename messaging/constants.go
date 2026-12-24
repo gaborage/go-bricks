@@ -104,8 +104,9 @@ const (
 	// abort mid-declare-loop and roll back otherwise-successful setup. It is a
 	// SOFT bound, not a hard wall-clock cap: it cancels the readiness wait and
 	// fail-fasts between declares, but amqp091 declare RPCs are not context-aware
-	// on the wire, so a single already-issued declare that blocks can outlast it
-	// (and hold consMu past expiry — the F17 lock-hold tradeoff). Must exceed
-	// readyTimeoutDuration (the wait phase) with headroom for the declares.
+	// on the wire, so a single already-issued declare that blocks can outlast it.
+	// That delays its own key alone: setup holds no manager-wide lock across broker
+	// I/O (ADR-202). Must exceed readyTimeoutDuration (the wait phase) with headroom
+	// for the declares.
 	infraSetupTimeout = 45 * time.Second
 )
