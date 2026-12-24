@@ -19383,7 +19383,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   subquery. The two are usually on different lines, so find them apart and match them by reading:
 
   ```bash
-  # the nesting doors, called or taken as method values; with no hit here, stop: no-match
+  # the nesting doors, called or taken as method values; with no hit in any module searched, stop: no-match
   git grep -nE '(^|[^A-Za-z0-9_])(Not|Exists|NotExists|InSubquery|SubqueryColumn)([^A-Za-z0-9_]|$)' -- '*.go'
   # a squirrel value or a filter passed as a filter's value or a Having argument
   git grep -nE '\.(Eq|NotEq|Lt|Lte|Gt|Gte|Between|In|NotIn|Having)\(.*((squirrel|sq)\.|[^A-Za-z0-9_]f\.[A-Z]|Filter\(\)\.)' -- '*.go'
@@ -19398,6 +19398,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   (`git grep -nE '"github.com/Masterminds/squirrel"' -- '*.go'` shows it), substitute it. Two
   filters side by side on one line (`f.And(f.Eq(…), f.Eq(…))`), or a filter passed to `Having`,
   match the second grep and are not hits unless one of them has a Sqlizer operand.
+  Run the greps in every module of yours that builds filters, a shared query-helper library
+  included: the nesting door and the operand can sit in different modules. They find where a
+  Sqlizer is written, not every path it travels, so at each nesting-door hit read every operand,
+  and trace one that is a variable, a parameter or a struct field to the values it can hold.
 - scope: an operand of `f.Eq`, `f.NotEq`, `f.Lt`, `f.Lte`, `f.Gt`, `f.Gte`, `f.Between`, or of
   `In`/`NotIn` of either family, list elements included, in a filter passed to `f.Not` or in the
   `Where`, `JoinOn` or `Having` filter of a subquery passed to `f.Exists`, `f.NotExists`,
