@@ -19507,6 +19507,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   - no row, which an empty `Or` meant: decide the empty case before building the query, usually by
     returning the empty result without querying (`if len(filters) == 0 { return nil, nil }`). Do
     not guard the `Where` instead: that turns nothing into everything.
+  - an empty group nested in a larger filter: it was a constant, false for an `Or` and true for an
+    `And`, and the rest of the filter still decided. `f.Or(f.Or(), f.Eq("id", 1))` matched
+    `id = 1`, so returning the empty result there loses rows. Leave the member out where the
+    enclosing group ignores that constant (an `Or` holding a false, an `And` holding a true), and
+    settle the enclosing group as above where it does not.
   - an empty JOIN condition: decide the empty case before adding the JOIN. An empty `jf.And` meant
     every row pair, which `CrossJoinOn(table)` asks for explicitly; an empty `jf.Or` meant none.
   - a mistake: return your own error, or let `ToSQL()` fail and match it with
