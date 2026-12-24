@@ -1455,8 +1455,8 @@ func reconnectBackoff(base, maxDelay time.Duration, attempt int) time.Duration {
 // invalidBrokerURLReason replaces a broker-URL parse failure reason that quotes the URL.
 const invalidBrokerURLReason = "invalid URL"
 
-// connect creates a new AMQP connection.
-func (c *AMQPClientImpl) connect() (*amqp.Connection, error) {
+// connect dials the broker, installs the connection and returns it.
+func (c *AMQPClientImpl) connect() (amqpConnection, error) {
 	// SECURITY: a misread URL's host is password text; dialing it sends that text to
 	// the resolver. The refusal is fixed text, and the retry loop treats it as any
 	// other connect error.
@@ -1475,7 +1475,6 @@ func (c *AMQPClientImpl) connect() (*amqp.Connection, error) {
 		// included, and every reconnect attempt logs it. Masking here covers every dialer.
 		return nil, credurl.RedactError(err, c.brokerURL, invalidBrokerURLReason)
 	}
-	// Store as interface and also return underlying real connection when available.
 	// A dial that finished after Close must not be installed: Close already ran
 	// its teardown, so nothing else would ever close this connection.
 	if !c.changeConnection(ac) {
@@ -1486,24 +1485,11 @@ func (c *AMQPClientImpl) connect() (*amqp.Connection, error) {
 	tracking.RecordConnectionEvent("create", nil)
 
 	c.log.Info().Msg("Connected to AMQP broker")
-	// Return the concrete connection when the dialer produced one; otherwise nil
-	if rc, ok := ac.(*amqp.Connection); ok {
-		return rc, nil
-	}
-	return nil, nil
-}
-
-// reInitConnection returns the given real connection, falling back to the
-// installed one when none is given.
-func (c *AMQPClientImpl) reInitConnection(conn *amqp.Connection) amqpConnection {
-	if conn != nil {
-		return conn
-	}
-	return c.connection
+	return ac, nil
 }
 
 // handleReInit manages channel initialization and reinitialization.
-func (c *AMQPClientImpl) handleReInit(conn *amqp.Connection) bool {
+func (c *AMQPClientImpl) handleReInit(conn amqpConnection) bool {
 	for {
 		// The select below picks at random among ready cases, so a close
 		// notification can win over done after Close; start no init then.
@@ -1514,7 +1500,7 @@ func (c *AMQPClientImpl) handleReInit(conn *amqp.Connection) bool {
 		c.isReady = false
 		c.m.Unlock()
 
-		err := c.init(c.reInitConnection(conn))
+		err := c.init(conn)
 		if err != nil {
 			// Any init error once Close has begun is shutdown noise, whatever
 			// its value; the same error on an open client is a real failure.

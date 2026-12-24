@@ -42,14 +42,14 @@ const (
 	dialFailMsg      = "dial fail"
 )
 
-// adapter that satisfies amqpConnection with injectable amqpChannel
+// fakeConnAdapter satisfies amqpConnection but never opens a channel
 type fakeConnAdapter struct {
 	notifyCloseCh chan *amqp.Error
 	closeErr      error
 }
 
-func (f *fakeConnAdapter) Channel() (*amqp.Channel, error) {
-	return nil, errors.New("adapter does not return *amqp.Channel")
+func (f *fakeConnAdapter) Channel() (amqpChannel, error) {
+	return nil, errors.New("adapter opens no channel")
 }
 
 func (f *fakeConnAdapter) NotifyClose(c chan *amqp.Error) chan *amqp.Error {
@@ -445,7 +445,7 @@ func newClientAwaitingConfirm(t *testing.T, ch *fakeChannel) (*AMQPClientImpl, c
 // stubConn implements amqpConnection for connect() tests
 type stubConn struct{}
 
-func (stubConn) Channel() (*amqp.Channel, error)                 { return nil, errors.New("no channel") }
+func (stubConn) Channel() (amqpChannel, error)                   { return nil, errors.New("no channel") }
 func (stubConn) NotifyClose(c chan *amqp.Error) chan *amqp.Error { return c }
 func (stubConn) Close() error                                    { return nil }
 
@@ -1138,22 +1138,6 @@ func TestChangeConnectionAndChannelSetupNotifications(t *testing.T) {
 	}
 }
 
-func TestInitSuccessAndFailurePaths(t *testing.T) {
-	// success path
-	ch := &fakeChannel{}
-	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: &stubLogger{}}
-	// Use connection adapter that returns no real channel, but we'll set channel directly via changeChannel
-	// emulate by calling init with a connection that cannot create channel -> expect error
-	if c.init(&fakeConnAdapter{}) == nil {
-		// Channel() in adapter returns error; expect error
-		t.Fatalf("expected error from init when channel creation fails")
-	}
-	// Manually create a connection that returns a real *amqp.Channel is not feasible; instead emulate init steps:
-	// call changeChannel and toggle ready
-	c.changeChannel(ch)
-	c.markReady()
-}
-
 // TestAMQPClientChannelGenerationTracksReadyIncarnation pins the accessor the
 // registry's redeclare guard reads: one generation per channel incarnation,
 // reported together with whether that incarnation is ready, and readable
@@ -1344,16 +1328,14 @@ func TestHandleReInitExitOnDoneAfterInitError(t *testing.T) {
 	t.Helper()
 	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: &stubLogger{}, reInitDelay: 5 * time.Millisecond}
 	c.done = make(chan bool)
-	// connection stubbed -> init will error (Channel() returns error)
-	c.connection = stubConn{}
 	// close done to force exit
 	done := c.done
 	go func() {
 		time.Sleep(2 * time.Millisecond)
 		close(done)
 	}()
-	// nil conn means it uses c.connection (nil) and init will fail immediately; should exit on done
-	_ = c.handleReInit(nil)
+	// stubConn opens no channel, so init keeps failing until done closes
+	_ = c.handleReInit(stubConn{})
 }
 
 // TestAMQPClientCloseNotifyRecordsReason drives each close handler: a graceful close (nil receive)
@@ -1385,14 +1367,13 @@ func TestAMQPClientCloseNotifyRecordsReason(t *testing.T) {
 	reInitConnClose := connClose
 	reInitConnClose.onClose = func(t *testing.T, c *AMQPClientImpl, amqpErr *amqp.Error) {
 		c.reInitDelay = time.Minute
-		c.connection = stubConn{}
 		c.notifyConnClose = make(chan *amqp.Error, 1)
 		if amqpErr == nil {
 			close(c.notifyConnClose)
 		} else {
 			c.notifyConnClose <- amqpErr
 		}
-		assert.False(t, c.handleReInit(nil), "a connection close must hand back to reconnect")
+		assert.False(t, c.handleReInit(stubConn{}), "a connection close must hand back to reconnect")
 	}
 
 	serverErr := &amqp.Error{Code: amqp.ConnectionForced, Reason: "CONNECTION_FORCED"}
@@ -1490,8 +1471,7 @@ type mockChannelConnection struct {
 	closeErr    error
 }
 
-func (m *mockChannelConnection) Channel() (*amqp.Channel, error) {
-	// For testing we can't return a real *amqp.Channel
+func (m *mockChannelConnection) Channel() (amqpChannel, error) {
 	return nil, m.channelErr
 }
 
@@ -1504,22 +1484,24 @@ func (m *mockChannelConnection) Close() error {
 	return m.closeErr
 }
 
+// TestInitSuccessCompleteFlow pins that init installs the channel the connection
+// yields, registers the client's listeners on it, and marks the client ready.
 func TestInitSuccessCompleteFlow(t *testing.T) {
 	ch := &fakeChannel{}
-	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: &stubLogger{}}
+	conn := newFakeConnection(ch)
+	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: &stubLogger{}, done: make(chan bool)}
 
-	// Test the success path by manually simulating init steps
-	// since we can't easily mock *amqp.Channel creation
-	if err := ch.Confirm(false); err != nil {
-		t.Fatalf("confirm should succeed: %v", err)
-	}
+	require.NoError(t, c.init(conn))
+	t.Cleanup(func() { _ = c.Close() })
 
-	c.changeChannel(ch)
-	c.markReady()
-
-	if !c.IsReady() {
-		t.Fatalf("expected client to be ready after successful init")
-	}
+	gen, ready := c.channelGeneration()
+	assert.True(t, ready)
+	assert.Equal(t, uint64(1), gen)
+	assert.Same(t, ch, c.channel)
+	assert.Equal(t, 1, conn.channelsOpened())
+	assert.NotNil(t, ch.notifyCloseCh)
+	assert.NotNil(t, ch.notifyConfirmCh)
+	assert.NotNil(t, ch.returnListener())
 }
 
 func TestInitChannelCreationFailure(t *testing.T) {
@@ -1590,7 +1572,6 @@ func TestHandleReInitSuccessAfterInitFailure(t *testing.T) {
 	mockConn := &mockChannelConnection{
 		channelErr: errors.New("init will fail"),
 	}
-	c.connection = mockConn
 	c.notifyConnClose = make(chan *amqp.Error, 1)
 	c.notifyChanClose = make(chan *amqp.Error, 1)
 
@@ -1601,7 +1582,7 @@ func TestHandleReInitSuccessAfterInitFailure(t *testing.T) {
 	}()
 
 	// This should return false due to connection close notification
-	result := c.handleReInit(nil)
+	result := c.handleReInit(mockConn)
 	if result != false {
 		t.Fatalf("expected handleReInit to return false on connection close")
 	}
@@ -1700,31 +1681,16 @@ func TestHandleReconnectConnectionFailureRetryCycle(t *testing.T) {
 	}
 }
 
-func TestConnectReturnsNilForNonAMQPConnection(t *testing.T) {
+func TestConnectReturnsTheInstalledConnection(t *testing.T) {
+	dialed := newFakeConnection()
+	swapDialFunc(t, func(string) (amqpConnection, error) { return dialed, nil })
 	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: &stubLogger{}}
 
-	// Test with stubConnection (not *amqp.Connection)
-	oldDial := getAmqpDialFunc()
-	defer setAmqpDialFunc(oldDial)
-
-	setAmqpDialFunc(func(_ string) (amqpConnection, error) {
-		return stubConn{}, nil
-	})
-
 	conn, err := c.connect()
-	if err != nil {
-		t.Fatalf("expected successful connection, got: %v", err)
-	}
 
-	// Should return nil since stubConn is not *amqp.Connection
-	if conn != nil {
-		t.Fatalf("expected nil connection for non-*amqp.Connection, got: %v", conn)
-	}
-
-	// Verify connection was stored
-	if c.connection == nil {
-		t.Fatalf("expected connection to be stored")
-	}
+	require.NoError(t, err)
+	assert.Same(t, dialed, conn)
+	assert.Same(t, dialed, c.connection)
 }
 
 func TestConnectDialFailure(t *testing.T) {
@@ -3837,7 +3803,7 @@ const (
 // redialStep scripts one dial of a redialHarness: a dial error, or a connection
 // which closes hold after it opened (hold < 0: never). The connection's channel
 // never opens, unless broker serves it through a fake broker, which hands init
-// a real *amqp.Channel. The last step repeats.
+// a channel from the production adapter. The last step repeats.
 type redialStep struct {
 	err    error
 	hold   time.Duration
@@ -3915,7 +3881,7 @@ func serveFakeBroker(hold time.Duration) (amqpConnection, error) {
 		_ = client.Close()
 		return nil, err
 	}
-	return conn, nil
+	return vendorConnection{conn: conn}, nil
 }
 
 func (h *redialHarness) dialCount() int {
@@ -4308,4 +4274,31 @@ func TestHandleReconnectNotReadyDuringRedialWait(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestAMQPClientReopensAClosedChannelOnTheSameConnection drives a client from
+// dial to ready, closes its channel, and pins that the client opens the next
+// channel on the connection it already has.
+func TestAMQPClientReopensAClosedChannelOnTheSameConnection(t *testing.T) {
+	first, second := &fakeChannel{}, &fakeChannel{}
+	conn := newFakeConnection(first, second)
+	var dials atomic.Int32
+	swapDialFunc(t, func(string) (amqpConnection, error) { dials.Add(1); return conn, nil })
+
+	c := NewAMQPClient(amqpHost, &stubLogger{})
+	t.Cleanup(func() { closeAndWaitForReconnect(c) })
+	waitClientReady(t, c, 1)
+
+	first.notifyCloseCh <- &amqp.Error{Code: amqp.NotFound, Reason: "NOT_FOUND"}
+	waitClientReady(t, c, 2)
+
+	channel, err := c.readyChannel()
+	require.NoError(t, err)
+	assert.Same(t, second, channel)
+	assert.Equal(t, 2, conn.channelsOpened())
+	assert.Equal(t, int32(1), dials.Load(), "a channel close must not redial")
+
+	require.NoError(t, c.Close())
+	waitSignal(t, c.reconnectDone, "reconnect goroutine to exit")
+	assert.Equal(t, 1, conn.closeCount())
 }

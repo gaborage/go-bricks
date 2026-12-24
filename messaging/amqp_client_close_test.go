@@ -37,7 +37,7 @@ func newGatedConn() *gatedConn {
 	return &gatedConn{entered: make(chan struct{}), release: make(chan struct{})}
 }
 
-func (g *gatedConn) Channel() (*amqp.Channel, error) {
+func (g *gatedConn) Channel() (amqpChannel, error) {
 	g.channelCalls.Add(1)
 	g.enterOnce.Do(func() { close(g.entered) })
 	<-g.release
@@ -222,10 +222,10 @@ func TestAMQPClientDialSucceedingAfterCloseIsClosedNotInstalled(t *testing.T) {
 func TestHandleReInitStartsNoInitAfterClose(t *testing.T) {
 	conn := newGatedConn()
 	close(conn.release)
-	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: newRecordingLogger(), done: make(chan bool), connection: conn}
+	c := &AMQPClientImpl{m: &sync.RWMutex{}, log: newRecordingLogger(), done: make(chan bool)}
 	close(c.done)
 
-	assert.True(t, c.handleReInit(nil))
+	assert.True(t, c.handleReInit(conn))
 	assert.Zero(t, conn.channelCalls.Load())
 }
 
