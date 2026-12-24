@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1393,30 +1394,49 @@ type topologyStep struct {
 	declare func(context.Context) error
 }
 
-// topologySteps snapshots the declarations in order: exchanges, queues, bindings.
+// topologySteps snapshots the declarations in a fixed order: owned exchanges, queues and
+// the bindings between them come first, then external exchanges and every other
+// binding, with names sorted and bindings in registration order.
+// A pass ends at its first refusal, so a missing external exchange must not come before
+// anything this service can restore without it. An exchange or queue the registry holds
+// no declaration for counts as external: nothing here would create it.
 // A binding's key carries its index in the append-only registration order, so
 // two bindings whose names join to the same text or which differ only in Args
 // never share a skip-set entry.
 func (r *Registry) topologySteps() []topologyStep {
 	exchanges, queues, bindings := r.Exchanges(), r.Queues(), r.Bindings()
 	steps := make([]topologyStep, 0, len(exchanges)+len(queues)+len(bindings))
-	for name, exchange := range exchanges {
-		steps = append(steps, topologyStep{key: "exchange:" + name, declare: func(ctx context.Context) error {
+	var external []topologyStep
+	for _, name := range slices.Sorted(maps.Keys(exchanges)) {
+		exchange := exchanges[name]
+		step := topologyStep{key: "exchange:" + name, declare: func(ctx context.Context) error {
 			return r.client.DeclareExchange(ctx, exchange)
-		}})
+		}}
+		if exchange.Passive {
+			external = append(external, step)
+			continue
+		}
+		steps = append(steps, step)
 	}
-	for name, queue := range queues {
+	for _, name := range slices.Sorted(maps.Keys(queues)) {
 		steps = append(steps, topologyStep{key: "queue:" + name, declare: func(ctx context.Context) error {
-			return r.client.DeclareQueue(ctx, queue)
+			return r.client.DeclareQueue(ctx, queues[name])
 		}})
 	}
 	for i, binding := range bindings {
-		steps = append(steps, topologyStep{
+		step := topologyStep{
 			key:     fmt.Sprintf("binding[%d]:%s|%s|%s", i, binding.Queue, binding.Exchange, binding.RoutingKey),
 			declare: func(ctx context.Context) error { return r.client.BindQueue(ctx, binding) },
-		})
+		}
+		exchange, exchangeDeclared := exchanges[binding.Exchange]
+		_, queueDeclared := queues[binding.Queue]
+		if !exchangeDeclared || exchange.Passive || !queueDeclared {
+			external = append(external, step)
+			continue
+		}
+		steps = append(steps, step)
 	}
-	return steps
+	return append(steps, external...)
 }
 
 // redeclareTopology runs a pass driven by the registry's own client, which is

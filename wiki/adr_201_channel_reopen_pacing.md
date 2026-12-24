@@ -78,9 +78,27 @@ the client's re-open was paced when it was not.
   client. When one exchange stays missing and an exchange this service owns is then deleted too, the
   passes a publish drives fail at once, and the publish returns `ErrPublishRetriesExhausted` (wrapping
   `ErrPublishNacked`) after about 0.4s at the defaults, where the repair used to win. The owned
-  exchange comes back in a pass on a later channel of the registry's client: each wait is up to
-  `maxdelay`, and a pass ends at its first refusal in no fixed order, so it can take more than one.
+  exchange comes back in the pass that follows the current wait, at most `maxdelay` later, although
+  the other exchange is still missing, because of the order below.
   An owned exchange deleted while that client is healthy is repaired at once, as before.
+- **A redeclare pass declares what this service owns first.** A pass ends at its first refusal, so
+  its order decides what a missing external exchange holds back. The order is fixed: owned exchanges,
+  queues and the bindings between them, then external exchanges, then every other binding; exchanges
+  and queues by name, bindings in registration order. Only a binding that needs an exchange this
+  service does not own, or a queue this registry does not declare, waits for a missing one. Every
+  exchange used to come before any queue, so a missing one kept every queue from being restored. A
+  queue the broker lost, an auto-delete queue included, is now re-created during the outage and
+  bound to owned exchanges. Its consumers subscribe only after a
+  pass gets past the external exchanges, so it collects messages until then, however long that is,
+  where a publish to its owned exchange used to find no queue. If it also expires messages and
+  dead-letters them to the missing exchange, the broker drops them, although the publish was
+  confirmed. That is the default, at-most-once dead-lettering; a quorum queue declared with
+  `DeadLetterStrategyAtLeastOnce` keeps them in the queue instead, where they count toward its limits.
+  A fixed order has a cost: a declaration the broker keeps refusing with anything but
+  `PRECONDITION_FAILED`, such as `ACCESS_REFUSED`, stops the same later steps on every pass, where a
+  later exchange could once be reached by luck. The refusal closes the channel, so the pass cannot
+  carry on past it. The startup declare is unchanged and has no fixed order within exchanges or
+  within queues.
 - **A direct `Registry.StartConsumers` during the wait fails.** It checks readiness once and returns
   `AMQP client is not ready`, for up to `maxdelay` instead of one channel open. Only a service that
   stops and restarts consumers on its own registry can meet it: the manager starts a registry once,
