@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -43,14 +44,17 @@ func AddUpgrade[H upgrade.Drainer](tok upgrade.Token, hr *HandlerRegistry, r Rou
 		modellessDescriptor(http.MethodGet, rg.FullPath(path), reg))
 }
 
-// hubOf returns a's hub, making it when there is none.
+// hubOf returns a's hub, making it when there is none. It panics when the hub is not an H: only
+// one hub is drained, so a second kind would leave its connections behind.
 func hubOf[H upgrade.Drainer](a *routeAdmission, build func() H) H {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.hub == nil {
+		a.hub = build()
+	}
 	hub, ok := a.hub.(H)
 	if !ok {
-		hub = build()
-		a.hub = hub
+		panic(fmt.Sprintf("server: this Server already has an upgrade hub of another type (%T)", a.hub))
 	}
 	return hub
 }
