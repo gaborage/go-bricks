@@ -1444,6 +1444,42 @@ func PromoteID(c server.HandlerContext, next func() error) error {
 }
 ```
 
+## WebSocket Routes
+
+A long-lived connection to a native client. The framework runs the loop, pings, limits and
+shutdown; the module supplies a `Session` ([wiki/websocket.md](wiki/websocket.md), ADR-203).
+
+```go
+func (m *Module) RegisterRoutes(hr *server.HandlerRegistry, r server.RouteRegistrar) {
+	websocket.Handle(hr, r, "/live/:deviceID", websocket.Options{PollInterval: 5 * time.Second}, m.open)
+}
+
+// Runs before the upgrade: a refusal is an ordinary HTTP answer. Copy out of ctx, never keep it.
+func (m *Module) open(ctx server.HandlerContext) (websocket.Session, server.IAPIError) {
+	device := ctx.Param("deviceID")
+	if !m.known(ctx.RequestContext(), device) {
+		return nil, server.NewForbiddenError("unknown device")
+	}
+	return &session{m: m, device: device}, nil
+}
+
+type session struct {
+	m      *Module
+	device string
+}
+
+// One call at a time per connection, each with its own deadline and leases. Returned texts are sent
+// in order. An error keeps the connection open; websocket.ErrClose sends the texts, then closes.
+func (s *session) Receive(ctx context.Context, text string) ([]string, error) {
+	return nil, s.m.acknowledge(ctx, s.device, text)
+}
+
+// Poll runs on connect, then every PollInterval.
+func (s *session) Poll(ctx context.Context) ([]string, error) {
+	return s.m.pending(ctx, s.device) // borrows s.m.deps.DB(ctx)
+}
+```
+
 ## Database Sessions
 
 `db.Session(ctx)` returns a `database.Session` pinned to ONE physical connection — the handle for state a shared pool connection can silently lose when the next statement lands on a different backend: PostgreSQL advisory locks, `SET`/`ALTER SESSION`, and temporary tables (ADR-112). Its surface is `Query`/`QueryRow`/`Exec`/`DatabaseType` + `Begin`/`BeginTx` + `Close`; it has no `Prepare`, `Health`, `Stats`, or migration-table methods. `Close` is mandatory — an open `Session` holds one of the pool's connections (25 by default) for its whole lifetime — and acquisition is tracked as the `SESSION` operation. The `types.Session` godoc (database/types/session.go) is the authoritative contract for Close semantics, `sql.ErrConnDone`, concurrency, open `Rows`, and tenant-lease scope; see also wiki/database.md's "Dedicated Sessions" section.
