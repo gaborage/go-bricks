@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/gaborage/go-bricks/internal/pathutil"
+	"github.com/gaborage/go-bricks/internal/upgrade"
 	"github.com/gaborage/go-bricks/logger"
 	"github.com/gaborage/go-bricks/multitenant"
 )
@@ -206,6 +207,7 @@ type routeAdmission struct {
 	globalMW       int                       // global middleware RegisterGlobalMiddleware installed
 	families       []string                  // each tenant-owned family's full prefix, in build order
 	owned          atomic.Pointer[[]string]  // families, republished copy-on-write for owns
+	hub            upgrade.Drainer           // holds AddUpgrade's connections, nil without such a route; Shutdown drains it
 
 	// registered is every admitted route (family routes and probes included) and every
 	// middleware-bearing group not built through a family, covered or not, in registration

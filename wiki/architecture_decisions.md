@@ -4377,9 +4377,24 @@ turns any of this off. The inbound counterpart is ADR-167. See [migrations.md](m
 its trace backend or its error reporters through the client, and a peer can no longer write
 into the client's error text through a redirect.
 
+---
+
+### [ADR-203: WebSocket Routes Run by the Framework](adr_203_websocket_routes.md)
+
+**Date:** 2026-12-26 | **Status:** Accepted
+
+`websocket.Handle` registers a GET route that upgrades to a WebSocket. The framework runs the
+connection and calls the module's `Session` one call at a time, each call with its own deadline,
+trace and leases, all released before anything is sent. An error keeps the connection open and the
+next poll is the retry. `Server.Shutdown` now drains upgraded connections, spreading their closes
+over half its budget, and gzip leaves WebSocket handshakes alone. Bounds sit under `websocket.*`.
+
+**Key Benefits:** a slow or dead client never holds a tenant database, a deploy does not bring
+every client back at once, and a module's session is tested as two plain functions.
+
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-202) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-203) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

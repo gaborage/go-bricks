@@ -27,6 +27,7 @@ type Config struct {
 	Inbox       InboxConfig               `koanf:"inbox" json:"inbox" yaml:"inbox" toml:"inbox" mapstructure:"inbox"`
 	KeyStore    KeyStoreConfig            `koanf:"keystore" json:"keystore" yaml:"keystore" toml:"keystore" mapstructure:"keystore"`
 	Auth        AuthConfig                `koanf:"auth" json:"auth" yaml:"auth" toml:"auth" mapstructure:"auth"`
+	WebSocket   WebSocketConfig           `koanf:"websocket" json:"websocket" yaml:"websocket" toml:"websocket" mapstructure:"websocket"`
 
 	// src holds the loaded koanf tree and the presence set recorded alongside it
 	src *configSource `json:"-" yaml:"-" toml:"-" mapstructure:"-"`
@@ -1112,6 +1113,37 @@ type SchedulerSummaryConfig struct {
 	// Window is the width of the UTC-aligned window one summary line covers.
 	// Zero applies the default; it must be at least 1m and divide 24h. Default: 5m.
 	Window time.Duration `koanf:"window" json:"window" yaml:"window" toml:"window" mapstructure:"window"`
+}
+
+// WebSocketConfig bounds the routes registered with websocket.Handle. The limits are per
+// replica and span every such route.
+type WebSocketConfig struct {
+	// MaxConnections is how many connections one replica holds; one more is refused with a 503
+	// before the upgrade. Default: 5000.
+	MaxConnections int `koanf:"maxconnections" json:"maxconnections" yaml:"maxconnections" toml:"maxconnections" mapstructure:"maxconnections"`
+
+	// MaxConnectionsPerTenant is how many of them one tenant holds; one more is refused with a
+	// 429. Zero, the default, sets no per-tenant limit.
+	MaxConnectionsPerTenant int `koanf:"maxconnectionspertenant" json:"maxconnectionspertenant" yaml:"maxconnectionspertenant" toml:"maxconnectionspertenant" mapstructure:"maxconnectionspertenant"`
+
+	// MaxMessageBytes is the largest message a client may send; a larger one closes its
+	// connection. Default: 64 KiB.
+	MaxMessageBytes int64 `koanf:"maxmessagebytes" json:"maxmessagebytes" yaml:"maxmessagebytes" toml:"maxmessagebytes" mapstructure:"maxmessagebytes"`
+
+	// PingInterval is how often the server pings each client. Keep it under the idle timeout of
+	// every load balancer and proxy in front. A client that shows no sign of life for a
+	// whole PingInterval after a ping is dropped. Default: 30s.
+	PingInterval time.Duration `koanf:"pinginterval" json:"pinginterval" yaml:"pinginterval" toml:"pinginterval" mapstructure:"pinginterval"`
+
+	Timeout WebSocketTimeoutConfig `koanf:"timeout" json:"timeout" yaml:"timeout" toml:"timeout" mapstructure:"timeout"`
+}
+
+// WebSocketTimeoutConfig holds the WebSocket timeouts. A call into a session is bounded by
+// server.timeout.middleware, as a request is.
+type WebSocketTimeoutConfig struct {
+	// Write bounds sending one message; a client that has not taken it by then is dropped.
+	// Default, and the most it may be: 5s.
+	Write time.Duration `koanf:"write" json:"write" yaml:"write" toml:"write" mapstructure:"write"`
 }
 
 // KeyStoreConfig holds named key material configuration.
