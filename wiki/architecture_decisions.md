@@ -4388,6 +4388,7 @@ connection and calls the module's `Session` one call at a time, each call with i
 trace and leases, all released before anything is sent. An error keeps the connection open and the
 next poll is the retry. `Server.Shutdown` now drains upgraded connections, spreading their closes
 over half its budget, and gzip leaves WebSocket handshakes alone. Bounds sit under `websocket.*`.
+See [websocket.md](websocket.md).
 
 **Key Benefits:** a slow or dead client never holds a tenant database, a deploy does not bring
 every client back at once, and a module's session is tested as two plain functions.

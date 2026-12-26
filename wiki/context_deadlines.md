@@ -12,7 +12,9 @@ Every operation that crosses an external boundary already has a configured timeo
 | HTTP server read | `server.timeout.read` | 15s | Time to read the request body |
 | HTTP server write | `server.timeout.write` | 30s | Time to write the response (must exceed `middleware`) |
 | HTTP server idle | `server.timeout.idle` | 75s | Keep-alive idle; a zero takes the default and a negative fails startup ([ADR-154](adr_154_server_idle_timeout_zero_takes_default.md)). Keep it above the upstream idle of any L7 proxy in front (AWS ALB and ingress-nginx: 60s) and below the flow idle of an L4 load balancer (AWS NLB: 350s) — see [troubleshooting.md](troubleshooting.md#alb-httpcode_elb_502_count-with-zero-target-5xx) |
-| HTTP server graceful shutdown | `server.timeout.shutdown` | 10s | Drain inflight requests on SIGTERM |
+| HTTP server graceful shutdown | `server.timeout.shutdown` | 10s | Drain inflight requests on SIGTERM; WebSocket connections drain in the same budget ([websocket.md](websocket.md#shutdown)) |
+| WebSocket session call | `server.timeout.middleware` | **5s** | Each `Receive` or `Poll` has the whole of it; the opening request's deadline does not apply |
+| WebSocket write | `websocket.timeout.write` | 5s | Sending one message; `5s` is also the maximum |
 | Outbound HTTP client | `httpclient.NewBuilder(...).WithTimeout(d)` | 30s | Per-request timeout on the underlying `http.Client` |
 | Cache (Redis) dial / read / write | `cache.redis.{dialtimeout,readtimeout,writetimeout}` | 5s / 3s / 3s | Per-operation socket timeouts |
 | AMQP publish readiness pre-flight | `messaging.reconnect.readytimeout` | 5s | Context-aware wait for a cold/reconnecting client to become ready; runs once per publish call, before the first attempt (and its confirmation wait) begins — see [messaging.md](messaging.md#cold-client-readiness-pre-flight-reconnectreadytimeout) |
