@@ -76,6 +76,20 @@ func TestAddUpgradeRefusesCallersOutsideTheFramework(t *testing.T) {
 	assert.Panics(t, add(upgrade.Mint(), wrapped))
 }
 
+// otherHub is a hub of a second type.
+type otherHub struct{ fakeHub }
+
+func TestAddUpgradeRefusesASecondKindOfHub(t *testing.T) {
+	srv := newTestServer("", "", "")
+	first := &fakeHub{}
+	addFakeUpgrade(srv, "/upgrade-first", first)
+	assert.Panics(t, func() {
+		AddUpgrade(upgrade.Mint(), NewHandlerRegistry(srv.cfg), srv.ModuleGroup(), "/upgrade-second", ownedOpen,
+			func(upgrade.Env) *otherHub { return &otherHub{} }, func(*otherHub, HandlerContext) IAPIError { return nil })
+	})
+	assert.Same(t, first, srv.admission.hub, "the first hub is still the one Shutdown drains")
+}
+
 func TestShutdownWaitsForTheHub(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv := newTestServer("", "", "")
