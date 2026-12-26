@@ -51,5 +51,6 @@ func (t *tap) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		return nil, nil, err
 	}
 	t.wire = &wire{Conn: conn}
+	rw.Writer.Reset(t.wire) // the library writes through it, and it was made for conn
 	return t.wire, rw, nil
 }
