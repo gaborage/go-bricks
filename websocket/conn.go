@@ -64,11 +64,11 @@ type conn struct {
 
 	// ctx ends when the connection should; its cause is the *closeError. A running call is not
 	// under it, so a client may send and leave.
-	ctx context.Context //nolint:containedctx // NOSONAR S8242: a connection outlives the request that opened it
+	ctx context.Context //nolint:containedctx // a connection outlives the request that opened it
 	end context.CancelCauseFunc
 
 	// callCtx carries the opening request's values. Only a drain that ran out of time cancels it.
-	callCtx context.Context //nolint:containedctx // NOSONAR S8242: as ctx
+	callCtx context.Context //nolint:containedctx // as ctx
 	abort   context.CancelFunc
 
 	// busy counts the reasons a pong cannot arrive although the client is alive: a message
