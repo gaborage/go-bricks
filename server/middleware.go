@@ -103,6 +103,7 @@ func setupMiddlewares(e *echo.Echo, log logger.Logger, cfg *config.Config, obser
 	e.Use(middleware.GzipWithConfig(middleware.GzipConfig{
 		Level:     5,
 		MinLength: cfg.Server.Gzip.MinLength,
+		Skipper:   isWebSocketUpgrade,
 	}))
 
 	// Rate limit

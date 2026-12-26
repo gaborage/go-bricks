@@ -43,6 +43,7 @@ var configSections = map[string]bool{
 	fieldDebug:      true,
 	"source":        true,
 	"scheduler":     true,
+	"websocket":     true,
 	"outbox":        true,
 	"inbox":         true,
 	"keystore":      true,
@@ -463,6 +464,10 @@ var derivedDefaultKeys = []string{
 	"server.bodylimit",
 	"server.timeout.idle",
 	"source.type",
+	"websocket.maxconnections",
+	"websocket.maxmessagebytes",
+	"websocket.pinginterval",
+	"websocket.timeout.write",
 }
 
 // derivationDeniedPrefixes are key spaces that must never be DERIVED, whatever the allowlist

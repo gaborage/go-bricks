@@ -1670,6 +1670,10 @@ func TestDerivedDefaultsRenderTheSameValuesAsTheOldLiteral(t *testing.T) {
 		"server.bodylimit":            int64(10485760),
 		"server.timeout.idle":         "1m15s",
 		"source.type":                 SourceTypeStatic,
+		"websocket.maxconnections":    5000,
+		"websocket.maxmessagebytes":   int64(65536),
+		"websocket.pinginterval":      "30s",
+		"websocket.timeout.write":     "5s",
 	}
 
 	got, err := derivedDefaults()
