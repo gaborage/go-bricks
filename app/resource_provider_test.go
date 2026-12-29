@@ -1084,3 +1084,21 @@ func TestPerTenantMessagingStartsConsumersWithNothingOfTheRequest(t *testing.T) 
 	require.True(t, hasTenant)
 	assert.Equal(t, testTenantID, tenant)
 }
+
+// TestMultiTenantMessagingAfterStopConsumersReturnsAPublisher pins what a shutdown drain needs: work
+// that first touches a tenant after the consumers stopped gets a publisher, and starts no consumer.
+func TestMultiTenantMessagingAfterStopConsumersReturnsAPublisher(t *testing.T) {
+	client := newConsumerOutageClient()
+	manager := messagingManagerOn(t, &tenantOnlyBrokerSource{}, client)
+	provider := NewMultiTenantResourceProvider(nil, manager, nil, declarationsWithConsumer())
+	manager.StopConsumers(context.Background())
+
+	publisher, err := provider.Messaging(multitenant.SetTenant(context.Background(), testTenantID))
+
+	require.NoError(t, err)
+	require.NotNil(t, publisher)
+	assert.True(t, publisher.IsReady())
+	states := manager.ConsumerStates()
+	require.Len(t, states, 1, "the tenant's topology was not set up")
+	assert.False(t, states[0].Subscribed, "a consumer started after the stop")
+}

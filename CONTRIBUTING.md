@@ -20,10 +20,10 @@ Thank you for your interest in contributing to GoBricks! This document provides 
 
 ### Making Changes
 
-1. Create a new branch named `<type>/<descriptive-name>`, where the type matches the change (`fix/`, `feat/`, `docs/`, `test/`, `refactor/`, `chore/`):
+1. Create a new branch from `main`, named as [Branch naming](#branch-naming) says:
 
    ```bash
-   git checkout -b fix/descriptive-name
+   git checkout -b fix/messaging-channel-recovery-pacing
    ```
 
 2. Make your changes following the project conventions
@@ -34,6 +34,33 @@ Thank you for your interest in contributing to GoBricks! This document provides 
    ```
 
    This runs formatting, linting, markdownlint, tests, alloc-stability guards, a vulnerability scan, gosec, and a go.mod/go.sum/go.work.sum tidiness check.
+
+### Branch naming
+
+Name every work branch `<prefix>/<short-description>`. The prefix follows the type of the PR title
+(see [Commit messages](#commit-messages-changelog--breaking-changes)); only `feat` is spelled differently:
+
+| Prefix | PR title type | Example |
+| --- | --- | --- |
+| `feature/` | `feat` | `feature/outbox-caller-dedup-key` |
+| `fix/` | `fix` | `fix/messaging-channel-recovery-pacing` |
+| `refactor/` | `refactor` | `refactor/database-join-doors-share-one-body` |
+| `perf/` | `perf` | `perf/logger-context-id-cost` |
+| `docs/` | `docs` | `docs/glossary-correlation-and-request-id` |
+| `test/` | `test` | `test/outbox-dedup-integration` |
+| `ci/` | `ci` | `ci/cache-sonar-scanner` |
+| `build/` | `build` | `build/lint-tag-coverage-class` |
+| `chore/` | `chore` | `chore/migrate-cli-pin-v0.75.0` |
+
+- Use no other prefix: `feature/`, not `feat/`; `test/`, not `tests/`; and no tool or session names such as
+  `claude/`, `cursor/` or `worktree-*`.
+- Write the description in lowercase kebab-case, about three to six words. Dots are fine in a version number.
+- Start with the package when the change belongs to one (`messaging-`, `database-`), then say what changes.
+- Put issue numbers in the PR body, not in the branch name.
+- A breaking change keeps its prefix; the `!` goes in the PR title only.
+- Each branch of a stack is named by the same rules, for its own PR. There is no `stack/` prefix.
+
+Branches that bots open (`renovate/*`, `release-please--*`) keep the names their tools give them.
 
 ### Code Quality Standards
 
