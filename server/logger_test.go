@@ -169,7 +169,7 @@ func TestRequestLoggerUsesSameCorrelationIDAsResponse(t *testing.T) {
 
 	// Simple handler that emits a success envelope (adds meta with traceId)
 	e.GET("/t", func(c *echo.Context) error {
-		return formatSuccessResponse(c, map[string]string{"ok": "yes"})
+		return newRouteResponseWriter(&config.Config{}, nil, false).write(c, map[string]string{"ok": "yes"}, nil)
 	})
 
 	// Provide an inbound request ID so getTraceID returns this value for both logger and meta
@@ -203,7 +203,7 @@ func TestRequestLoggerLogsTraceparentWhenInboundPresent(t *testing.T) {
 
 	// Handler emits success envelope which sets/propagates traceparent on response
 	e.GET("/tp", func(c *echo.Context) error {
-		return formatSuccessResponse(c, map[string]string{"ok": "yes"})
+		return newRouteResponseWriter(&config.Config{}, nil, false).write(c, map[string]string{"ok": "yes"}, nil)
 	})
 
 	inboundTP := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"

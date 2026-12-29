@@ -99,11 +99,11 @@ func outermostRecoverEcho(log logger.Logger, cfg *config.Config) echo.Middleware
 				//
 				// formatErrorResponse rather than customErrorHandler because the
 				// error is already classified and there is nothing to log twice.
-				// That skips the raw-mode formatter switch, which is correct HERE
-				// and only here: rawResponseContextKey is set inside
+				// That skips the route's own writer, which is correct HERE
+				// and only here: routeWriterContextKey is set inside
 				// handlerWrapper.wrap, far downstream of Recover, so a panic
 				// reaching THIS guard cannot have passed through it. A change that
-				// sets raw mode earlier has to revisit this line.
+				// sets it earlier has to revisit this line.
 				err = formatErrorResponse(c, NewInternalServerError(internalErrorMessage(cfg)), cfg)
 			}()
 			return next(c)

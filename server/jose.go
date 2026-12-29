@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -378,8 +377,8 @@ func joseDecodeRequestInner(c *echo.Context, p *jose.Policy, r jose.KeyResolver)
 // failures via obs. The wrapped form is the only call site exercised at runtime —
 // joseHandleResponse remains a separate package-private method (without the trailing
 // Obs suffix on the actual implementation) for testability and so the
-// rh.handleResponse-style signature is preserved for any future direct callers.
-func (rh *responseHandler) joseHandleResponseWithObs(c *echo.Context, response any, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
+// responseWriter.write-style signature is preserved for any future direct callers.
+func (w *responseWriter) joseHandleResponseWithObs(c *echo.Context, response any, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
 	_, span := obs.tracerOrNoop().Start(c.Request().Context(), "jose.encode_response",
 		trace.WithSpanKind(trace.SpanKindServer),
 		trace.WithAttributes(attribute.String("jose.direction", "outbound")),
@@ -387,11 +386,10 @@ func (rh *responseHandler) joseHandleResponseWithObs(c *echo.Context, response a
 	defer span.End()
 	start := time.Now()
 
-	err := rh.joseHandleResponse(c, response, apiErr, p, r, obs)
+	err := w.joseHandleResponse(c, response, apiErr, p, r, obs)
 	var unusable *unusableStatusError
 	if errors.As(err, &unusable) {
-		rh.logUnusableStatus(c, unusable)
-		return err // nothing was sealed or written yet: the handler is at fault, not the encoder
+		return w.refuseStatus(c, unusable.status, unusable.code) // nothing was sealed or written yet: the handler is at fault, not the encoder
 	}
 	if err != nil {
 		span.SetStatus(codes.Error, errCodeJOSEOutboundFailed)
@@ -400,28 +398,6 @@ func (rh *responseHandler) joseHandleResponseWithObs(c *echo.Context, response a
 	}
 	obs.recordDuration(c.Request().Context(), "encode_response", time.Since(start))
 	return nil
-}
-
-// unusableStatusError reports a handler's status that no response can carry. The global
-// error handler answers it, as any unhandled error, with the route's sealed 500.
-type unusableStatusError struct {
-	status int
-	code   string // the handler's error code; empty for a success
-}
-
-func (e *unusableStatusError) Error() string {
-	return fmt.Sprintf("handler returned status %d, which a response cannot carry", e.status)
-}
-
-// logUnusableStatus names what the handler returned: the 500 the peer gets replaces it, and the
-// error handler's own line carries only the error's type outside debug.
-func (rh *responseHandler) logUnusableStatus(c *echo.Context, e *unusableStatusError) {
-	if rh.log == nil {
-		return
-	}
-	lc := correlateLine(c)
-	lc.stamp(rh.log.Error().Int("handler_status", e.status).Str("code", e.code)).
-		Msg("jose: handler returned a status no response can carry")
 }
 
 // joseHandleResponse routes the post-handler success or error path through the JOSE
@@ -434,7 +410,7 @@ func (rh *responseHandler) logUnusableStatus(c *echo.Context, e *unusableStatusE
 // toward jose.failures.total. Note the counter isn't a pure crypto-failure signal, though
 // — pre-trust inbound rejections (wrong content-type, oversized/missing body) also
 // increment it via runJOSEInbound's recordFailure call.
-func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
+func (w *responseWriter) joseHandleResponse(c *echo.Context, response any, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
 	if !jose.IsInboundVerified(c.Request().Context()) {
 		// Defense in depth: if the wrapper somehow skipped inbound verification but
 		// still routed through joseHandleResponse, refuse to emit ciphertext to a peer
@@ -445,7 +421,7 @@ func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, api
 	}
 
 	if apiErr != nil {
-		return formatJOSEPostTrustError(c, apiErr, p, r, rh.cfg, obs)
+		return formatJOSEPostTrustError(c, apiErr, p, r, w.cfg, obs)
 	}
 
 	status := http.StatusOK
@@ -453,7 +429,7 @@ func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, api
 	sealBody := response
 	var envelopeMeta map[string]any
 	envelopeRequested := false
-	// Dispatch precedence mirrors handleResponse: ResultEnvelopeProvider first (seal a
+	// Dispatch precedence mirrors readHandlerResult: ResultEnvelopeProvider first (seal a
 	// {data, meta} envelope), then ResultMetaProvider (seal bare data — historical contract),
 	// otherwise seal response as-is. Renamed the type-switch binding from `r` to `prov` so it
 	// no longer shadows the outer `r jose.KeyResolver` parameter (a future maintainer adding
@@ -487,7 +463,7 @@ func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, api
 	}
 
 	// 204 No Content (and 304 Not Modified) MUST NOT carry a body per RFC 7230 §3.3.3.
-	// Mirror formatSuccessResponseWithStatus's behavior: write the status and no body,
+	// Mirror responseWriter.writeResult's behavior: write the status and no body,
 	// skipping the seal entirely. Short-circuit BEFORE mergeEnvelopeMeta so reserved-key
 	// WARNs don't fire for a body that won't ship (matches the standard envelope writer).
 	if status == http.StatusNoContent || status == http.StatusNotModified {
@@ -501,7 +477,7 @@ func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, api
 	if envelopeRequested {
 		sealBody = APIResponse{
 			Data: sealBody,
-			Meta: mergeEnvelopeMeta(c, envelopeMeta, rh.log),
+			Meta: mergeEnvelopeMeta(c, envelopeMeta, w.log),
 		}
 	}
 

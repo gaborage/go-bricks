@@ -419,41 +419,6 @@ func (ra *requestAllocator[T]) validateNotNil(request T) error {
 	return nil
 }
 
-// responseHandler handles response formatting for both success and error cases.
-type responseHandler struct {
-	cfg *config.Config
-	log logger.Logger // nilable; used only to warn on envelope-meta reserved-key collisions
-}
-
-// newResponseHandler creates a new response handler.
-func newResponseHandler(cfg *config.Config, log logger.Logger) *responseHandler {
-	return &responseHandler{cfg: cfg, log: log}
-}
-
-// handleResponse formats and sends the HTTP response based on the handler result.
-// Dispatch precedence:
-//  1. API error → error envelope
-//  2. ResultEnvelopeProvider → success envelope with merged meta (handler meta ∪ framework meta)
-//  3. ResultMetaProvider → success envelope with framework meta only
-//  4. Default → 200 OK with framework meta only
-func (rh *responseHandler) handleResponse(c *echo.Context, response any, apiErr IAPIError) error {
-	if apiErr != nil {
-		return formatErrorResponse(c, apiErr, rh.cfg)
-	}
-
-	if re, ok := response.(ResultEnvelopeProvider); ok {
-		status, headers, data, meta := re.ResultEnvelope()
-		return formatSuccessEnvelopeWithStatus(c, data, status, headers, meta, rh.log)
-	}
-
-	if rl, ok := response.(ResultMetaProvider); ok {
-		status, headers, data := rl.ResultMeta()
-		return formatSuccessResponseWithStatus(c, data, status, headers)
-	}
-
-	return formatSuccessResponse(c, response)
-}
-
 // bindSource identifies which tag-driven source a boundField reads from.
 type bindSource int
 
@@ -770,10 +735,10 @@ func (rp *requestProcessor[T]) process(c *echo.Context) (T, IAPIError) {
 	return request, nil
 }
 
-// rawResponseContextKey is used to signal raw response mode to the global error handler.
-// It is set on the Echo context before any processing so that even panics that escape
-// to customErrorHandler can detect it.
-const rawResponseContextKey = "_raw_response"
+// routeWriterContextKey carries a raw route's responseWriter to the global error handler, so a
+// later panic or returned error is answered in the route's own wire shape. A route that uses
+// the standard envelope, the error handler's default, never sets it (ADR-026).
+const routeWriterContextKey = "_route_response_writer"
 
 // joseErrorFormatterContextKey carries a JOSE route's errorFormatter to the global error
 // handler once the request verified, so a later panic or returned error is sealed too.
@@ -824,19 +789,18 @@ func (j *joseRouteConfig) obs() *joseObservability {
 // It orchestrates: context checking, request processing, business logic execution, and response handling.
 type handlerWrapper[T any, R any] struct {
 	processor   *requestProcessor[T]
-	responder   *responseHandler
+	writer      *responseWriter
 	checker     *contextChecker
 	rawResponse bool
 	jose        *joseRouteConfig
 }
 
 // newHandlerWrapper creates a new handler wrapper with all processing components initialized.
-// log is forwarded to the responseHandler and is used only to warn on envelope-meta
-// reserved-key collisions; nil is tolerated and silences those warnings.
+// log is forwarded to the route's responseWriter; nil is tolerated and silences its lines.
 func newHandlerWrapper[T, R any](binder *RequestBinder, cfg *config.Config, log logger.Logger, rawResponse bool, joseCfg *joseRouteConfig) *handlerWrapper[T, R] {
 	return &handlerWrapper[T, R]{
 		processor:   newRequestProcessor[T](binder),
-		responder:   newResponseHandler(cfg, log),
+		writer:      newRouteResponseWriter(cfg, log, rawResponse),
 		checker:     newContextChecker(),
 		rawResponse: rawResponse,
 		jose:        joseCfg,
@@ -850,11 +814,11 @@ func (hw *handlerWrapper[T, R]) wrap(handlerFunc HandlerFunc[T, R]) echo.Handler
 	formatErr := hw.selectErrorFormatter()
 	return func(c *echo.Context) error {
 		if hw.rawResponse {
-			c.Set(rawResponseContextKey, true)
+			c.Set(routeWriterContextKey, hw.writer)
 		}
 
 		if apiErr := hw.checker.checkCancellation(c, "or canceled"); apiErr != nil {
-			return formatErr(c, apiErr, hw.responder.cfg)
+			return formatErr(c, apiErr, hw.writer.cfg)
 		}
 		if apiErr := hw.runJOSEInbound(c, formatErr); apiErr != nil {
 			return formatJOSEPlaintextError(c, apiErr)
@@ -865,15 +829,15 @@ func (hw *handlerWrapper[T, R]) wrap(handlerFunc HandlerFunc[T, R]) echo.Handler
 
 		request, apiErr := hw.processor.process(c)
 		if apiErr != nil {
-			return formatErr(c, apiErr, hw.responder.cfg)
+			return formatErr(c, apiErr, hw.writer.cfg)
 		}
 		if cancelErr := hw.checker.checkCancellation(c, "during validation"); cancelErr != nil {
-			return formatErr(c, cancelErr, hw.responder.cfg)
+			return formatErr(c, cancelErr, hw.writer.cfg)
 		}
 
-		response, apiErr := handlerFunc(request, newHandlerContext(c, hw.responder.cfg))
+		response, apiErr := handlerFunc(request, newHandlerContext(c, hw.writer.cfg))
 		if c.Request().Context().Err() != nil {
-			return formatErr(c, NewServiceUnavailableError("Request timeout or canceled during handler execution"), hw.responder.cfg)
+			return formatErr(c, NewServiceUnavailableError("Request timeout or canceled during handler execution"), hw.writer.cfg)
 		}
 		return hw.dispatchResponse(c, response, apiErr)
 	}
@@ -897,40 +861,34 @@ func (hw *handlerWrapper[T, R]) runJOSEInbound(c *echo.Context, formatErr errorF
 	return nil
 }
 
-// dispatchResponse logs an unknown-tenant refusal, then picks the response writer based on JOSE / raw configuration.
+// dispatchResponse logs an unknown-tenant refusal, then writes the handler's outcome.
 func (hw *handlerWrapper[T, R]) dispatchResponse(c *echo.Context, response any, apiErr IAPIError) error {
 	if unknownTenant, ok := apiErr.(*UnknownTenantError); ok {
-		logUnknownTenantRefusal(unknownTenant, c, hw.responder.log, hw.responder.cfg.App.Debug)
+		logUnknownTenantRefusal(unknownTenant, c, hw.writer.log, hw.writer.cfg.App.Debug)
 	}
 	if outbound := hw.jose.outbound(); outbound != nil {
-		return hw.responder.joseHandleResponseWithObs(c, response, apiErr, outbound, hw.jose.resolver(), hw.jose.obs())
+		return hw.writer.joseHandleResponseWithObs(c, response, apiErr, outbound, hw.jose.resolver(), hw.jose.obs())
 	}
-	if hw.rawResponse {
-		return hw.responder.handleRawResponse(c, response, apiErr)
-	}
-	return hw.responder.handleResponse(c, response, apiErr)
+	return hw.writer.write(c, response, apiErr)
 }
 
-// selectErrorFormatter returns the appropriate error formatter for this wrapper's
-// JOSE / raw configuration. The returned closure inspects per-request context state
-// (inbound-verified flag) at call time so a single formatter handles both pre-trust
-// and post-trust JOSE failure paths correctly.
+// selectErrorFormatter returns what answers a refusal on the way to the handler: the route's
+// writer, or on a JOSE route a closure that reads the inbound-verified flag at call time, so
+// one formatter handles both pre-trust and post-trust failures.
 func (hw *handlerWrapper[T, R]) selectErrorFormatter() errorFormatter {
-	switch {
-	case hw.jose.outbound() != nil:
-		outbound := hw.jose.outbound()
-		resolver := hw.jose.resolver()
-		obs := hw.jose.obs()
-		return func(c *echo.Context, apiErr IAPIError, cfg *config.Config) error {
-			if jose.IsInboundVerified(c.Request().Context()) {
-				return formatJOSEPostTrustError(c, apiErr, outbound, resolver, cfg, obs)
-			}
-			return formatJOSEPlaintextError(c, apiErr)
+	outbound := hw.jose.outbound()
+	if outbound == nil {
+		return func(c *echo.Context, apiErr IAPIError, _ *config.Config) error {
+			return hw.writer.writeError(c, apiErr)
 		}
-	case hw.rawResponse:
-		return formatRawErrorResponse
-	default:
-		return formatErrorResponse
+	}
+	resolver := hw.jose.resolver()
+	obs := hw.jose.obs()
+	return func(c *echo.Context, apiErr IAPIError, cfg *config.Config) error {
+		if jose.IsInboundVerified(c.Request().Context()) {
+			return formatJOSEPostTrustError(c, apiErr, outbound, resolver, cfg, obs)
+		}
+		return formatJOSEPlaintextError(c, apiErr)
 	}
 }
 
@@ -944,7 +902,7 @@ func (hw *handlerWrapper[T, R]) selectErrorFormatter() errorFormatter {
 // This function delegates to handlerWrapper which composes specialized components:
 // - contextChecker: Detects request cancellation/timeout
 // - requestProcessor: Allocates, binds, and validates requests
-// - responseHandler: Formats success and error responses
+// - responseWriter: Writes success and error responses in the route's wire shape
 func WrapHandler[T any, R any](
 	handlerFunc HandlerFunc[T, R],
 	binder *RequestBinder,
@@ -1331,60 +1289,6 @@ func parseTime(s string) (time.Time, error) {
 	return time.Time{}, lastErr
 }
 
-// formatSuccessResponse formats a successful response with standardized structure.
-//
-// The default (non-merge) success path encodes via frameworkEnvelope so it avoids the
-// map allocation and per-key any-boxing of APIResponse.Meta; the wire shape is identical
-// ({"data":...,"meta":{"timestamp":...,"traceId":...}}).
-func formatSuccessResponse(c *echo.Context, data any) error {
-	ensureTraceParentHeader(c)
-	return c.JSON(http.StatusOK, frameworkEnvelope{
-		Data: data,
-		Meta: newFrameworkMeta(c),
-	})
-}
-
-// formatSuccessResponseWithStatus formats a successful response with a custom status and headers.
-func formatSuccessResponseWithStatus(c *echo.Context, data any, status int, headers http.Header) error {
-	return formatSuccessEnvelopeWithStatus(c, data, status, headers, nil, nil)
-}
-
-// formatSuccessEnvelopeWithStatus is the shared writer for success envelopes. It accepts
-// an optional userMeta map; reserved keys (timestamp/traceId) are dropped before merging,
-// with a structured warning emitted via log when supplied. log may be nil — the warning is
-// then suppressed but reserved keys are still dropped (framework keys remain authoritative).
-func formatSuccessEnvelopeWithStatus(c *echo.Context, data any, status int, headers http.Header, userMeta map[string]any, log logger.Logger) error {
-	if status == 0 {
-		status = http.StatusOK
-	}
-	// SAFETY: Check if response is still valid before adding headers
-	if resp := c.Response(); resp != nil {
-		for k, vals := range headers {
-			for _, v := range vals {
-				resp.Header().Add(k, v)
-			}
-		}
-	}
-
-	ensureTraceParentHeader(c)
-	// 204 No Content and 304 Not Modified MUST NOT carry a body per RFC 7230 §3.3.3.
-	// Short-circuit BEFORE building the meta map so handler-supplied userMeta is silently
-	// dropped (the wire shape mandates it) and reserved-key WARNs don't fire for a body
-	// that will never ship.
-	if status == http.StatusNoContent {
-		return c.NoContent(http.StatusNoContent)
-	}
-	if status == http.StatusNotModified {
-		return c.NoContent(http.StatusNotModified)
-	}
-
-	response := APIResponse{
-		Data: data,
-		Meta: mergeEnvelopeMeta(c, userMeta, log),
-	}
-	return c.JSON(status, response)
-}
-
 // buildFrameworkMeta returns the framework-managed envelope meta map populated with
 // timestamp and traceId. Callers that need to merge handler-supplied meta should use
 // mergeEnvelopeMeta instead.
@@ -1447,31 +1351,6 @@ func logMetaKeyCollision(c *echo.Context, log logger.Logger, key string) {
 	ev.Msg("envelope meta key collides with framework-managed key; handler value dropped")
 }
 
-// formatErrorResponse formats an error response with standardized structure.
-func formatErrorResponse(c *echo.Context, apiErr IAPIError, cfg *config.Config) error {
-	// SAFETY: Prevent double-writes if response already committed.
-	// Defense in depth - primary check is in customErrorHandler.
-	if isResponseCommitted(c) {
-		return nil
-	}
-
-	errorResp := &APIErrorResponse{
-		Code:    apiErr.ErrorCode(),
-		Message: apiErr.Message(),
-	}
-
-	errorResp.Details = devDetails(apiErr, cfg)
-
-	// Default (non-merge) error path: encode via the typed frameworkEnvelope to skip the
-	// meta map allocation. Wire shape is identical to APIResponse{Error, Meta:map} —
-	// {"error":{...},"meta":{"timestamp":...,"traceId":...}}.
-	ensureTraceParentHeader(c)
-	return c.JSON(apiErr.HTTPStatus(), frameworkEnvelope{
-		Error: errorResp,
-		Meta:  newFrameworkMeta(c),
-	})
-}
-
 // devDetails returns the dev-only details payload: caller-supplied details merged
 // with a "stackTrace" entry if the error implements StackTracer and a stack
 // was captured. Returns nil when nothing would be rendered, so callers can rely
@@ -1512,101 +1391,6 @@ func devDetails(apiErr IAPIError, cfg *config.Config) map[string]any {
 		out[stackTraceDetailKey] = frames
 	}
 	return out
-}
-
-// handleRawResponse formats and sends the HTTP response without the APIResponse envelope.
-// Mirrors handleResponse logic but writes the response data directly as JSON.
-//
-// Raw mode strips the envelope by definition. Handlers returning ResultEnvelopeProvider
-// (e.g. ResultWithMeta) on a raw route have their meta map silently dropped; the bare data
-// is serialized. A debug-level log notes the misconfiguration when a logger is wired so
-// the divergence is at least traceable in development.
-func (rh *responseHandler) handleRawResponse(c *echo.Context, response any, apiErr IAPIError) error {
-	if apiErr != nil {
-		return formatRawErrorResponse(c, apiErr, rh.cfg)
-	}
-
-	if re, ok := response.(ResultEnvelopeProvider); ok {
-		status, headers, data, meta := re.ResultEnvelope()
-		if len(meta) > 0 && rh.log != nil {
-			// SAFETY: tolerate a nil c.Request() (SetRequest(nil), a hand-built echo.Context).
-			ctx := context.Background()
-			if req := c.Request(); req != nil {
-				ctx = req.Context()
-			}
-			rh.log.WithContext(ctx).Debug().
-				Str("route", c.Path()).
-				Str("type", fmt.Sprintf("%T", response)).
-				Int("dropped_meta_keys", len(meta)).
-				Msg("raw response mode dropped envelope meta from ResultEnvelopeProvider")
-		}
-		return formatRawSuccessResponseWithStatus(c, data, status, headers)
-	}
-
-	if rl, ok := response.(ResultMetaProvider); ok {
-		status, headers, data := rl.ResultMeta()
-		return formatRawSuccessResponseWithStatus(c, data, status, headers)
-	}
-
-	return formatRawSuccessResponse(c, response)
-}
-
-// formatRawSuccessResponse writes the response data directly as JSON without the APIResponse envelope.
-func formatRawSuccessResponse(c *echo.Context, data any) error {
-	ensureTraceParentHeader(c)
-	return c.JSON(http.StatusOK, data)
-}
-
-// formatRawSuccessResponseWithStatus writes the response data directly with a custom status and headers.
-func formatRawSuccessResponseWithStatus(c *echo.Context, data any, status int, headers http.Header) error {
-	if status == 0 {
-		status = http.StatusOK
-	}
-	if resp := c.Response(); resp != nil {
-		for k, vals := range headers {
-			for _, v := range vals {
-				resp.Header().Add(k, v)
-			}
-		}
-	}
-
-	ensureTraceParentHeader(c)
-	// Aligned with formatSuccessEnvelopeWithStatus and joseHandleResponse: 204/304 MUST
-	// NOT carry a body per RFC 7230 §3.3.3. Raw mode is no exception — the writer-parity
-	// contract is what makes Strangler Fig migrations predictable.
-	if status == http.StatusNoContent {
-		return c.NoContent(http.StatusNoContent)
-	}
-	if status == http.StatusNotModified {
-		return c.NoContent(http.StatusNotModified)
-	}
-
-	return c.JSON(status, data)
-}
-
-// rawErrorPayload is the minimal error structure used in raw response mode.
-type rawErrorPayload struct {
-	Code    string         `json:"code"`
-	Message string         `json:"message"`
-	Details map[string]any `json:"details,omitempty"`
-}
-
-// formatRawErrorResponse formats an error without the APIResponse envelope.
-// Produces minimal JSON: {"code": "...", "message": "..."} with optional details in development.
-func formatRawErrorResponse(c *echo.Context, apiErr IAPIError, cfg *config.Config) error {
-	if isResponseCommitted(c) {
-		return nil
-	}
-
-	payload := rawErrorPayload{
-		Code:    apiErr.ErrorCode(),
-		Message: apiErr.Message(),
-	}
-
-	payload.Details = devDetails(apiErr, cfg)
-
-	ensureTraceParentHeader(c)
-	return c.JSON(apiErr.HTTPStatus(), payload)
 }
 
 // getTraceID extracts or generates a trace ID for the request.
@@ -1857,10 +1641,9 @@ type ResultMetaProvider interface {
 // reservedMetaKeys are always authoritative — handler values for those keys are dropped
 // with a structured WARN.
 //
-// The framework dispatcher checks ResultEnvelopeProvider BEFORE ResultMetaProvider so a
-// type satisfying both routes through the envelope path. Maintainers MUST preserve that
-// ordering at every dispatch site (server.handleResponse, server.handleRawResponse,
-// JOSE outbound) or ResultWithMeta would silently lose its meta payload.
+// The framework asks for ResultEnvelopeProvider BEFORE ResultMetaProvider so a type satisfying
+// both keeps its meta. Maintainers MUST preserve that ordering in readHandlerResult and in the
+// JOSE outbound path, or ResultWithMeta would silently lose its meta payload.
 //
 // On JOSE-protected routes, ResultEnvelopeProvider causes the sealed body to ship an
 // envelope shape ({"data": ..., "meta": ...}) instead of bare data. In raw-response mode
