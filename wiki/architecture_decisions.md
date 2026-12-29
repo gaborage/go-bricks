@@ -3503,7 +3503,7 @@ unfiltered statement.
 
 ### [ADR-201: The AMQP Client Alone Paces a Channel Re-open](adr_201_channel_reopen_pacing.md)
 
-**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
+**Date:** 2026-12-23 (amended 2026-12-29, #2611) | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
 
 An exchange another service owns that disappeared at runtime made each redeclare pass close the
 registry client's channel with a 404, and the client re-opened it at once, about 1,600 times a
@@ -3521,7 +3521,7 @@ is still restored without a restart once the exchange is back.
 
 ### [ADR-202: Consumer Setup Excludes Per Key, Not Per Manager](adr_202_per_key_consumer_setup.md)
 
-**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** no compile break; one silent-behavior atom
+**Date:** 2026-12-23 (amended 2026-12-29, #2612) | **Status:** Accepted | **Breaking:** no compile break; two silent-behavior atoms
 
 `messaging.Manager` held its manager-wide consumer lock through a key's whole first setup, up to 45s
 or more against a slow broker, and every other tenant's first setup, the consumer stats, the
@@ -3530,8 +3530,9 @@ maps. Singleflight, already keyed per key, is the setup exclusion; closed is che
 entry and its declaration hash are installed; and a setup in flight is registered with the manager,
 so `StopConsumers` and `Close` cancel it and join it within their 5s window. A setup that finds the
 manager closed rolls itself back and returns `ErrManagerClosed`. First setups of different keys now
-overlap, so a custom client factory or resource source is called concurrently. See
-[migrations.md](migrations.md) `[C76.10]`.
+overlap, so a custom client factory or resource source is called concurrently. A stop also holds for
+a key set up after it: its topology is declared and it is installed stopped. See
+[migrations.md](migrations.md) `[C76.10]` and `[C77.4]`.
 
 **Key Benefits:** one tenant's slow broker delays that tenant alone, and a stop is bounded even when
 it lands during a setup.

@@ -62,8 +62,8 @@ type Manager struct {
 	// Publishers (evictable) — the resourcepool owns lease/LRU/idle-cleanup bookkeeping.
 	pubPool *resourcepool.Pool[AMQPClient]
 
-	// Consumers (long-lived). consMu guards the three maps and is never held across
-	// broker I/O: a setup pass takes it to begin and to install, and runs in between
+	// Consumers (long-lived). consMu guards the three maps and stopped, and is never held
+	// across broker I/O: a setup pass takes it to begin and to install, and runs in between
 	// under its key's singleflight slot alone. Lock order is consMu before Registry.mu;
 	// a pass's own registry holds its mu across declares, which no consMu holder can
 	// wait on because the registry is unreachable from the map until it is installed.
@@ -71,6 +71,8 @@ type Manager struct {
 	consumers     map[string]*consumerEntry
 	replayedHashs map[string]uint64 // Tracks declaration hashes to prevent duplicate replay
 	setups        map[string]*consumerSetup
+	// stopped is set by the first StopConsumers and never cleared.
+	stopped bool
 
 	// closed flips to true the moment Close begins, mirroring resourcepool.Pool's flag
 	// (the publisher side gets its closed state from the pool; the consumer side has no
@@ -313,6 +315,12 @@ func (m *Manager) beginSetup(key string, declHash uint64, stop context.CancelFun
 		}
 	}
 
+	if m.stopped {
+		// Ends the pass's consumer context before it starts, so it declares its topology and
+		// installs its key as a pass the stop landed on does.
+		stop()
+	}
+
 	setup := &consumerSetup{stop: stop, done: make(chan struct{})}
 	m.setups[key] = setup
 	return setup, nil
@@ -343,8 +351,8 @@ func (m *Manager) awaitSetup(ctx context.Context, key string) {
 // installConsumers hands a finished pass's client and registry to the consumers map, setting
 // *owned as it does. A manager that closed during the pass gets nothing installed: the pass
 // stops its own consumers, closes its client and returns ErrManagerClosed. A StopConsumers that
-// landed during the pass (consumerCtx ended) leaves the key installed but stopped, as it leaves
-// every key that was already installed.
+// landed before or during the pass (consumerCtx ended) leaves the key installed but stopped, as it
+// leaves every key that was already installed.
 func (m *Manager) installConsumers(consumerCtx context.Context, entry *consumerEntry, declHash uint64, owned *bool) error {
 	*owned = m.recordConsumers(entry, declHash)
 	if !*owned || consumerCtx.Err() != nil {
@@ -730,16 +738,17 @@ func (m *Manager) StopCleanup() {
 // leaves its key installed but stopped, or free if it fails on its own. Idempotent:
 // Registry.StopConsumers guards on its active flag, so a subsequent Close (which also stops
 // consumers) is safe. Registry.StopConsumers also halts topology repair, outside its active-flag
-// guard so a publisher-only registry stops too. Unlike Close it does not mark the manager closed
-// and leaves the replay state intact, so a Stop is recoverable while a Close is terminal.
+// guard so a publisher-only registry stops too.
 //
-// One thing a Stop does not restore: Registry.StartConsumers re-arms repair, but no path through
-// the Manager reaches it again for a stopped key. This clears neither started nor replayedHashs,
-// so EnsureConsumers short-circuits on the unchanged hash, and a CHANGED hash is a hard error
-// rather than a fresh setup. The ADR-113 pass therefore stays dead for that key until the process
-// restarts; only a direct Registry.StartConsumers caller gets the re-arm.
+// A stop holds for the manager's lifetime: nothing clears it. A key set up before it keeps its
+// replay state, so EnsureConsumers short-circuits on the unchanged hash and a CHANGED hash is a
+// hard error. A key first set up after it has its topology declared, so its publisher works, and is
+// installed as stopped: no consumer starts and topology repair (ADR-113) stays halted. Only a
+// direct Registry.StartConsumers caller restarts consumers. Unlike Close it does not mark the
+// manager closed: publishers stay available and EnsureConsumers does not fail for being late.
 func (m *Manager) StopConsumers(ctx context.Context) {
 	m.consMu.Lock()
+	m.stopped = true
 	pending := cancelRegistries(m.consumers)
 	setups := stopSetups(m.setups)
 	m.consMu.Unlock()
