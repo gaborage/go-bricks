@@ -3541,13 +3541,15 @@ it lands during a setup.
 
 ### [ADR-205: Startup Refuses a Module That Writes to the Shared Dependencies](adr_205_shared_deps_write_refusal.md)
 
-**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** a module whose `Init` assigns a `ModuleDeps` field or writes through `deps.Config` now fails registration, where every later module and framework read saw the write
+**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** a module that assigns a `ModuleDeps` field or writes through `deps.Config` during startup now stops it, where every later module and framework read saw the write
 
 One `*ModuleDeps` and one `*config.Config` go to every module, so a module could swap the key store,
 rewrite the keys the keystore module loads, re-aim a token verifier or a connection, or silence the
-metrics, by accident or not. The registry now compares both after each `Init`: every config section
-by fingerprint, its loaded source by identity, every field but the four resolver funcs by identity or value. A difference is
-refused with an error naming the module and the field or section, never a value. It does not contain
+metrics, by accident or not. The registry now compares both after each startup callback of a
+module (once for all of them after `DeclareStreams`) and at the start and end of runtime
+preparation: every config section by fingerprint, its
+loaded source by identity, every field but the four resolver funcs by identity or value. A difference
+is refused with an error naming the field or section and, where known, the module, never a value. It does not contain
 malicious code. Closes the path ADR-139 left open. See [migrations.md](migrations.md) `[C77.3]`.
 
 **Key Benefits:** what a module is configured with is what the deployment configured, or the service

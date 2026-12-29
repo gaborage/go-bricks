@@ -88,7 +88,7 @@ func (r *ModuleRegistry) Register(module Module) error {
 	if err := module.Init(r.deps); err != nil {
 		return err
 	}
-	if err := r.baseline.check(r.deps, fmt.Sprintf("after Init of module %q", moduleName)); err != nil {
+	if err := r.checkSharedDeps(afterCallback("Init", module)); err != nil {
 		return err
 	}
 
@@ -154,6 +154,21 @@ func (r *ModuleRegistry) Register(module Module) error {
 	return nil
 }
 
+// checkSharedDeps refuses a change to what the modules were handed, seen `at` a checkpoint. It is
+// inert until a module registers. A loop that runs a new startup callback of the modules must
+// call it after each one.
+func (r *ModuleRegistry) checkSharedDeps(at string) error {
+	if r == nil || r.baseline == nil {
+		return nil
+	}
+	return r.baseline.check(r.deps, at)
+}
+
+// afterCallback names the checkpoint that follows one startup callback of module.
+func afterCallback(callback string, module Module) string {
+	return fmt.Sprintf("after %s of module %q", callback, module.Name())
+}
+
 // checkDatabaseRequirement rejects a module that declared DatabaseRequirer on a
 // deployment with no database. It runs before Init so the module never sees a
 // dependency it declared as mandatory and cannot get.
@@ -190,13 +205,16 @@ func (r *ModuleRegistry) checkDatabaseRequirement(module Module) error {
 // A framework module's system routes go on registrar too, which is right only while
 // server.sys.port is 0: App alone places them on the sys listener. So with server.sys.port set
 // and a module with system routes registered, it panics before registering anything rather
-// than serve them on registrar with the key silently ignored.
+// than serve them on registrar with the key silently ignored. It also panics when a module
+// changes the shared ModuleDeps or its Config (ADR-205); App returns that as an error.
 func (r *ModuleRegistry) RegisterRoutes(registrar server.RouteRegistrar) {
 	if cfg := r.deps.Config; cfg != nil && cfg.Server.Sys.Port > 0 && r.hasSystemRoutes() {
 		panic(fmt.Sprintf("app: ModuleRegistry.RegisterRoutes cannot place system routes while "+
 			"server.sys.port is set (%d); register through App", cfg.Server.Sys.Port))
 	}
-	r.registerRoutes(registrar, nil, nil)
+	if err := r.registerRoutes(registrar, nil, nil); err != nil {
+		panic(err.Error())
+	}
 }
 
 // hasSystemRoutes reports whether a registered module implements systemRouteRegisterer.
@@ -211,8 +229,9 @@ func (r *ModuleRegistry) hasSystemRoutes() bool {
 
 // registerRoutes is RegisterRoutes with module system routes registered on sysRegistrar, or
 // on registrar when sysRegistrar is nil; each span also records how many tenant-owned
-// families `families` had built when it began (0 when `families` is nil).
-func (r *ModuleRegistry) registerRoutes(registrar, sysRegistrar server.RouteRegistrar, families tenantFamilyLister) {
+// families `families` had built when it began (0 when `families` is nil). It stops at the first
+// module that changed the shared deps.
+func (r *ModuleRegistry) registerRoutes(registrar, sysRegistrar server.RouteRegistrar, families tenantFamilyLister) error {
 	if sysRegistrar == nil {
 		sysRegistrar = registrar
 	}
@@ -249,6 +268,9 @@ func (r *ModuleRegistry) registerRoutes(registrar, sysRegistrar server.RouteRegi
 
 		spans = append(spans, routeSpan{module: module.Name(), start: server.DefaultRouteRegistry.Count(), families: familyCount(families)})
 		registerModuleRoutes(module, handlerRegistry, registrar, sysRegistrar)
+		if err := r.checkSharedDeps(afterCallback("RegisterRoutes", module)); err != nil {
+			return err
+		}
 	}
 	// A closing span with no module ends the last module's range where this loop ended.
 	spans = append(spans, routeSpan{start: server.DefaultRouteRegistry.Count(), families: familyCount(families)})
@@ -264,6 +286,7 @@ func (r *ModuleRegistry) registerRoutes(registrar, sysRegistrar server.RouteRegi
 				Msg("Route registered")
 		}
 	}
+	return nil
 }
 
 // registersRoutes reports whether module implements RouteRegisterer or systemRouteRegisterer.
@@ -377,21 +400,37 @@ func (r *ModuleRegistry) routesSince(start int) []server.RouteDescriptor {
 // GlobalMiddlewareRegisterer, in registration order. Modules without global middleware are
 // silently skipped. Each implementer's installable (non-nil) count is recorded for the
 // tenant-family check.
+//
+// It panics when a module changes the shared ModuleDeps or its Config (ADR-205); App returns
+// that as an error.
 func (r *ModuleRegistry) CollectGlobalMiddleware() []server.MiddlewareFunc {
+	mws, err := r.collectGlobalMiddleware()
+	if err != nil {
+		panic(err.Error())
+	}
+	return mws
+}
+
+func (r *ModuleRegistry) collectGlobalMiddleware() ([]server.MiddlewareFunc, error) {
 	var mws []server.MiddlewareFunc
 	var sources []globalMiddlewareSource
 	for _, module := range r.modules {
-		if gm, ok := module.(GlobalMiddlewareRegisterer); ok {
-			r.logger.Info().
-				Str("module", module.Name()).
-				Msg("Collecting module global middleware")
-			got := gm.GlobalMiddleware()
-			sources = append(sources, globalMiddlewareSource{module: module.Name(), installed: installableCount(got)})
-			mws = append(mws, got...)
+		gm, ok := module.(GlobalMiddlewareRegisterer)
+		if !ok {
+			continue
 		}
+		r.logger.Info().
+			Str("module", module.Name()).
+			Msg("Collecting module global middleware")
+		got := gm.GlobalMiddleware()
+		if err := r.checkSharedDeps(afterCallback("GlobalMiddleware", module)); err != nil {
+			return nil, err
+		}
+		sources = append(sources, globalMiddlewareSource{module: module.Name(), installed: installableCount(got)})
+		mws = append(mws, got...)
 	}
 	r.globalMiddlewareSources = sources
-	return mws
+	return mws, nil
 }
 
 // globalMiddlewareSource is one GlobalMiddleware implementer and how many of its entries the
@@ -420,17 +459,22 @@ func (r *ModuleRegistry) DeclareMessaging(decls *messaging.Declarations) error {
 	}
 
 	for _, module := range r.modules {
-		if md, ok := module.(MessagingDeclarer); ok {
-			// Per-module attribution, not the running total, so a topology conflict
-			// names its owner. Zeros mean the module added nothing new:
-			// RegisterExchange and RegisterQueue both merge a compatible
-			// re-declaration, so re-declaring a neighbor's topology contributes none.
-			before := decls.Stats()
-			md.DeclareMessaging(decls)
-			after := decls.Stats()
-			logDeclStats(r.logger.Info().Str("module", module.Name()), before, after).
-				Msg("Collecting module messaging declarations")
+		md, ok := module.(MessagingDeclarer)
+		if !ok {
+			continue
 		}
+		// Per-module attribution, not the running total, so a topology conflict
+		// names its owner. Zeros mean the module added nothing new:
+		// RegisterExchange and RegisterQueue both merge a compatible
+		// re-declaration, so re-declaring a neighbor's topology contributes none.
+		before := decls.Stats()
+		md.DeclareMessaging(decls)
+		if err := r.checkSharedDeps(afterCallback("DeclareMessaging", module)); err != nil {
+			return err
+		}
+		after := decls.Stats()
+		logDeclStats(r.logger.Info().Str("module", module.Name()), before, after).
+			Msg("Collecting module messaging declarations")
 	}
 
 	// Validate all declarations after collection
@@ -477,6 +521,9 @@ func (r *ModuleRegistry) RegisterJobs() error {
 
 			if err := jobProvider.RegisterJobs(r.deps.Scheduler); err != nil {
 				return fmt.Errorf("module '%s' job registration failed: %w", module.Name(), err)
+			}
+			if err := r.checkSharedDeps(afterCallback("RegisterJobs", module)); err != nil {
+				return err
 			}
 		}
 	}
