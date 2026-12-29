@@ -19910,7 +19910,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C77.7] A typed handler's status outside 200 to 599 answers a 500 on every route · silent-behavior · when: match
 
-- detect: `git grep -nE 'NewResult\(|NewResultWithMeta\(|NewBaseAPIError\(|Status:|HTTPStatus\(\)|ResultMeta\(\)|ResultEnvelope\(\)' -- '*.go'`.
+- detect: `git grep -nE 'NewResult(WithMeta)?[[(]|NewBaseAPIError\(|Status:|HTTPStatus\(\)|ResultMeta\(\)|ResultEnvelope\(\)' -- '*.go'`.
   Keep each typed handler's status that is computed, copied from an upstream's response, or a
   literal outside 200 to 599, and each error of your own whose `HTTPStatus` can return 0.
 - gate: match = a kept site can yield a status outside 200 to 599. no-match = every status is a
