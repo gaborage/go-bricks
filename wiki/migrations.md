@@ -19683,14 +19683,15 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   ([Duplicate targets](multi_tenant_migration.md#duplicate-targets) shows one): a fixed `flyway.url`
   still sends every tenant to one database. A string with a client certificate, `sslrootcert=system`
   or a CA without `verify-ca`/`verify-full` has no discrete form Flyway can use: migrate that tenant
-  with a direct `MigrateFor` and its own conf. If the service needs the string at runtime, pass
-  `MigrateAll` a provider that returns a copy with the string cleared and the fields set
-  ([Connection-string tenants](multi_tenant_migration.md#connection-string-tenants)). A caller that
+  with a direct `MigrateFor` and its own conf, and leave the tenant out of the fleet's list. If the
+  service needs the string at runtime, pass `MigrateAll` a provider that returns a copy with the
+  string cleared and the fields set ([Connection-string tenants](multi_tenant_migration.md#connection-string-tenants)). A caller that
   matched `ErrMigrationTLSWithConnectionString` from `MigrateAll` matches the new sentinel.
 - verify: run `MigrateAll` with `ActionInfo` over the fleet and confirm that no tenant is refused and
   each reports its own database's history. That history may be behind, because earlier runs migrated
   the conf's database: `validate` fails while migrations are pending, so migrate first, then expect a
-  nil `Verdict()` from `ActionValidate`.
+  nil `Verdict()` from `ActionValidate`. Check a tenant left out of the fleet on its own, with
+  `InfoFor` and `ValidateFor`.
 - ref: gaborage/go-bricks#2161 · [ADR-204](adr_204_connection_string_tenant_refused.md) ·
   `migration/multi_tenant.go` (`runOne`) · extends `[C72.14]`
 
