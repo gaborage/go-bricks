@@ -81,11 +81,13 @@ for _, m := range []app.Module{
 | Outer `alg` is not the declared `Policy.SigAlg` (`SealModeJWSofJWE` and `SealModeJWSofJWEMinimal` only) | 400 | `JOSE_ALGORITHM_DISALLOWED` |
 | JWS signature invalid | 401 | `JOSE_SIGNATURE_INVALID` |
 | Inner JWS `cty` disagrees with policy | 400 | `JOSE_CTY_REJECTED` |
-| Outbound seal failed (server-side) | 500 | `JOSE_OUTBOUND_FAILED` |
+| Outbound seal failed or panicked (server-side) | 500, or the status from 200 to 599 a key resolver's error sets | `JOSE_OUTBOUND_FAILED`; for a key resolver's error, the code of its `*jose.Error`, or `INTERNAL_ERROR` when it is not one |
 
 `JOSE_ALGORITHM_DISALLOWED` is raised at registration time (an invalid `jose:` struct tag or `Policy.Validate()` failure) on every mode, and additionally at request time in the two JWS-of-JWE modes alone (`SealModeJWSofJWE`, `SealModeJWSofJWEMinimal`), where `Open` refuses an outer `alg` other than the declared `Policy.SigAlg` with a 400 before any key is touched. A disallowed `alg`/`enc` on the wire fails go-jose's compact parse instead, which surfaces as `JOSE_MALFORMED` (or `JOSE_INNER_NOT_JWS` for the inner-JWS layer) above.
 
-**Security invariant** (asserted by tests): a response is JOSE-encrypted iff inbound was successfully verified AND the route has an outbound policy. Tampered-byte negative tests must produce *plaintext* error responses; observing `Content-Type: application/jose` on the failure path is a security regression.
+**Security invariant** (asserted by tests): a response is JOSE-encrypted iff inbound was successfully verified AND the route has an outbound policy, with two exceptions: 204 and 304 have no body to encrypt, and a response that cannot be sealed answers a minimal plaintext error. Tampered-byte negative tests must produce *plaintext* error responses; observing `Content-Type: application/jose` on the failure path is a security regression.
+
+A handler panic, and a success or an error whose status no response can carry (anything outside 200 to 599; a success with status 0 still means 200), answer a sealed 500 `INTERNAL_ERROR` in the standard error envelope. The handler's fault is logged as any unhandled error and does not count in `jose.failures.total`. The framework sets `traceparent` on every sealed response, 204 and 304, never on a pre-trust failure. Its one plaintext answer to a verified peer is the minimal `{code,message}` one, labelled `application/json`, to which it adds no `traceparent`, when the response cannot be sealed: a payload that does not marshal, or a seal that returns an error or panics. A panic before verification keeps the standard plaintext envelope. A panic with `http.ErrAbortHandler`, at any point, closes the connection with no framework response. A response the handler already wrote itself is never replaced, whatever happens next, and the bytes it flushed may have reached the peer.
 
 **Sealed body shape** depends on the handler's return type:
 

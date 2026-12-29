@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
+	"runtime/debug"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -42,6 +44,7 @@ const (
 	errCodeJOSEPlaintextRejected = "JOSE_PLAINTEXT_REJECTED"
 	errCodeJOSEBodyRequired      = "JOSE_BODY_REQUIRED"
 	errCodeJOSEBodyTooLarge      = "JOSE_BODY_TOO_LARGE"
+	errCodeJOSEOutboundFailed    = "JOSE_OUTBOUND_FAILED"
 )
 
 // joseObservability bundles the optional logger / tracer / meter so they thread cleanly
@@ -49,6 +52,7 @@ const (
 // those signatures or the HandlerRegistry struct.
 type joseObservability struct {
 	logger       logger.Logger
+	panicLogger  logger.Logger // the registry's logger when no JOSE logger is wired
 	tracer       trace.Tracer
 	failureCount metric.Int64Counter
 	durationHist metric.Float64Histogram
@@ -135,7 +139,7 @@ func (o *joseObservability) recordDuration(ctx context.Context, operation string
 // newJOSEObservability builds the bundle from optional injected logger/tracer/meter.
 // All inputs are nil-safe; the returned bundle is also nil-safe at every call site.
 func newJOSEObservability(log logger.Logger, tracer trace.Tracer, mp metric.MeterProvider) *joseObservability {
-	o := &joseObservability{logger: log, tracer: tracer}
+	o := &joseObservability{logger: log, panicLogger: log, tracer: tracer}
 	if mp == nil {
 		mp = metricnoop.NewMeterProvider()
 	}
@@ -220,13 +224,15 @@ func (e *joseAPIError) WithDetails(string, any) IAPIError {
 	return e
 }
 
+// newJOSEAPIError keeps a *jose.Error's status when a response can carry it, and answers 500
+// otherwise: the resolver is the consumer's, and it may set any status or none.
 func newJOSEAPIError(err error) IAPIError {
 	var jerr *jose.Error
 	if !errors.As(err, &jerr) {
 		return NewInternalServerError("JOSE processing failed")
 	}
 	status := jerr.Status
-	if status == 0 {
+	if !isWireStatus(status) {
 		status = http.StatusInternalServerError
 	}
 	return &joseAPIError{code: jerr.Code, message: jerr.Message, status: status}
@@ -382,13 +388,40 @@ func (rh *responseHandler) joseHandleResponseWithObs(c *echo.Context, response a
 	start := time.Now()
 
 	err := rh.joseHandleResponse(c, response, apiErr, p, r, obs)
+	var unusable *unusableStatusError
+	if errors.As(err, &unusable) {
+		rh.logUnusableStatus(c, unusable)
+		return err // nothing was sealed or written yet: the handler is at fault, not the encoder
+	}
 	if err != nil {
-		span.SetStatus(codes.Error, "JOSE_OUTBOUND_FAILED")
-		span.SetAttributes(attribute.String("jose.error.code", "JOSE_OUTBOUND_FAILED"))
+		span.SetStatus(codes.Error, errCodeJOSEOutboundFailed)
+		span.SetAttributes(attribute.String("jose.error.code", errCodeJOSEOutboundFailed))
 		return err
 	}
 	obs.recordDuration(c.Request().Context(), "encode_response", time.Since(start))
 	return nil
+}
+
+// unusableStatusError reports a handler's status that no response can carry. The global
+// error handler answers it, as any unhandled error, with the route's sealed 500.
+type unusableStatusError struct {
+	status int
+	code   string // the handler's error code; empty for a success
+}
+
+func (e *unusableStatusError) Error() string {
+	return fmt.Sprintf("handler returned status %d, which a response cannot carry", e.status)
+}
+
+// logUnusableStatus names what the handler returned: the 500 the peer gets replaces it, and the
+// error handler's own line carries only the error's type outside debug.
+func (rh *responseHandler) logUnusableStatus(c *echo.Context, e *unusableStatusError) {
+	if rh.log == nil {
+		return
+	}
+	lc := correlateLine(c)
+	lc.stamp(rh.log.Error().Int("handler_status", e.status).Str("code", e.code)).
+		Msg("jose: handler returned a status no response can carry")
 }
 
 // joseHandleResponse routes the post-handler success or error path through the JOSE
@@ -441,6 +474,12 @@ func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, api
 		}
 	}
 
+	// Judged before any header is written: WriteHeader panics on such a status, after the
+	// content type already says the body is sealed.
+	if !isWireStatus(status) {
+		return &unusableStatusError{status: status}
+	}
+
 	for k, vals := range headers {
 		for _, v := range vals {
 			c.Response().Header().Add(k, v)
@@ -452,6 +491,7 @@ func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, api
 	// skipping the seal entirely. Short-circuit BEFORE mergeEnvelopeMeta so reserved-key
 	// WARNs don't fire for a body that won't ship (matches the standard envelope writer).
 	if status == http.StatusNoContent || status == http.StatusNotModified {
+		ensureTraceParentHeader(c)
 		c.Response().WriteHeader(status)
 		return nil
 	}
@@ -467,22 +507,54 @@ func (rh *responseHandler) joseHandleResponse(c *echo.Context, response any, api
 
 	payload, err := json.Marshal(sealBody)
 	if err != nil {
-		marshalErr := &joseAPIError{code: "JOSE_OUTBOUND_FAILED", message: "Failed to marshal response", status: http.StatusInternalServerError}
+		marshalErr := &joseAPIError{code: errCodeJOSEOutboundFailed, message: "Failed to marshal response", status: http.StatusInternalServerError}
 		obs.recordFailure(c.Request().Context(), c, "outbound", marshalErr)
 		return formatJOSEPlaintextError(c, marshalErr)
 	}
 
-	compact, err := jose.Seal(payload, p, r)
-	if err != nil {
-		sealErr := newJOSEAPIError(err)
+	return writeSealed(c, status, payload, p, r, obs)
+}
+
+// writeSealed seals payload and writes it under status, with the trace header every
+// post-trust response carries. When sealing fails it answers the plaintext minimal envelope
+// instead: the peer is authenticated so leakage cost is low, and the alternative is no
+// response at all, which forces a timeout-induced retry storm.
+func writeSealed(c *echo.Context, status int, payload []byte, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
+	compact, sealErr := sealOutbound(c, payload, p, r, obs)
+	if sealErr != nil {
 		obs.recordFailure(c.Request().Context(), c, "outbound", sealErr)
 		return formatJOSEPlaintextError(c, sealErr)
 	}
 
+	ensureTraceParentHeader(c)
 	c.Response().Header().Set(echo.HeaderContentType, jose.ContentType)
 	c.Response().WriteHeader(status)
 	_, writeErr := c.Response().Write([]byte(compact))
 	return writeErr
+}
+
+// sealOutbound seals payload, turning a panic into a seal failure: the resolver is the
+// consumer's, and the global error handler seals outside every recover middleware.
+func sealOutbound(c *echo.Context, payload []byte, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) (compact string, apiErr IAPIError) {
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		if isAbortSentinel(rec) {
+			panic(rec)
+		}
+		if obs != nil && obs.panicLogger != nil {
+			reportPanic(obs.panicLogger, c, rec, debug.Stack())
+		}
+		apiErr = &joseAPIError{code: errCodeJOSEOutboundFailed, message: "Failed to seal response", status: http.StatusInternalServerError}
+	}()
+
+	compact, err := jose.Seal(payload, p, r)
+	if err != nil {
+		return "", newJOSEAPIError(err)
+	}
+	return compact, nil
 }
 
 // formatJOSEPlaintextError emits a minimal {code,message} JSON envelope WITHOUT
@@ -507,32 +579,21 @@ func formatJOSEPlaintextError(c *echo.Context, apiErr IAPIError) error {
 // failure, business logic error, etc.) — at that point the channel is trusted enough
 // to carry detailed diagnostics back to the legitimate peer.
 //
-// If the encryption itself fails, falls back to the plaintext minimal envelope so
-// the peer at least gets *something*. The fallback is logged via the underlying
-// jose.Error so operators can investigate.
+// If the encryption itself fails, writeSealed falls back to the plaintext minimal envelope.
 func formatJOSEPostTrustError(c *echo.Context, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, cfg *config.Config, obs *joseObservability) error {
+	status := apiErrorStatus(apiErr)
+	if !isWireStatus(status) {
+		return &unusableStatusError{status: status, code: apiErr.ErrorCode()}
+	}
 	envelope := buildErrorEnvelope(c, apiErr, cfg)
 	payload, err := json.Marshal(envelope)
 	if err != nil {
-		marshalErr := &joseAPIError{code: "JOSE_OUTBOUND_FAILED", message: "Failed to marshal error envelope", status: http.StatusInternalServerError}
+		marshalErr := &joseAPIError{code: errCodeJOSEOutboundFailed, message: "Failed to marshal error envelope", status: http.StatusInternalServerError}
 		obs.recordFailure(c.Request().Context(), c, "outbound", marshalErr)
 		return formatJOSEPlaintextError(c, marshalErr)
 	}
 
-	compact, err := jose.Seal(payload, p, r)
-	if err != nil {
-		// Falling back to plaintext on seal failure is the safest available response —
-		// the peer is authenticated so leakage cost is low; the alternative is no
-		// response at all, which forces a timeout-induced retry storm.
-		sealErr := newJOSEAPIError(err)
-		obs.recordFailure(c.Request().Context(), c, "outbound", sealErr)
-		return formatJOSEPlaintextError(c, sealErr)
-	}
-
-	c.Response().Header().Set(echo.HeaderContentType, jose.ContentType)
-	c.Response().WriteHeader(apiErr.HTTPStatus())
-	_, writeErr := c.Response().Write([]byte(compact))
-	return writeErr
+	return writeSealed(c, status, payload, p, r, obs)
 }
 
 // buildErrorEnvelope constructs the standard APIResponse-shaped error body. Routes through

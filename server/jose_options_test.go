@@ -74,6 +74,14 @@ func TestNewJOSEAPIErrorFromNonJOSEError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, got.HTTPStatus())
 }
 
+func TestNewJOSEAPIErrorStatus(t *testing.T) {
+	for status, want := range map[int]int{0: 500, 199: 500, 200: 200, 401: 401, 599: 599, 600: 500, 1000: 500} {
+		got := newJOSEAPIError(&jose.Error{Code: "HSM_DOWN", Status: status})
+		assert.Equal(t, want, got.HTTPStatus(), "status %d", status)
+		assert.Equal(t, "HSM_DOWN", got.ErrorCode())
+	}
+}
+
 func TestIsJOSEContentTypeVariants(t *testing.T) {
 	tests := []struct {
 		ct       string

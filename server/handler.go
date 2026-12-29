@@ -775,6 +775,13 @@ func (rp *requestProcessor[T]) process(c *echo.Context) (T, IAPIError) {
 // to customErrorHandler can detect it.
 const rawResponseContextKey = "_raw_response"
 
+// joseErrorFormatterContextKey carries a JOSE route's errorFormatter to the global error
+// handler once the request verified, so a later panic or returned error is sealed too.
+const joseErrorFormatterContextKey = "_jose_error_formatter"
+
+// errorFormatter writes apiErr in one route's wire shape.
+type errorFormatter func(c *echo.Context, apiErr IAPIError, cfg *config.Config) error
+
 // joseRouteConfig bundles the per-route JOSE state. Threaded as a single nil-safe pointer
 // through the wrapper so non-JOSE routes pay zero state cost and the constructor signature
 // stays compact.
@@ -840,16 +847,16 @@ func newHandlerWrapper[T, R any](binder *RequestBinder, cfg *config.Config, log 
 // Orchestration is broken into helper methods to keep cognitive complexity manageable
 // (SonarCloud S3776) and so each phase of the pipeline reads in isolation.
 func (hw *handlerWrapper[T, R]) wrap(handlerFunc HandlerFunc[T, R]) echo.HandlerFunc {
+	formatErr := hw.selectErrorFormatter()
 	return func(c *echo.Context) error {
 		if hw.rawResponse {
 			c.Set(rawResponseContextKey, true)
 		}
-		formatErr := hw.selectErrorFormatter()
 
 		if apiErr := hw.checker.checkCancellation(c, "or canceled"); apiErr != nil {
 			return formatErr(c, apiErr, hw.responder.cfg)
 		}
-		if apiErr := hw.runJOSEInbound(c); apiErr != nil {
+		if apiErr := hw.runJOSEInbound(c, formatErr); apiErr != nil {
 			return formatJOSEPlaintextError(c, apiErr)
 		}
 		if refused := refuseUnknownPathTenant(c); refused != nil {
@@ -874,8 +881,9 @@ func (hw *handlerWrapper[T, R]) wrap(handlerFunc HandlerFunc[T, R]) echo.Handler
 
 // runJOSEInbound runs the JOSE decrypt+verify step when the route has an inbound policy,
 // recording the failure and returning the IAPIError so the caller can emit the plaintext
-// minimal envelope. Returns nil for non-JOSE routes or successful decode.
-func (hw *handlerWrapper[T, R]) runJOSEInbound(c *echo.Context) IAPIError {
+// minimal envelope. Returns nil for non-JOSE routes or successful decode; after a decode it
+// leaves formatErr for the global error handler, so a later panic is sealed too.
+func (hw *handlerWrapper[T, R]) runJOSEInbound(c *echo.Context, formatErr errorFormatter) IAPIError {
 	policy := hw.jose.inbound()
 	if policy == nil {
 		return nil
@@ -883,8 +891,10 @@ func (hw *handlerWrapper[T, R]) runJOSEInbound(c *echo.Context) IAPIError {
 	apiErr := joseDecodeRequestWithObs(c, policy, hw.jose.resolver(), hw.jose.obs())
 	if apiErr != nil {
 		hw.jose.obs().recordFailure(c.Request().Context(), c, "inbound", apiErr)
+		return apiErr
 	}
-	return apiErr
+	c.Set(joseErrorFormatterContextKey, formatErr)
+	return nil
 }
 
 // dispatchResponse logs an unknown-tenant refusal, then picks the response writer based on JOSE / raw configuration.
@@ -905,7 +915,7 @@ func (hw *handlerWrapper[T, R]) dispatchResponse(c *echo.Context, response any, 
 // JOSE / raw configuration. The returned closure inspects per-request context state
 // (inbound-verified flag) at call time so a single formatter handles both pre-trust
 // and post-trust JOSE failure paths correctly.
-func (hw *handlerWrapper[T, R]) selectErrorFormatter() func(*echo.Context, IAPIError, *config.Config) error {
+func (hw *handlerWrapper[T, R]) selectErrorFormatter() errorFormatter {
 	switch {
 	case hw.jose.outbound() != nil:
 		outbound := hw.jose.outbound()
@@ -1760,6 +1770,9 @@ func RegisterHandler[T any, R any](
 	// registrations reuse the same bundle (counters and histograms are process-global).
 	if descriptor.InboundJOSE != nil && hr.joseObs == nil {
 		hr.joseObs = newJOSEObservability(hr.joseLogger, hr.joseTracer, hr.joseMeterProvider)
+		if hr.joseObs.panicLogger == nil {
+			hr.joseObs.panicLogger = hr.log
+		}
 	}
 
 	// Register with route registrar (works with both Echo instances and Groups)
