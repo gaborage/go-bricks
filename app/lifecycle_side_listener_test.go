@@ -449,12 +449,12 @@ func TestRegisterRoutesHandsSystemRoutesTheirRegistrar(t *testing.T) {
 	}{
 		{
 			name:     "sys_listener_enabled",
-			register: func(r *ModuleRegistry) { r.registerRoutes(appReg, sysReg, nil) },
+			register: func(r *ModuleRegistry) { require.NoError(t, r.registerRoutes(appReg, sysReg, nil)) },
 			wantSys:  sysReg, wantSysListen: server.ListenerSys,
 		},
 		{
 			name:     "sys_listener_disabled",
-			register: func(r *ModuleRegistry) { r.registerRoutes(appReg, nil, nil) },
+			register: func(r *ModuleRegistry) { require.NoError(t, r.registerRoutes(appReg, nil, nil)) },
 			wantSys:  appReg, wantSysListen: applicationListenerLabel,
 		},
 		{
@@ -495,7 +495,7 @@ func TestRegisterRoutesAttributesSystemOnlyModule(t *testing.T) {
 		sys)
 	sysReg := &stampingRegistrar{listener: server.ListenerSys}
 
-	reg.registerRoutes(&stampingRegistrar{}, sysReg, nil)
+	require.NoError(t, reg.registerRoutes(&stampingRegistrar{}, sysReg, nil))
 
 	assert.Equal(t, []routeCall{{method: callSystemRoutes, registrar: sysReg}}, sys.calls)
 	lines := rec.linesWith("Registering module routes")
@@ -534,7 +534,7 @@ func TestRegisterRoutesIgnoresUntokenedSystemRoutes(t *testing.T) {
 	reg, rec := newRouteLogRegistry(t, "development", nil, m)
 	appReg := &stampingRegistrar{}
 
-	reg.registerRoutes(appReg, &stampingRegistrar{listener: server.ListenerSys}, nil)
+	require.NoError(t, reg.registerRoutes(appReg, &stampingRegistrar{listener: server.ListenerSys}, nil))
 
 	assert.Equal(t, []routeCall{{method: callRoutes, registrar: appReg}}, m.calls)
 	assert.Equal(t, [][3]string{{"orders", appModuleRoutePath, applicationListenerLabel}}, routeLines(rec))
@@ -557,8 +557,9 @@ func TestExportedRegisterRoutesRefusesSystemRoutesWithSysPort(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, _ := newRouteLogRegistry(t, "development", nil, tc.module)
+			reg, _ := newRouteLogRegistry(t, "development", nil)
 			reg.deps.Config.Server.Sys.Port = tc.sysPort
+			require.NoError(t, reg.Register(tc.module))
 
 			register := func() { reg.RegisterRoutes(&stampingRegistrar{}) }
 
