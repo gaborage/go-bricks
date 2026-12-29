@@ -244,11 +244,11 @@ func TestABusySessionDoesNotLookLikeADeadClient(t *testing.T) {
 
 func TestATextThatIsNotUTF8IsSkipped(t *testing.T) {
 	a := start(t, always(session{poll: func(context.Context) ([]string, error) {
-		return texts{"caf\xe9", "fine"}, nil
+		return texts{"zurich\xfc", "fine"}, nil
 	}}))
 	assert.Equal(t, "fine", a.connect(tenantA).next())
 	assert.Contains(t, a.logs(), "not valid UTF-8")
-	assert.NotContains(t, a.logs(), "caf")
+	assert.NotContains(t, a.logs(), "zurich") // not hex, so no logged ID can contain it
 }
 
 func TestAClientThatStopsReadingIsDropped(t *testing.T) {
