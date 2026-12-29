@@ -67,7 +67,7 @@ func TestLeasesAreReleasedBeforeSending(t *testing.T) {
 		leasescope.Register(ctx, func() { close(released) })
 		select {
 		case <-released:
-			return nil, errors.New("released during the call")
+			t.Error("the lease was released during the call")
 		default:
 		}
 		return texts{strings.Repeat("x", 32<<20)}, nil
