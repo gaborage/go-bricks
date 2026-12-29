@@ -230,6 +230,121 @@ func TestManagerStopConsumersDuringSetupLeavesTheKeyStopped(t *testing.T) {
 	}
 }
 
+// assertInstalledStopped fails unless key is set up with its topology declared, no consumer and
+// topology repair halted.
+func assertInstalledStopped(t *testing.T, m *Manager, client *stubAMQPClient, key string) {
+	t.Helper()
+	registry := m.registryFor(key)
+	require.NotNil(t, registry, "the key was not installed")
+	assert.Zero(t, client.consumerCount(), "a consumer was subscribed after the stop")
+	assert.Zero(t, registry.runningSupervisors.Load())
+	assert.True(t, registry.redeclareHalted(), "topology repair runs after the stop")
+	assert.Equal(t, []string{testQueue}, client.declaredQueueNames(), "the key's topology was not declared once")
+	assert.True(t, client.IsReady(), "the stopped key's client was closed")
+}
+
+// TestManagerSetupAfterStopConsumersInstallsTheKeyStopped pins that a stop holds for keys it
+// never saw: the topology is declared, so a publisher works, and no consumer delivers into a
+// module that is shutting down.
+func TestManagerSetupAfterStopConsumersInstallsTheKeyStopped(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name       string
+		setUpFirst bool
+	}{
+		{name: "another_key_was_set_up_before_the_stop", setUpFirst: true},
+		{name: "no_key_was_set_up_before_the_stop"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			late := &stubAMQPClient{}
+			var dials atomic.Int32
+			m := NewMessagingManager(
+				&stubMessagingSource{urls: map[string]string{tenant1ID: amqpURLTenant1, tenant2ID: amqpURLTenant2}},
+				logger.New("disabled", false), ManagerOptions{MaxPublishers: 5, IdleTTL: time.Minute},
+				func(url string, _ logger.Logger) AMQPClient {
+					if url != amqpURLTenant2 {
+						return &stubAMQPClient{}
+					}
+					dials.Add(1)
+					return late
+				})
+			t.Cleanup(func() { _ = m.Close() })
+			decls := newSetupDeclarations()
+			if tt.setUpFirst {
+				require.NoError(t, m.EnsureConsumers(ctx, tenant1ID, decls))
+			}
+			m.StopConsumers(ctx)
+
+			require.NoError(t, m.EnsureConsumers(ctx, tenant2ID, decls))
+
+			assertInstalledStopped(t, m, late, tenant2ID)
+			require.NoError(t, m.EnsureConsumers(ctx, tenant2ID, decls))
+			assert.Equal(t, int32(1), dials.Load(), "a stopped key was dialed again")
+		})
+	}
+}
+
+// TestManagerFailedSetupAfterStopConsumersIsRetriedStopped pins that a stop neither records a
+// setup that fails on its own nor lets the retry start consumers.
+func TestManagerFailedSetupAfterStopConsumersIsRetriedStopped(t *testing.T) {
+	ctx := context.Background()
+	client := &stubAMQPClient{}
+	refused := true
+	m := NewMessagingManager(&stubMessagingSource{}, logger.New("disabled", false), ManagerOptions{},
+		func(string, logger.Logger) AMQPClient {
+			if refused {
+				return &simpleMockAMQPClient{isReady: true, declareQueueErr: assert.AnError}
+			}
+			return client
+		})
+	t.Cleanup(func() { _ = m.Close() })
+	decls := newSetupDeclarations()
+	m.StopConsumers(ctx)
+
+	require.ErrorIs(t, m.EnsureConsumers(ctx, tenant1ID, decls), assert.AnError)
+	require.Nil(t, m.registryFor(tenant1ID), "a failed setup left the key installed")
+
+	refused = false
+	require.NoError(t, m.EnsureConsumers(ctx, tenant1ID, decls))
+	assertInstalledStopped(t, m, client, tenant1ID)
+}
+
+// TestManagerStopRacingANewKeyLeavesNoLiveConsumer runs a stop and a key's first setup together:
+// whichever goes first, the key ends installed with nothing consuming.
+func TestManagerStopRacingANewKeyLeavesNoLiveConsumer(t *testing.T) {
+	const rounds = 200
+	// The bubble's fake clock skips each round's wait for a ready client.
+	synctest.Test(t, func(t *testing.T) {
+		for range rounds {
+			client := &stubAMQPClient{}
+			m := NewMessagingManager(&stubMessagingSource{}, logger.New("disabled", false), ManagerOptions{},
+				func(string, logger.Logger) AMQPClient { return client })
+			start := make(chan struct{})
+			stopped := runInBackground(func() {
+				<-start
+				m.StopConsumers(context.Background())
+			})
+			var err error
+			setUp := runInBackground(func() {
+				<-start
+				err = m.EnsureConsumers(context.Background(), tenant1ID, newSetupDeclarations())
+			})
+			close(start)
+			awaitSignal(t, stopped, "StopConsumers never returned")
+			awaitSignal(t, setUp, "EnsureConsumers never returned")
+
+			require.NoError(t, err)
+			registry := m.registryFor(tenant1ID)
+			require.NotNil(t, registry)
+			require.Zero(t, registry.runningSupervisors.Load(), "a consumer outlived the stop")
+			if ctx := client.lastConsumeCtx(); ctx != nil {
+				require.Error(t, ctx.Err(), "a subscription outlived the stop")
+			}
+			require.NoError(t, m.Close())
+		}
+	})
+}
+
 // TestManagerSetupOfOneKeyDoesNotBlockTheOthers pins the isolation between keys: while one
 // tenant's broker holds its setup, another tenant sets up and every reader answers.
 func TestManagerSetupOfOneKeyDoesNotBlockTheOthers(t *testing.T) {
