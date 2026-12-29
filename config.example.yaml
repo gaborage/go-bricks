@@ -213,6 +213,15 @@ auth:
     telemetry:
       enduserid: false                              # Record enduser.id on spans (off: it is the token subject)
 
+# WebSocket routes (websocket.Handle). Limits are per replica, across every such route.
+websocket:
+  maxconnections: 5000               # One more is refused with a 503 before the upgrade
+  maxconnectionspertenant: 0         # One more is refused with a 429 (0 = no per-tenant limit)
+  maxmessagebytes: 65536             # Largest message a client may send (64 KiB)
+  pinginterval: 30s                  # Keep under every proxy's idle timeout
+  timeout:
+    write: 5s                        # A client that has not taken a message by then is dropped
+
 # Transactional Outbox (OPTIONAL - reliable event publishing)
 # Requires: database + messaging + scheduler modules
 outbox:
