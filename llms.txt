@@ -1469,7 +1469,8 @@ type session struct {
 }
 
 // One call at a time per connection, each with its own deadline and leases. Returned texts are sent
-// in order. An error keeps the connection open; websocket.ErrClose sends the texts, then closes.
+// in order. An error drops them and keeps the connection open, and the message is not delivered
+// again: retry here if it matters. websocket.ErrClose sends the texts, then closes.
 func (s *session) Receive(ctx context.Context, text string) ([]string, error) {
 	return nil, s.m.acknowledge(ctx, s.device, text)
 }
