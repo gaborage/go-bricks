@@ -52,7 +52,8 @@ type Options struct {
 // RegisterRoutes. websocket.* bounds every such route together; past a limit a client is
 // refused with 503 (the replica is full) or 429 (its tenant is).
 //
-// It panics when open is nil or opts.PollInterval is not positive, as any misregistered route does.
+// It panics when open is nil or opts.PollInterval is not positive, as any misregistered route does,
+// and when r is a fake or a wrapper: a test passes server.New(cfg, log).ModuleGroup().
 func Handle(hr *server.HandlerRegistry, r server.RouteRegistrar, path string, opts Options, open Open) {
 	if open == nil {
 		panic("websocket: Handle " + path + " needs an Open function")
