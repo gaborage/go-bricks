@@ -167,7 +167,7 @@ func TestRegistryConsumesFromAnExternalExchangeWithoutConfigurePermission(t *tes
 // errors.As.
 //
 // It deliberately asserts NOTHING about the ADR-113 skip set. That set is
-// written only by replayTopology, which the startup path never reaches, so an
+// written only by a repair pass, which the startup path never reaches, so an
 // emptiness check here could not fail. The skip behavior is pinned where it can
 // fail, in TestRegistryRedeclarePassiveConflictSkipsLikeAnyStep.
 func TestRegistryDeclareInfrastructureFailsOnAnAbsentExternalExchange(t *testing.T) {

@@ -45,6 +45,18 @@
 > unless the client has opened another by then: the consumers subscribe on that one, and the
 > re-armed pass owes it the topology. A start that a stop overtook fails even when a later start
 > has consumers running.
+>
+> **Amended (2026-12-29, #2623 — repair is a module of its own):** the first declare, the passes, the
+> restore, the ledger and the lifetime moved out of `Registry` into one internal type,
+> `topologyRepair`. No rule in this record changes. The two locks used to nest in both the pass and
+> the re-arm. They now have one order: the registry may call repair while it holds its own mutex, and
+> repair never takes that mutex, because it walks a list of steps the first declare recorded. The
+> registry still holds its mutex across that first declare, so a registration made meanwhile waits
+> and is then refused, or kept when the declare failed. A re-arm waits for a pass and therefore runs
+> without the registry's mutex, so a stop can land between the check and the arm: the registry reads
+> an epoch with the check, a stop, a start about to subscribe and an unwound start each move it,
+> and repair refuses to arm or restore for an epoch that moved. A start whose restore went out of
+> date that way decides again before it subscribes.
 
 ## Context
 
@@ -89,7 +101,7 @@ The framework never deletes or recreates broker state.
   pooled publisher on the same seam, stops that observer when the pool retires the client — LRU
   eviction, the idle sweep, `Close` — and drops the client's ledger entry as the observer exits, so
   the guard's per-source map does not grow one dead entry per eviction. A pass the halt refuses, or
-  cuts short once it is already replaying, sets a `repairOwed` flag, which the next re-arm honours
+  cuts short once it is already replaying, sets an `owed` flag, which the next re-arm honours
   by emptying the generation ledger and clearing the flag. One mechanism covers both because the
   ledger is untrustworthy either way: a refusal returns BEFORE the ledger write, so the rotation
   that prompted it leaves no trace at all, while an interrupted pass HAS recorded its generation
@@ -135,8 +147,8 @@ The framework never deletes or recreates broker state.
   error path that makes a failed startup fatal. It holds the pass mutex across its whole body,
   readiness wait included, which makes that first declare one of the passes rather than a race
   against one. Anything that wakes during startup queues behind the whole body — no source can
-  today, since the only one is the registry's own observer and `startRedeclaring` does not create it
-  until the declare has finished, so this is the cost of a second source rather than one paid here.
+  today, since the only one is the registry's own observer and the first declare does not create it
+  until it has finished, so this is the cost of a second source rather than one paid here.
   That queue is bounded only loosely: the readiness wait is `readyTimeoutDuration` (30s,
   `messaging/constants.go`), NOT the 5s `reconnect.readytimeout`, which bounds the publish pre-flight
   and never reaches the registry — the two share the 100ms poll cadence, not the timeout. The
@@ -205,7 +217,7 @@ round-trips, at worst.
 ## References
 
 - #1618 — this decision; #1761 — the client announces its channels; #480 — consumer auto-resubscribe
-- `messaging/registry.go` — `redeclareTopologyFrom`, `observeChannelReady`, `resubscribe`;
-  `messaging/amqp_client.go` — `channelGeneration`, `channelReadyNotify`
+- `messaging/topology_repair.go` — `topologyRepair`; `messaging/topology_steps.go` — `topologySteps`;
+  `messaging/registry.go` — `resubscribe`; `messaging/amqp_client.go` — `channelGeneration`, `channelReadyNotify`
 - [ADR-058](adr_058_consumer_scoped_amqp_arguments.md), [ADR-059](adr_059_streams_consumption.md)
 - [migrations.md](migrations.md) `[C65.10]`
