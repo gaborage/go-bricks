@@ -185,7 +185,7 @@ For the testing utilities (TestDB fluent expectations, TenantDBMap, MockCache co
 ### Branch Model
 
 - Main branch: `main` (stable releases).
-- Work branches: `<type>/<descriptive-name>`, where the type matches the change (`fix/`, `feat/` or `feature/`, `docs/`, `test/`, `refactor/`, `chore/`).
+- Work branches: `<prefix>/<short-description>` in lowercase kebab-case. The prefix follows the PR title type: `feature/` (for `feat`, never `feat/`), `fix/`, `refactor/`, `perf/`, `docs/`, `test/`, `ci/`, `build/`, `chore/`. Never `claude/`, `stack/` or `worktree-*`: rename a generated branch before its first push. Rules and examples: [CONTRIBUTING.md](CONTRIBUTING.md#branch-naming).
 
 ### CI/CD Pipeline
 
