@@ -1,9 +1,21 @@
 # ADR-202: Consumer Setup Excludes Per Key, Not Per Manager
 
 **Status:** Accepted
-**Date:** 2026-12-23
-**Breaking:** no compile break; one silent-behavior atom, `[C76.10]` in [migrations.md](migrations.md). No signature or configuration key changes and no error value is added. A custom `ClientFactory` or resource source must be safe for concurrent calls. Two returns change: an `EnsureConsumers` whose setup completes after `Close` began returns the existing `ErrManagerClosed` (one that fails still returns its own error), and a direct `Registry.StartConsumers(ctx)` whose `ctx` ends before the call returns gives back that context's error (a subscription that fails still returns its own); both returned nil.
+**Date:** 2026-12-23 (amended 2026-12-29, #2612)
+**Breaking:** no compile break; two silent-behavior atoms, `[C76.10]` and, for the amendment, `[C77.4]` in [migrations.md](migrations.md). No signature or configuration key changes and no error value is added. A custom `ClientFactory` or resource source must be safe for concurrent calls. Two returns change: an `EnsureConsumers` whose setup completes after `Close` began returns the existing `ErrManagerClosed` (one that fails still returns its own error), and a direct `Registry.StartConsumers(ctx)` whose `ctx` ends before the call returns gives back that context's error (a subscription that fails still returns its own); both returned nil.
 **Related:** [ADR-029](adr_029_graceful_shutdown_order.md) (shutdown order and the bounded consumer stop; its known limit is lifted here) · [ADR-113](adr_113_amqp_topology_redeclare_on_reconnect.md) (topology repair driven by a pooled publisher) · [ADR-114](adr_114_critical_consumer_readiness.md) (consumer state in readiness)
+
+> **Amended (2026-12-29, #2612):** a stop now also holds for a key set up after it. The manager
+> remembered nothing of a `StopConsumers`, so the first setup of a new key after it, such as a tenant
+> first touched while the service drained, dialed, declared and started consuming into modules that
+> were shutting down. The manager now records the stop in the critical section that collects the
+> setups in flight, and a setup reads it in the one that registers the setup, so none falls between
+> the two. A setup that begins after the stop declares its topology and is installed stopped, as
+> decision 5 already has it for one the stop lands on, so the key's publisher works. Nothing clears
+> the stop: no path through the manager restarted a stopped key before either. Refusing the setup
+> was rejected because a handler or a module's `Shutdown` that publishes on its way out would lose
+> its publisher, and succeeding without a setup because the publish would meet an undeclared
+> topology. See `[C77.4]` in [migrations.md](migrations.md).
 
 ## Context
 
