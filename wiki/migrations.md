@@ -19846,7 +19846,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   request is decrypted, still the standard plaintext envelope (ADR-152); a tenant, binding or
   validation refusal after it, already sealed; a panic before verification; the
   plaintext `{code,message}` answer when a response cannot be sealed; the `error.details` gate
-  (ADR-084); a panic with `http.ErrAbortHandler`, which closes the connection unanswered; enveloped
+  (ADR-084); a panic with `http.ErrAbortHandler`, which closes the connection with no framework response; enveloped
   and raw routes; every signature and config key.
 - before (v0.76.0): a handler panic answered the plaintext standard envelope under
   `application/json`. A success or error with a status such as 99 or 1000, or an error with status 0,
