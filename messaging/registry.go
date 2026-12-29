@@ -388,7 +388,11 @@ func (r *Registry) RegisterConsumer(declaration *ConsumerDeclaration) {
 		Msg("Registered consumer")
 }
 
-// DeclareInfrastructure declares all registered messaging infrastructure
+// DeclareInfrastructure declares all registered messaging infrastructure:
+// exchanges, then queues, each in ascending name order, then bindings in
+// registration order. The first failure ends it, so a topology with several
+// problems reports the same one at every start. Owned and external exchanges
+// share the one order here; a redeclare pass keeps its own (ADR-201).
 func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 	// The first declare IS a topology pass: it seeds handledGenerations and must
 	// not interleave with one a redeclare source drives. redeclareMu before mu is
@@ -439,7 +443,8 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 		Msg("Declaring messaging infrastructure")
 
 	// Declare exchanges first
-	for name, exchange := range r.exchanges {
+	for _, name := range slices.Sorted(maps.Keys(r.exchanges)) {
+		exchange := r.exchanges[name]
 		if err := r.client.DeclareExchange(ctx, exchange); err != nil {
 			return fmt.Errorf("failed to declare exchange %s: %w", name, err)
 		}
@@ -458,7 +463,8 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 	}
 
 	// Declare queues
-	for name, queue := range r.queues {
+	for _, name := range slices.Sorted(maps.Keys(r.queues)) {
+		queue := r.queues[name]
 		if err := r.client.DeclareQueue(ctx, queue); err != nil {
 			return fmt.Errorf("failed to declare queue %s: %w", name, err)
 		}
