@@ -19654,11 +19654,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   `migration.MigrateAll`:
 
   ```bash
-  git grep --untracked --no-exclude-standard -niE 'connectionstring' -- '*.yaml' '*.yml' '*.json' '*.go'
+  git grep --untracked --no-exclude-standard -liE 'connectionstring' -- '*.yaml' '*.yml' '*.json' '*.go'
   git grep --untracked -nE 'migration\.MigrateAll\(|go-bricks-migrate'
   ```
 
-  Tenant secrets are not in the repository: read them in the secret store.
+  The first prints file names only, because the string can hold a password, and it covers ignored
+  files, where a `tenants.yaml` often is. Tenant secrets are not in the repository: read them in the
+  secret store.
 - gate: match = a tenant that `MigrateAll` or `go-bricks-migrate migrate|validate|info` runs
   resolves to a config with a non-empty `connectionstring`. no-match = every such tenant uses
   discrete fields only, or the only callers are `MigrateFor`/`ValidateFor`/`InfoFor`,
