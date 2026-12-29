@@ -19946,11 +19946,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   git grep --untracked --no-exclude-standard -nE 'simple_protocol|SimpleProtocol|jackc/pgx' -- '*.go' '*.yaml' '*.yml' '*.tmpl' '*.env*'
   ```
 
-  Also read `PGSSLMODE` and `PGSSLROOTCERT` in each runtime environment, look for
-  `~/.postgresql/root.crt` there, and read each server's version with `SHOW server_version`. Where a
-  `DBConfigProvider` resolves tenant databases from an external store, or a `connectionstring` comes
-  from a secret, a variable or a configuration file the deployment supplies, read those values too, for `verify-ca` and for
-  `default_query_exec_mode=simple_protocol`: the repository does not show them.
+  Then read what the repository does not show, for each database the service connects to at runtime:
+
+  - its TLS mode and CA (`tls.mode` and `tls.ca`, or `sslmode` and `sslrootcert` in a
+    `connectionstring`) and whether a `connectionstring` sets
+    `default_query_exec_mode=simple_protocol`, from every source the deployment uses: configuration
+    files, environment variables, secrets, and the external store behind a `DBConfigProvider`;
+  - `PGSSLMODE`, `PGSSLROOTCERT` and `~/.postgresql/root.crt` in the runtime environment;
+  - the server's version, with `SHOW server_version`.
 - gate: match = any of: (a) a PostgreSQL connection whose effective sslmode is `verify-ca` has no CA
   from `database.tls.ca`, `sslrootcert`, `PGSSLROOTCERT` or `~/.postgresql/root.crt`; (b) a
   `connectionstring` sets `default_query_exec_mode=simple_protocol`; (c) your own code imports pgx;
