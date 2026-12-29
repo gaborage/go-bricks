@@ -5271,6 +5271,166 @@ func TestRegistryRepairsTopologyAfterAStopStartCycle(t *testing.T) {
 	assert.Equal(t, []string{"1", "2"}, client.declaresOf("queue:"+testQueueName))
 }
 
+// subscribeHookClient runs onSubscribe ahead of every subscription.
+type subscribeHookClient struct {
+	*reconnectingMockClient
+	onSubscribe func()
+}
+
+func (c *subscribeHookClient) ConsumeFromQueue(ctx context.Context, opts ConsumeOptions) (<-chan amqp.Delivery, error) {
+	c.onSubscribe()
+	return c.reconnectingMockClient.ConsumeFromQueue(ctx, opts)
+}
+
+// TestRegistryFailedStartLeavesRepairHalted pins every way a start can fail on a stopped
+// registry: the caller believes the registry is stopped, so the next channel draws no
+// redeclare pass, and the retry that succeeds repairs the topology on it.
+func TestRegistryFailedStartLeavesRepairHalted(t *testing.T) {
+	tests := []struct {
+		name string
+		fail func(client *subscribeHookClient, cancel context.CancelFunc)
+	}{
+		{"client_not_ready", func(client *subscribeHookClient, _ context.CancelFunc) { client.SetReady(false) }},
+		{"subscription_fails", func(client *subscribeHookClient, _ context.CancelFunc) {
+			client.locked(func() { client.consumeErrs = []error{amqp.ErrClosed} })
+		}},
+		{"context_ends_before_a_subscription", func(_ *subscribeHookClient, cancel context.CancelFunc) { cancel() }},
+		{"context_ends_during_the_last_subscription", func(client *subscribeHookClient, cancel context.CancelFunc) {
+			client.onSubscribe = cancel
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &subscribeHookClient{reconnectingMockClient: newReconnectingMockClient(), onSubscribe: func() {}}
+			registry := startRedeclareRegistry(context.Background(), t, client, &stubLogger{}, &countingTestHandler{})
+			defer registry.StopConsumers(context.Background())
+			key := "queue:" + testQueueName
+			awaitGenerationReads(t, client.reconnectingMockClient, 2) // seed + the startup observer's pass
+			registry.StopConsumers(context.Background())
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tt.fail(client, cancel)
+			require.Error(t, registry.StartConsumers(ctx))
+			require.False(t, registry.consumersActive)
+			awaitObserverExit(t, registry.redeclareObserverDone)
+
+			client.newChannel()
+			registry.redeclareTopology(context.Background())
+			assert.Equal(t, []string{"1"}, client.declaresOf(key), "a failed start left repair armed")
+
+			client.SetReady(true)
+			client.onSubscribe = func() {}
+			require.NoError(t, registry.StartConsumers(context.Background()))
+			awaitDeclares(t, client.reconnectingMockClient, key, "1", "2", "2") // the start's own, then the full pass
+			client.newChannel()
+			awaitDeclares(t, client.reconnectingMockClient, key, "1", "2", "2", "3")
+		})
+	}
+}
+
+// TestRegistryFailedFirstStartLeavesRepairArmed pins the start that found repair
+// running: it re-armed nothing, so its failure halts nothing.
+func TestRegistryFailedFirstStartLeavesRepairArmed(t *testing.T) {
+	client := newReconnectingMockClient()
+	registry := newPublisherOnlyRegistry(t, client)
+	defer registry.StopConsumers(context.Background())
+
+	client.SetReady(false)
+	require.Error(t, registry.StartConsumers(context.Background()))
+
+	client.newChannel()
+	awaitDeclares(t, client, "exchange:"+testExchangeName, "1", "2")
+}
+
+// TestRegistryConcurrentStartsLeaveRepairArmedWhenOneSucceeds pins two starts racing on
+// a stopped registry, one refused its subscription: the registry ends consuming AND
+// repairing. The cycle repeats because the scheduler picks their order.
+func TestRegistryConcurrentStartsLeaveRepairArmedWhenOneSucceeds(t *testing.T) {
+	client := newReconnectingMockClient()
+	registry := startRedeclareRegistry(context.Background(), t, client, &stubLogger{}, &countingTestHandler{})
+	defer registry.StopConsumers(context.Background())
+	key := "queue:" + testQueueName
+
+	for range 20 {
+		registry.StopConsumers(context.Background())
+		client.locked(func() { client.consumeErrs = []error{amqp.ErrClosed} })
+
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() { errs <- registry.StartConsumers(context.Background()) }()
+		}
+
+		first, second := <-errs, <-errs
+		require.ErrorIs(t, errors.Join(first, second), amqp.ErrClosed)
+		require.True(t, first == nil || second == nil, "both starts failed: %v, %v", first, second)
+		require.True(t, registry.consumersActive)
+
+		client.newChannel()
+		var generation string
+		client.locked(func() { generation = strconv.FormatUint(client.generation, 10) })
+		require.Eventually(t, func() bool { return slices.Contains(client.declaresOf(key), generation) },
+			5*time.Second, time.Millisecond, "the registry consumes with its repair halted")
+	}
+}
+
+// TestRegistryRearmLeavesAStoppedRegistryHalted pins the stop that lands between a
+// start's last subscription and its re-arm: the stop came last, so repair stays halted.
+func TestRegistryRearmLeavesAStoppedRegistryHalted(t *testing.T) {
+	registry := newPublisherOnlyRegistry(t, newReconnectingMockClient())
+	registry.StopConsumers(context.Background())
+
+	registry.rearmRedeclaring()
+
+	assert.True(t, registry.redeclareHalted(), "a re-arm behind a stop left repair running")
+}
+
+// TestRegistryRestartRecoversAQueueLostWhileStopped pins why a restart re-declares what
+// it owns before it subscribes: repair is halted until a start succeeds, so nothing else
+// would restore the queue its subscription needs, and every retry would fail the same way.
+func TestRegistryRestartRecoversAQueueLostWhileStopped(t *testing.T) {
+	loseQueue := func(client *reconnectingMockClient) { client.queues = map[string]bool{} }
+
+	t.Run("on_a_new_channel", func(t *testing.T) {
+		client := newReconnectingMockClient()
+		registry := startRedeclareRegistry(context.Background(), t, client, &stubLogger{}, &countingTestHandler{})
+		defer registry.StopConsumers(context.Background())
+		registry.StopConsumers(context.Background())
+
+		client.locked(func() { loseQueue(client) })
+		client.newChannel()
+		require.NoError(t, registry.StartConsumers(context.Background()))
+	})
+
+	t.Run("on_the_same_channel", func(t *testing.T) {
+		client := newReconnectingMockClient()
+		registry := startRedeclareRegistry(context.Background(), t, client, &stubLogger{}, &countingTestHandler{})
+		defer registry.StopConsumers(context.Background())
+		awaitGenerationReads(t, client, 2) // seed + the startup observer's pass
+		registry.StopConsumers(context.Background())
+
+		client.locked(func() { loseQueue(client) })
+		require.Error(t, registry.StartConsumers(context.Background()), "the 404 is what rotates the channel")
+		require.NoError(t, registry.StartConsumers(context.Background()))
+	})
+
+	t.Run("beside_a_missing_external_exchange", func(t *testing.T) {
+		client := newReconnectingMockClient()
+		registry := startRedeclareRegistryOn(context.Background(), t, client, &stubLogger{}, &countingTestHandler{},
+			&ExchangeDeclaration{Name: testExchangeName, Passive: true})
+		defer registry.StopConsumers(context.Background())
+		registry.StopConsumers(context.Background())
+
+		client.locked(func() {
+			loseQueue(client)
+			client.declareErrs["exchange:"+testExchangeName] = []error{&amqp.Error{Code: amqp.NotFound, Server: true}}
+		})
+		client.newChannel()
+		require.NoError(t, registry.StartConsumers(context.Background()), "the start spent its channel on the external exchange")
+		awaitDeclares(t, client, "exchange:"+testExchangeName, "1", "2")
+	})
+}
+
 // TestObserveChannelReadyTakesTheBroadcastBeforeThePass pins the ordering that
 // keeps a rotation landing mid-pass from being lost: the observer is already
 // holding the current broadcast when it runs the pass, so a channel replaced

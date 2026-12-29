@@ -488,8 +488,9 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 // mutex, which a pass holds across declare RPCs no context cancels. The framework's own path
 // never hits that wait (a Manager-built registry is always freshly declared here, so the re-arm
 // short-circuits), but a consumer calling this directly after StopConsumers can.
-// It also re-arms topology repair after a StopConsumers, so the consumer-driven
-// pass survives a stop/start cycle.
+// A start that succeeds also re-arms topology repair after a StopConsumers, so the
+// consumer-driven pass survives a stop/start cycle. A start that fails leaves repair as
+// it found it: halted on a stopped registry, running on one never stopped.
 //
 // ctx contributes its tenant and its cancellation to the consumers, and nothing
 // else: every delivery's context starts from a root of the registry's own, so no
@@ -499,8 +500,42 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 // not ctx has ended. A start that fails, for that or any other reason, does not
 // wait for a handler already running: the next StopConsumers joins it, after a retry too.
 func (r *Registry) StartConsumers(ctx context.Context) error {
+	r.restoreOwnedTopology(ctx)
+	if err := r.subscribeConsumers(ctx); err != nil {
+		return err
+	}
 	r.rearmRedeclaring()
+	return nil
+}
 
+// restoreOwnedTopology re-declares what this service owns on a stopped registry whose
+// channel was replaced since the last pass. Repair is halted until the start succeeds,
+// so without this a queue the broker lost would fail every later start with a 404.
+//
+// External exchanges are left out, because a missing one costs the channel the start is
+// about to subscribe on. The generation stays unrecorded for the same reason: the full
+// pass is still due, and the re-armed observer runs it.
+func (r *Registry) restoreOwnedTopology(ctx context.Context) {
+	r.mu.RLock()
+	halted := r.redeclareHalted()
+	r.mu.RUnlock()
+	if !halted || r.clientToken == nil {
+		return
+	}
+
+	r.redeclareMu.Lock()
+	defer r.redeclareMu.Unlock()
+	generation, ready := r.clientToken.source.channelGeneration()
+	if !ready || generation == r.handledGenerations[r.clientToken] {
+		return
+	}
+	owned := slices.DeleteFunc(r.topologySteps(), func(step topologyStep) bool { return step.external })
+	r.replayTopology(ctx, generation, owned)
+}
+
+// subscribeConsumers subscribes every consumer with a handler and marks the consumers
+// active, or cancels those it subscribed and returns why it could not.
+func (r *Registry) subscribeConsumers(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -604,8 +639,10 @@ func (r *Registry) warnSharedQueuesLocked() {
 // is the only driver the registry owns, so without the respawn the cycle would
 // retire repair for the rest of the process — #1761 one lifecycle event later.
 //
-// It runs before StartConsumers takes mu, because writing redeclareDone needs
-// redeclareMu first.
+// It runs once the consumers are active, so a start that fails re-arms nothing, and
+// after StartConsumers released mu, because writing redeclareDone needs redeclareMu
+// first. A re-subscribe in between has its pass refused, which the re-arm then owes. A
+// stop in between leaves no active consumer, and with it nothing to re-arm.
 //
 // It never WAITS for the observer the halt ended, which is the one thing these
 // locks cannot survive: that goroutine may be inside a pass holding redeclareMu,
@@ -623,7 +660,7 @@ func (r *Registry) rearmRedeclaring() {
 	// pass holds that mutex across broker RPCs no context cancels, so queueing
 	// here would hold up a start that has nothing to re-arm.
 	r.mu.RLock()
-	needsRearm := r.declared && r.redeclareHalted()
+	needsRearm := r.consumersActive && r.redeclareHalted()
 	r.mu.RUnlock()
 	if !needsRearm {
 		return
@@ -635,8 +672,8 @@ func (r *Registry) rearmRedeclaring() {
 	defer r.mu.Unlock()
 
 	// Re-checked under both locks: the pre-check is advisory, and a StartConsumers
-	// racing another one must not re-arm twice.
-	if !r.declared || !r.redeclareHalted() {
+	// racing another one must not re-arm twice, nor undo a stop.
+	if !r.consumersActive || !r.redeclareHalted() {
 		return
 	}
 	// Repair lives as long as the registry and serves no caller, so it keeps
@@ -1392,6 +1429,8 @@ func observeChannelReady(source channelReadyNotifier, stop <-chan struct{}, rede
 type topologyStep struct {
 	key     string
 	declare func(context.Context) error
+	// external marks a step that needs something this service does not create.
+	external bool
 }
 
 // topologySteps snapshots the declarations in a fixed order: owned exchanges, queues and
@@ -1413,6 +1452,7 @@ func (r *Registry) topologySteps() []topologyStep {
 			return r.client.DeclareExchange(ctx, exchange)
 		}}
 		if exchange.Passive {
+			step.external = true
 			external = append(external, step)
 			continue
 		}
@@ -1431,6 +1471,7 @@ func (r *Registry) topologySteps() []topologyStep {
 		exchange, exchangeDeclared := exchanges[binding.Exchange]
 		_, queueDeclared := queues[binding.Queue]
 		if !exchangeDeclared || exchange.Passive || !queueDeclared {
+			step.external = true
 			external = append(external, step)
 			continue
 		}
@@ -1484,7 +1525,7 @@ func (r *Registry) redeclareTopologyFrom(ctx context.Context, token *redeclareTo
 			return
 		}
 		r.handledGenerations[token] = generation
-		r.replayTopology(ctx, generation)
+		r.replayTopology(ctx, generation, r.topologySteps())
 	}
 	// Falling out of the loop means the halt (or this driver's own context) ended
 	// the pass rather than the generation guard, which returns above.
@@ -1517,9 +1558,9 @@ func (r *Registry) redeclareHalted() bool {
 	}
 }
 
-// replayTopology runs one pass of the recorded declarations on generation.
-func (r *Registry) replayTopology(ctx context.Context, generation uint64) {
-	for _, step := range r.topologySteps() {
+// replayTopology runs one pass of steps on generation. The caller holds redeclareMu.
+func (r *Registry) replayTopology(ctx context.Context, generation uint64, steps []topologyStep) {
+	for _, step := range steps {
 		if _, skipped := r.redeclareSkip[step.key]; skipped {
 			continue
 		}
