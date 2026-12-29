@@ -3545,7 +3545,8 @@ it lands during a setup.
 One `*ModuleDeps` and one `*config.Config` go to every module, so a module could swap the key store,
 rewrite the keys the keystore module loads, re-aim a token verifier or a connection, or silence the
 metrics, by accident or not. The registry now compares both after each startup callback of a
-module and at the start and end of runtime preparation: every config section by fingerprint, its
+module (once for all of them after `DeclareStreams`) and at the start and end of runtime
+preparation: every config section by fingerprint, its
 loaded source by identity, every field but the four resolver funcs by identity or value. A difference
 is refused with an error naming the field or section and, where known, the module, never a value. It does not contain
 malicious code. Closes the path ADR-139 left open. See [migrations.md](migrations.md) `[C77.3]`.

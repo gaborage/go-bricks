@@ -19641,8 +19641,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 ## E77 · v0.76.0 → v0.77.0 — a module that writes to the shared dependencies refuses startup
 
 - gist: every module receives the same `*ModuleDeps` and the same `*config.Config`, so a write by
-  one reached all that came after. Startup now compares both after each module callback and refuses
-  a change (C77.3). ADR-205.
+  one reached all that came after. Startup now compares both after each module callback (once for all
+  modules after `DeclareStreams`, which names none) and refuses a change (C77.3). ADR-205.
 
 ### [C77.3] A module that writes to `ModuleDeps` or `deps.Config` during startup stops it · breaking · when: match
 
