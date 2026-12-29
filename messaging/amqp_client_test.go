@@ -4521,7 +4521,7 @@ func TestRegistryMarksOnlyItsOwnClient(t *testing.T) {
 		publisher, _ := newUnmarkedReopenHarness(t, &fakeChannel{})
 		defer publisher.stop()
 
-		f.registry.repair.pass(t.Context(), &redeclareToken{source: publisher.c})
+		f.registry.repair.pass(t.Context(), &repairSource{client: publisher.c})
 
 		assert.True(t, f.h.c.redeclares.Load())
 		assert.False(t, publisher.c.redeclares.Load())

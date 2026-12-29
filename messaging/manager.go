@@ -564,10 +564,6 @@ func (m *Manager) observePublisherChannels(key string, client AMQPClient, pooled
 	if !ok {
 		return
 	}
-	// One token per pooled source. The ledger is keyed by token POINTER, so a
-	// client value the wiki's blessed wrapper shape makes uncomparable still gets
-	// an entry, and two pooled clients never share one.
-	token := &redeclareToken{source: source}
 	// Background, NOT the pool's create context, as the registry's OWN observer
 	// is rooted too (ADR-198). A pooled publisher belongs to no one request — it
 	// is created by whichever caller happened to miss the pool and then serves
@@ -590,26 +586,16 @@ func (m *Manager) observePublisherChannels(key string, client AMQPClient, pooled
 
 	go func() {
 		defer close(done)
-		defer m.forgetPublisher(key, token)
-		observeChannelReady(source, observerCtx.Done(), func() {
+		driveRepair(observerCtx, source, func() *topologyRepair {
 			// A wake during the key's own setup waits for the registry that setup
 			// installs: skipping it would lose this rotation's repair.
 			m.awaitSetup(observerCtx, key)
 			if registry := m.registryFor(key); registry != nil {
-				registry.repair.pass(observerCtx, token)
+				return registry.repair
 			}
+			return nil
 		})
 	}()
-}
-
-// forgetPublisher drops a retired publisher's entry from the registry's
-// generation ledger as its observer exits. A registry outlives every publisher
-// the pool evicts, so an entry that is never dropped accumulates one dead source
-// per eviction for the process lifetime.
-func (m *Manager) forgetPublisher(key string, token *redeclareToken) {
-	if registry := m.registryFor(key); registry != nil {
-		registry.repair.forget(token)
-	}
 }
 
 // registryFor returns the consumer registry installed for key, or nil when the

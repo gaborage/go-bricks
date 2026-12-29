@@ -3459,10 +3459,10 @@ func TestRegistryRedeclareRestoresOwnedTopologyWhileAnExternalExchangeIsMissing(
 		client.declareErrs["exchange:"+testExternalExchange] = slices.Repeat([]error{missing}, passes)
 	})
 	source := &staticRedeclareSource{generation: 1}
-	token := tokenFor(source)
+	driver := sourceFor(source)
 	for pass := 1; pass <= passes; pass++ {
 		source.generation++
-		registry.repair.pass(context.Background(), token)
+		registry.repair.pass(context.Background(), driver)
 
 		for _, key := range []string{"exchange:" + testExchangeName, "queue:" + testQueueName, fakeBindingKey(ownedBinding)} {
 			require.Len(t, client.declaresOf(key), 1+pass, "pass %d did not restore %s", pass, key)
@@ -5182,10 +5182,10 @@ func (s *staticRedeclareSource) channelGeneration() (generation uint64, ready bo
 	return s.generation, true
 }
 
-// tokenFor gives a hand-driven source the ledger identity NewRegistry builds for
+// sourceFor gives a hand-driven source the ledger identity newTopologyRepair builds for
 // the registry's own client.
-func tokenFor(source channelGenerationer) *redeclareToken {
-	return &redeclareToken{source: source}
+func sourceFor(source channelGenerationer) *repairSource {
+	return &repairSource{client: source}
 }
 
 // TestRegistryRedeclareGuardIsPerSource pins which pair the once-per-generation
@@ -5200,7 +5200,7 @@ func TestRegistryRedeclareGuardIsPerSource(t *testing.T) {
 	require.Equal(t, []string{"1"}, client.declaresOf(key), "DeclareInfrastructure declares once")
 
 	ctx := context.Background()
-	publisher, peer := tokenFor(&staticRedeclareSource{generation: 2}), tokenFor(&staticRedeclareSource{generation: 2})
+	publisher, peer := sourceFor(&staticRedeclareSource{generation: 2}), sourceFor(&staticRedeclareSource{generation: 2})
 	registry.repair.pass(ctx, publisher)
 	registry.repair.pass(ctx, peer)
 	assert.Equal(t, []string{"1", "1", "1"}, client.declaresOf(key), "two sources on the same generation are two channels")
@@ -5217,7 +5217,7 @@ func TestRegistryRefusesARedeclarePassOnceStopped(t *testing.T) {
 	registry := newPublisherOnlyRegistry(t, client)
 
 	registry.StopConsumers(context.Background())
-	registry.repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
+	registry.repair.pass(context.Background(), sourceFor(&staticRedeclareSource{generation: 2}))
 
 	assert.Equal(t, []string{"1"}, client.declaresOf("exchange:"+testExchangeName))
 }
@@ -5235,7 +5235,7 @@ func TestRegistryRedeclaresOnTheFirstGenerationASourceIsSeenAt(t *testing.T) {
 	key := "exchange:" + testExchangeName
 	require.Equal(t, []string{"1"}, client.declaresOf(key), "DeclareInfrastructure declares once")
 
-	registry.repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 1}))
+	registry.repair.pass(context.Background(), sourceFor(&staticRedeclareSource{generation: 1}))
 
 	assert.Equal(t, []string{"1", "1"}, client.declaresOf(key),
 		"an unseen source's generation 1 is a channel this registry has never declared on")
@@ -5253,7 +5253,7 @@ func TestRegistryRunsNoRedeclarePassBeforeDeclareInfrastructure(t *testing.T) {
 	defer registry.StopConsumers(context.Background())
 	key := "exchange:" + testExchangeName
 
-	registry.repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
+	registry.repair.pass(context.Background(), sourceFor(&staticRedeclareSource{generation: 2}))
 
 	assert.Empty(t, client.declaresOf(key), "an unlatched registry declares nothing")
 	require.NoError(t, registry.DeclareInfrastructure(context.Background()))
@@ -5760,8 +5760,8 @@ func TestRegistryRepairsATopologyRotatedWhileHalted(t *testing.T) {
 
 	// A pooled publisher, driven the way Manager.observePublisherChannels drives one.
 	pooled := newReconnectingMockClient()
-	pooledToken := &redeclareToken{source: pooled}
-	registry.repair.pass(context.Background(), pooledToken)
+	pooledSource := &repairSource{client: pooled}
+	registry.repair.pass(context.Background(), pooledSource)
 	awaitDeclares(t, registryClient, key, "1", "1")
 
 	registry.StopConsumers(context.Background())
@@ -5769,7 +5769,7 @@ func TestRegistryRepairsATopologyRotatedWhileHalted(t *testing.T) {
 	// The operator's exchange delete: only the pooled publisher's channel takes the
 	// 404, and it rotates while repair is halted.
 	pooled.newChannel()
-	registry.repair.pass(context.Background(), pooledToken)
+	registry.repair.pass(context.Background(), pooledSource)
 	assert.Equal(t, []string{"1", "1"}, registryClient.declaresOf(key),
 		"a halted pass must declare nothing")
 

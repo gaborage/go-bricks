@@ -48,15 +48,36 @@ type redeclareMarker interface {
 
 var _ redeclareMarker = (*AMQPClientImpl)(nil)
 
-// redeclareToken is one driver's identity in the generation ledger, allocated
-// per source and keyed by its POINTER. Keying on the source value instead would
-// hash whatever a custom MessagingClientFactory returned, and the wrapper shape
-// the wiki blesses — a value struct embedding *AMQPClientImpl, which promotes
-// both seams — is uncomparable as soon as it carries a map, slice or func field:
-// the ledger write would panic. The field is what keeps the struct non-empty,
-// since two zero-size allocations may share an address.
-type redeclareToken struct {
-	source channelGenerationer
+// repairSource is one driver's identity in the generation ledger, allocated per client and
+// keyed by its POINTER. Keying on the client value instead would hash whatever a custom
+// MessagingClientFactory returned, and the wrapper shape the wiki blesses — a value struct
+// embedding *AMQPClientImpl, which promotes both seams — is uncomparable as soon as it carries
+// a map, slice or func field: the ledger write would panic.
+type repairSource struct {
+	client channelGenerationer
+}
+
+// driveRepair runs a pass on every new channel of a client the registry does not own, until
+// ctx ends or the client closes. current resolves the repair on each wake, and answers nil
+// when there is no topology to replay yet: the client can predate the registry.
+//
+// It drops the client from the ledger as it returns. A registry outlives every publisher the
+// pool evicts, so an entry never dropped would hold one dead client per eviction for the
+// process lifetime.
+func driveRepair(ctx context.Context, client redeclareSource, current func() *topologyRepair) {
+	source := &repairSource{client: client}
+	var last *topologyRepair
+	defer func() {
+		if last != nil {
+			last.forget(source)
+		}
+	}()
+	observeChannelReady(client, ctx.Done(), func() {
+		if repair := current(); repair != nil {
+			last = repair
+			repair.pass(ctx, source)
+		}
+	})
 }
 
 // topologyRepair declares a registry's topology and keeps it declared: the first declare,
@@ -75,8 +96,8 @@ type topologyRepair struct {
 	logger logger.Logger
 	// own is the ledger identity of client, nil for a client that does not number its
 	// channels. BOTH of its drivers — the observer and a consumer re-subscribe — pass this
-	// one token, or they would dedup against different keys and each declare every rotation.
-	own *redeclareToken
+	// one source, or they would dedup against different keys and each declare every rotation.
+	own *repairSource
 
 	// passMu serializes the first declare, the passes and the restores, and guards the fields
 	// down to stateMu. Taken before stateMu.
@@ -88,7 +109,7 @@ type topologyRepair struct {
 	// so at most one pass runs per observed rotation. It is keyed per source because sources
 	// number their channels independently, each from 1, so a rotation only one of them saw
 	// would otherwise be swallowed by a number another source already used.
-	handled map[*redeclareToken]uint64
+	handled map[*repairSource]uint64
 	// skip holds the declarations refused with PRECONDITION_FAILED.
 	skip map[string]struct{}
 	// owed records a pass the halt refused or cut short, so the next arm replays it.
@@ -116,11 +137,11 @@ func newTopologyRepair(client AMQPClient, log logger.Logger) *topologyRepair {
 	repair := &topologyRepair{
 		client:  client,
 		logger:  log,
-		handled: make(map[*redeclareToken]uint64),
+		handled: make(map[*repairSource]uint64),
 		skip:    make(map[string]struct{}),
 	}
 	if source, ok := client.(channelGenerationer); ok {
-		repair.own = &redeclareToken{source: source}
+		repair.own = &repairSource{client: source}
 	}
 	return repair
 }
@@ -140,7 +161,7 @@ func (t *topologyRepair) declare(ctx context.Context, exchanges map[string]*Exch
 		return err
 	}
 	if t.own != nil {
-		generation, _ := t.own.source.channelGeneration()
+		generation, _ := t.own.client.channelGeneration()
 		t.handled[t.own] = generation
 	}
 
@@ -327,7 +348,7 @@ func (t *topologyRepair) restoreOwned(ctx context.Context, epoch uint64) error {
 
 	t.passMu.Lock()
 	defer t.passMu.Unlock()
-	generation, ready := t.own.source.channelGeneration()
+	generation, ready := t.own.client.channelGeneration()
 	if !ready || (generation == t.handled[t.own] && !t.owed) {
 		return nil
 	}
@@ -361,7 +382,7 @@ func (t *topologyRepair) beforeSubscribe(ctx context.Context) {
 	t.pass(ctx, t.own)
 }
 
-// pass re-runs the recorded declarations once per channel generation of the token's source.
+// pass re-runs the recorded declarations once per channel generation of source.
 // It is a no-op for a source not ready or on a generation already declared, and before the
 // first declare, which it would otherwise run outside the error path that makes a failed
 // startup fatal. It records nothing then either, or the generation would never earn its pass.
@@ -371,7 +392,7 @@ func (t *topologyRepair) beforeSubscribe(ctx context.Context) {
 // pass; the next channel retries. A declaration refused with PRECONDITION_FAILED is skipped by
 // every later pass until the process restarts: the operator fixes the server-side definition
 // and restarts.
-func (t *topologyRepair) pass(ctx context.Context, token *redeclareToken) {
+func (t *topologyRepair) pass(ctx context.Context, source *repairSource) {
 	t.passMu.Lock()
 	defer t.passMu.Unlock()
 	if !t.declared {
@@ -379,11 +400,11 @@ func (t *topologyRepair) pass(ctx context.Context, token *redeclareToken) {
 	}
 
 	for !t.halted() && ctx.Err() == nil {
-		generation, ready := token.source.channelGeneration()
-		if !ready || generation == t.handled[token] {
+		generation, ready := source.client.channelGeneration()
+		if !ready || generation == t.handled[source] {
 			return
 		}
-		t.handled[token] = generation
+		t.handled[source] = generation
 		_ = t.replay(ctx, generation, ownedFirst(t.steps)) // logged; the next channel retries
 	}
 	// Falling out of the loop means the halt (or this driver's own context) ended
@@ -430,14 +451,13 @@ func (t *topologyRepair) replay(ctx context.Context, generation uint64, steps []
 	return nil
 }
 
-// forget drops a source's entry from the generation ledger, which its driver calls as it
-// stops. The ledger is de-dup state, not a record of who may declare: a source that comes back
-// gets a fresh token and re-earns its first pass, which is one redundant declare, while never
-// forgetting would hold a dead client pointer per retired publisher for the registry's lifetime.
-func (t *topologyRepair) forget(token *redeclareToken) {
+// forget drops source from the generation ledger. The ledger is de-dup state, not a record of
+// who may declare: a client that comes back gets a new source and re-earns its first pass,
+// which is one redundant declare.
+func (t *topologyRepair) forget(source *repairSource) {
 	t.passMu.Lock()
 	defer t.passMu.Unlock()
-	delete(t.handled, token)
+	delete(t.handled, source)
 }
 
 // observeChannelReady calls redeclare every time source becomes ready on a fresh

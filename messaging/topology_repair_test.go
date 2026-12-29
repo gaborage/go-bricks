@@ -32,7 +32,7 @@ func parkPass(t *testing.T, client *reconnectingMockClient, repair *topologyRepa
 	gate = testutil.NewBlockedCreate(t)
 	client.locked(func() { client.parkOn, client.parkGate = "exchange:"+testExchangeName, gate })
 	done = runInBackground(func() {
-		repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
+		repair.pass(context.Background(), sourceFor(&staticRedeclareSource{generation: 2}))
 	})
 	awaitSignal(t, gate.Started, "no pass reached the gate")
 	client.locked(func() { client.parkOn, client.parkGate = "", nil })
@@ -52,7 +52,7 @@ func TestTopologyRepairNeverTakesTheRegistryMutex(t *testing.T) {
 	defer registry.mu.Unlock()
 
 	awaitReturn(t, "a pass", func() {
-		repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
+		repair.pass(context.Background(), sourceFor(&staticRedeclareSource{generation: 2}))
 	})
 	assert.Equal(t, []string{"1", "1"}, client.declaresOf(key))
 	awaitReturn(t, "a halt", repair.halt)
@@ -239,4 +239,62 @@ func TestRegistryStartRestoresAfterAnotherStartUnwound(t *testing.T) {
 	require.ErrorIs(t, err, errRestoreOutdated)
 	assert.False(t, subscribed)
 	require.NoError(t, registry.StartConsumers(context.Background()))
+}
+
+// TestDriveRepairForgetsItsClientWhenItReturns pins the two ways a pooled publisher ends: its
+// context is canceled, or its client closes on its own. Either must leave no ledger entry.
+func TestDriveRepairForgetsItsClientWhenItReturns(t *testing.T) {
+	for name, end := range map[string]func(*reconnectingMockClient, context.CancelFunc){
+		"context_canceled": func(_ *reconnectingMockClient, cancel context.CancelFunc) { cancel() },
+		"client_closed":    func(client *reconnectingMockClient, _ context.CancelFunc) { _ = client.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			declares := newReconnectingMockClient()
+			registry := newPublisherOnlyRegistry(t, declares)
+			defer registry.StopConsumers(context.Background())
+			pooled := newReconnectingMockClient()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := runInBackground(func() {
+				driveRepair(ctx, pooled, func() *topologyRepair { return registry.repair })
+			})
+			awaitDeclares(t, declares, "exchange:"+testExchangeName, "1", "1")
+			require.Equal(t, 2, redeclareSourceCount(registry))
+
+			end(pooled, cancel)
+
+			awaitObserverExit(t, done)
+			assert.Equal(t, 1, redeclareSourceCount(registry), "only the registry's own client stays")
+		})
+	}
+}
+
+// TestDriveRepairWaitsForARepairToExist pins the publisher that predates its registry: a wake
+// with no topology to replay is skipped, and a later channel drives the pass.
+func TestDriveRepairWaitsForARepairToExist(t *testing.T) {
+	declares := newReconnectingMockClient()
+	registry := newPublisherOnlyRegistry(t, declares)
+	defer registry.StopConsumers(context.Background())
+	pooled := newReconnectingMockClient()
+	ctx, cancel := context.WithCancel(context.Background())
+	wakes := make(chan int, 2)
+	seen := 0
+	done := runInBackground(func() {
+		driveRepair(ctx, pooled, func() *topologyRepair {
+			seen++
+			wakes <- seen
+			if seen == 1 {
+				return nil
+			}
+			return registry.repair
+		})
+	})
+	require.Equal(t, 1, <-wakes)
+	assert.Equal(t, []string{"1"}, declares.declaresOf("exchange:"+testExchangeName))
+
+	pooled.newChannel()
+
+	awaitDeclares(t, declares, "exchange:"+testExchangeName, "1", "1")
+	cancel()
+	awaitObserverExit(t, done)
 }
