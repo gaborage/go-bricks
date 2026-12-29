@@ -19648,10 +19648,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 - detect: `git grep -nE '\.(StopConsumers|EnsureConsumers)\(' -- '*.go'`, reading each
   `messaging.Manager` your own code drives for an `EnsureConsumers` that can run after a
-  `StopConsumers` on the same manager. Set calls on a `Registry` aside.
+  `StopConsumers` on the same manager. Set calls on a `Registry` aside. Where only the App drives
+  the manager, that grep is empty: in a per-tenant service, read each module's `Shutdown`, and the
+  work it waits for, for a `deps.Messaging(ctx)` call that can be a tenant's first.
 - gate: match = your own code calls `StopConsumers` on a `messaging.Manager` and later expects
-  `EnsureConsumers` on it to start consumers for a key it had not set up. no-match = only the App
-  drives the manager: it stops consumers once, at shutdown, and needs nothing from you.
+  `EnsureConsumers` on it to start consumers for a key it had not set up, or such a shutdown path
+  waits for one of this service's consumers to handle a message. no-match = neither.
 - scope: `Manager.EnsureConsumers` for a key with no completed setup, a failed one included, once
   `Manager.StopConsumers` has run. **Unchanged**: a key set up before the stop, which already stayed
   stopped; a setup that fails, which still returns its error and leaves the key free;
@@ -19660,10 +19662,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - before (v0.76.0): the setup dialed, declared and started consuming. In a per-tenant service, a
   tenant first touched during shutdown had its messages delivered to modules that were shutting down.
 - after: the setup dials, declares the topology, installs the key stopped with topology repair
-  halted, and returns nil. The key's publisher works. Nothing clears a stop for the manager's
-  lifetime.
+  halted, and returns nil. The key's publisher works on the topology that setup declared; like any
+  stopped key's, it does not restore an exchange or queue deleted later. Nothing clears a stop for
+  the manager's lifetime.
 - apply: to consume again after a stop, build a new `messaging.Manager`. Do not use `StopConsumers`
-  as a pause.
+  as a pause. In a module's `Shutdown`, do not wait for a message this service consumes: a tenant
+  set up before the stop does not consume by then either.
 - verify: after `EnsureConsumers`, `Manager.ConsumerStates()` lists the key's consumers with
   `Subscribed: false` on a stopped manager and `true` on a new one.
 - ref: gaborage/go-bricks#2612 · [ADR-202](adr_202_per_key_consumer_setup.md) ·
