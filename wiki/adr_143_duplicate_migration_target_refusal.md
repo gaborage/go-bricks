@@ -60,7 +60,8 @@ Flyway's own lock.
   mandatory in the empty-schema key: a dedicated per-tenant migrator role
   carries its own role-level `search_path` (`ProvisionPGRoles`), so two tenants
   in one database with distinct migrator roles and an empty schema migrate
-  different schemas and keep passing.
+  different schemas and keep passing, provided neither the conf nor the parent
+  environment names a schema or fixes the user (see Blind spots).
 - **Oracle:** `(host, port, PDB, effective username)`. Oracle's schema is the
   connecting user. This arm is an exception to the conf-owned boundary below:
   [ADR-085](adr_085_framework_owned_flyway_url.md) leaves every Oracle target
@@ -131,6 +132,21 @@ names this.
   (`FLYWAY_SCHEMAS`, `FLYWAY_DEFAULT_SCHEMA`), which then picks the schema that
   holds the history table (`defaultSchema`, else the first of `schemas`) in place
   of the connecting user's;
+- a PostgreSQL tenant with an empty `postgresql.schema` whose schema or user the
+  conf or the environment sets. The run passes no `-schemas`/`-defaultSchema`,
+  Flyway consults `search_path` only after the environment and the conf, and the
+  key is computed from the database section alone, so tenants with different
+  usernames are admitted onto one target, and the second reports nothing applied
+  under a nil verdict, when
+  - the conf or the environment sets `flyway.schemas` or `flyway.defaultSchema`
+    (`FLYWAY_SCHEMAS`, `FLYWAY_DEFAULT_SCHEMA`);
+  - the conf fixes `flyway.user`;
+  - the parent sets `FLYWAY_USER` (observed only with `FLYWAY_PASSWORD` set
+    alongside).
+
+  An explicit `postgresql.schema` reaches argv, which outranks both, so set it on
+  every tenant sharing a host, port and database, or arm `WithSharedMigrator()` /
+  `--shared-migrator`, which refuses a tenant without it;
 - distinct PostgreSQL roles with no role-level `search_path`: all resolve to
   `public` through `$user, public`, but are keyed apart by username;
 - a type-less tenant under a typed runner, until
@@ -163,6 +179,14 @@ interceptor).
   `search_path`, so any such key would be a guess. The Oracle arm is not such a
   guess: it is built only from the variables the run exports, so it can miss a
   shared target but never invent one.
+- **Keying an inherited `FLYWAY_DEFAULT_SCHEMA` for an empty-schema PostgreSQL
+  tenant.** Rejected: it closes one of the six observed shapes of the blind spot
+  above. `FLYWAY_SCHEMAS` cannot be keyed, because a `flyway.defaultSchema` in the
+  conf beats it, and the key would depend on ambient process state instead of the
+  database section alone.
+- **Refusing every pair of empty-schema tenants on one host, port and database.**
+  Rejected: distinct migrator roles with a role-level `search_path` land in their
+  own schemas, so it would refuse a fleet that migrates correctly.
 - **Inferring the check from `MigratorIdentity` or `WithSharedMigrator()`.**
   Rejected: an explicit-schema collision needs neither.
 

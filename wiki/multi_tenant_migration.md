@@ -353,8 +353,13 @@ targeting a schema is the whole wiring — add a `postgresql` block to the secre
 }
 ```
 
-An empty schema keeps legacy behavior unchanged **by default** — the conf file
-or the connection's `search_path` decides where migrations land. A migrator
+An empty schema keeps legacy behavior unchanged **by default**: Flyway's own
+settings decide where migrations land. `flyway.defaultSchema` wins when set,
+otherwise the first entry of `flyway.schemas`, otherwise the connection's
+`search_path`. Each setting is resolved on its own, its environment variable
+(`FLYWAY_DEFAULT_SCHEMA`, `FLYWAY_SCHEMAS`) overriding its conf value, so a
+conf-owned `flyway.defaultSchema` still beats `FLYWAY_SCHEMAS`. The
+[duplicate-target check](#duplicate-targets) sees neither setting. A migrator
 shared across tenants has no role-level `search_path` to fall back on (see
 [Shared and out-of-band migrators](migration_roles.md#shared-and-out-of-band-migrators)),
 so build that runner with `migration.NewFlywayMigrator(cfg, log).WithSharedMigrator()`:
@@ -408,8 +413,9 @@ tenant IDs (`tenant "t2" resolves to the same migration target as tenant "t1"`,
 or `tenant "t1" is listed more than once`), never the host, username or
 password.
 
-The key is read from the effective config, after the `MigratorIdentity`
-overlay:
+The key is computed from the tenant's effective database section alone, after the
+`MigratorIdentity` overlay, and equals Flyway's target exactly when Flyway takes
+every target part from that section:
 
 - **PostgreSQL with a framework-built URL** (discrete host and database): host,
   port, database and `postgresql.schema`; with the schema empty, host, port, database and the effective username, because the
@@ -433,14 +439,26 @@ PostgreSQL roles with no role-level `search_path` (all land in `public`), and tw
 separate `MigrateAll` calls, which rely on Flyway's own lock. A type-less tenant
 under a runner typed `postgresql` or `oracle` runs typed with the runner's vendor
 ([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)) and is keyed as
-a typed tenant is. An Oracle target is conf-owned, and the key reads only
-`database.*`: tenants keyed apart still migrate one target, unrefused, when the
-conf fixes `flyway.url` or `flyway.user` or interpolates only some `ORACLE_*`
-variables, when an inherited `FLYWAY_URL` or `FLYWAY_USER` overrides the conf,
-or when the conf or the environment sets `flyway.schemas` or
-`flyway.defaultSchema`. Tenants that share a key always share the target, so the
-Oracle key can only miss a collision, never invent one. In the shared-migrator
-empty-schema case the first tenant is a false green too, and only
+a typed tenant is.
+
+Tenants keyed apart also migrate one target, unrefused, when the conf or the
+inherited environment supplies a part of it:
+
+- **PostgreSQL with an empty `postgresql.schema`:** the conf or the environment
+  sets `flyway.schemas` or `flyway.defaultSchema` (`FLYWAY_SCHEMAS`,
+  `FLYWAY_DEFAULT_SCHEMA`), the conf fixes `flyway.user`, or the parent sets
+  `FLYWAY_USER` (observed only with `FLYWAY_PASSWORD` set too). An explicit
+  `postgresql.schema` reaches Flyway's arguments, which outrank both, so set it on
+  every tenant sharing a host, port and database, in its config or a
+  [provider decorator](#decorating-the-config-provider), or arm
+  [`WithSharedMigrator`](#schema-targeting-postgresql) to refuse a tenant without it.
+- **Oracle**, whose target is conf-owned: the conf fixes `flyway.url` or
+  `flyway.user` or interpolates only some `ORACLE_*` variables, an inherited
+  `FLYWAY_URL` or `FLYWAY_USER` overrides the conf, or either sets one of the same
+  two schema settings. Oracle tenants that share a key always share the target, so
+  that key can only miss a collision, never invent one.
+
+In the shared-migrator empty-schema case the first tenant is a false green too, and only
 [`WithSharedMigrator`](#schema-targeting-postgresql) catches it. A tenant that
 claims a target and then fails its own run still holds the claim.
 

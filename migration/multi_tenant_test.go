@@ -1245,6 +1245,48 @@ func TestMigrateAllAdmitsTenantsWithDistinctTargets(t *testing.T) {
 	}
 }
 
+// TestMigrateAllKeysEmptySchemaTenantsFromDatabaseSectionAlone pins the false negative
+// ErrDuplicateMigrationTarget documents: with an empty postgresql.schema, both tenants are admitted
+// under the settings that make Flyway give them one target. The stub proves the admission only.
+func TestMigrateAllKeysEmptySchemaTenantsFromDatabaseSectionAlone(t *testing.T) {
+	cases := []struct {
+		name string
+		conf string
+		env  map[string]string
+	}{
+		{name: "conf_default_schema", conf: "flyway.defaultSchema=shared\n"},
+		{name: "conf_schemas_only", conf: "flyway.schemas=shared\n"},
+		{name: "conf_fixed_user", conf: "flyway.user=shared\n"},
+		{name: "inherited_env_default_schema", env: map[string]string{"FLYWAY_DEFAULT_SCHEMA": "shared"}},
+		{name: "inherited_env_user", env: map[string]string{"FLYWAY_USER": "shared", "FLYWAY_PASSWORD": testconsts.FakePassword("shared")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireShellStubs(t)
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			stub, runLog := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
+			base := makeBaseConfig(t, stub)
+			require.NoError(t, os.WriteFile(base.ConfigPath, []byte(tc.conf), 0o600))
+			cfgs := map[string]*config.DatabaseConfig{"t1": pgTenant("pg", 5432, "app", "", "u1"), "t2": pgTenant("pg", 5432, "app", "", "u2")}
+
+			res, err := MigrateAll(context.Background(), newFlywayMigratorForTest(t), &fakeLister{ids: []string{"t1", "t2"}},
+				newFakeConfigProvider(cfgs), ActionMigrate, MigrateAllOptions{BaseConfig: base, ContinueOnError: true})
+			require.NoError(t, err)
+			require.NoError(t, res.Verdict(), "both tenants are admitted")
+
+			runs, err := os.ReadFile(runLog)
+			require.NoError(t, err)
+			argv := strings.Split(strings.TrimSpace(string(runs)), "\n")
+			require.Len(t, argv, 2)
+			assert.Equal(t, argv[0], argv[1], "both runs name one URL and one conf")
+			assert.NotContains(t, argv[0], "-schemas=")
+			assert.NotContains(t, argv[0], "-defaultSchema=")
+		})
+	}
+}
+
 func TestMigrateAllNeverKeysATypeLessTenant(t *testing.T) {
 	requireShellStubs(t)
 	stub, runLog := createCommandCapturingStub(t, minimalMigrateSuccessJSON)

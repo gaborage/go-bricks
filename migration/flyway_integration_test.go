@@ -127,3 +127,25 @@ func TestMigrateForTargetsSchemaDespiteConfPin(t *testing.T) {
 	assert.False(t, regclass("public.flyway_schema_history"),
 		"schema history must not appear in public")
 }
+
+// TestMigrateForTargetsSchemaDespiteEnvPin proves an explicit postgresql.schema outranks a schema
+// the parent environment names, which is the remedy ErrDuplicateMigrationTarget documents.
+func TestMigrateForTargetsSchemaDespiteEnvPin(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.writeMigration(t, 1, "create_widgets", "CREATE TABLE widgets (id INT);")
+	t.Setenv("FLYWAY_SCHEMAS", "env_pin")
+	t.Setenv("FLYWAY_DEFAULT_SCHEMA", "env_pin")
+
+	dbCfg := env.dbConfigFor(env.defaultDB)
+	dbCfg.PostgreSQL.Schema = "tenant_a"
+	ctx, cancel := testCtx(t)
+	defer cancel()
+	_, err := env.migrator().MigrateFor(ctx, dbCfg, env.flywayConfig(t))
+	require.NoError(t, err)
+
+	var tables string
+	require.NoError(t, env.adminDB(t).QueryRowContext(ctx,
+		"SELECT string_agg(schemaname || '.' || tablename, ' ' ORDER BY tablename) FROM pg_tables "+
+			"WHERE schemaname IN ('tenant_a', 'env_pin', 'public')").Scan(&tables))
+	assert.Equal(t, "tenant_a.flyway_schema_history tenant_a.widgets", tables)
+}
