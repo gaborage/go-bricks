@@ -1,10 +1,14 @@
 # ADR-201: The AMQP Client Alone Paces a Channel Re-open
 
 **Status:** Accepted
-**Date:** 2026-12-23
+**Date:** 2026-12-23 (amended 2026-12-29, #2611)
 **Breaking:** silently; one silent-behavior atom, `[C76.9]` in [migrations.md](migrations.md). On the client a registry redeclares its topology through, a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once. No signature or config key moves.
 **Issue:** #1851
 **Related:** [ADR-113](adr_113_amqp_topology_redeclare_on_reconnect.md) (the redeclare pass; amended here) · [ADR-119](adr_119_external_exchange_passive_verification.md) (external exchanges; amended here)
+
+> **Amended (2026-12-29, #2611):** the startup declare now has a fixed order too. It walked the
+> exchanges and queues in map order, so a topology with two problems could report a different one at
+> each start. The redeclare order below is unchanged.
 
 ## Context
 
@@ -97,8 +101,9 @@ the client's re-open was paced when it was not.
   A fixed order has a cost: a declaration the broker keeps refusing with anything but
   `PRECONDITION_FAILED`, such as `ACCESS_REFUSED`, stops the same later steps on every pass, where a
   later exchange could once be reached by luck. The refusal closes the channel, so the pass cannot
-  carry on past it. The startup declare is unchanged and has no fixed order within exchanges or
-  within queues.
+  carry on past it. The startup declare keeps a different order: every exchange by name, owned and
+  external together, then every queue by name, then the bindings in registration order. It stops at
+  the first failure, so it reports the same declaration at every start.
 - **A direct `Registry.StartConsumers` during the wait fails.** It checks readiness once and returns
   `AMQP client is not ready`, for up to `maxdelay` instead of one channel open. Only a service that
   stops and restarts consumers on its own registry can meet it: the manager starts a registry once,
