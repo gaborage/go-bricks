@@ -1474,7 +1474,7 @@ func (s *session) Receive(ctx context.Context, text string) ([]string, error) {
 	return nil, s.m.acknowledge(ctx, s.device, text)
 }
 
-// Poll runs on connect, then every PollInterval.
+// Poll runs on connect, then about every PollInterval, counted from the end of the last Poll.
 func (s *session) Poll(ctx context.Context) ([]string, error) {
 	return s.m.pending(ctx, s.device) // borrows s.m.deps.DB(ctx)
 }
