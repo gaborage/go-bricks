@@ -19646,10 +19646,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C77.6] A blank `f.Raw`, `jf.Raw` or string `Having` condition fails `ToSQL()` · breaking · when: match
 
-- detect: `git grep -nE '\.Raw\(|\.Having\(' -- '*.go'`, reading each call whose condition is a
-  variable, a helper's result or a concatenation for a path that leaves it empty or only whitespace.
-  Set `database.Raw(...)` aside: it takes a whole statement and is unchanged.
-- gate: match = such a path exists, or a test expects the SQL one rendered. no-match = every
+- detect: `git grep -nE '\.(Raw|Having)([^A-Za-z0-9_]|$)' -- '*.go'`. Keep each call whose condition
+  is a blank literal or constant, or a variable, a helper's result or a concatenation that some path
+  leaves empty or only whitespace. Trace a method value (`raw := f.Raw`) to its calls. Set
+  `database.Raw(...)` aside: it takes a whole statement and is unchanged.
+- gate: match = a kept call, or a test expects the SQL one rendered. no-match = every
   condition is a non-blank constant, or is built around one.
 - scope: `f.Raw`, `jf.Raw` and the string form of `Having`, on both vendors, with or without
   arguments. **Unchanged**: a non-blank condition's SQL and arguments, surrounding whitespace
@@ -19663,8 +19664,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   the door, `Raw: expression SQL cannot be empty` or `Having: expression SQL cannot be empty`. From
   `BuildUpsert` it matches `ErrUpsertInvalidOption` too.
 - apply: decide what the empty text meant.
-  - no condition: pass a literal nil to `And`/`Or` in its place, or do not call `Where` or `Having`.
-    On an UPDATE or DELETE, skip `Where` only if changing every row is intended.
+  - no condition: pass a literal nil to `And`/`Or` in its place where another member is
+    never nil, or do not call `Where` or `Having`. A group with no member left fails too, with
+    `ErrPredicateRequired` ([C76.8]). On an UPDATE or DELETE, skip `Where` only if
+    changing every row is intended.
   - a mistake: return your own error where the text is built, or let `ToSQL()` fail and match it
     with `errors.Is(err, dbtypes.ErrEmptyExpressionSQL)`.
 
