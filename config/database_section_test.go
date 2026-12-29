@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -4117,6 +4118,125 @@ func TestApplyDatabasePoolDefaultsRefusesLibpqServiceConnectionString(t *testing
 		cfgErr := assertServiceRefusal(t, "service= password=hunter2 host=h", "service=")
 		assert.NotContains(t, cfgErr.Error(), "hunter2")
 	})
+}
+
+// assertTypedServiceRefusal asserts the ConfigError PGSERVICE beside typed fields must produce
+// on field, which never carries the service name.
+func assertTypedServiceRefusal(t *testing.T, err error, field string) {
+	t.Helper()
+	var cfgErr *ConfigError
+	require.ErrorAs(t, err, &cfgErr)
+	assert.Equal(t, errCategoryInvalid, cfgErr.Category)
+	assert.Equal(t, field, cfgErr.Field)
+	assert.Contains(t, cfgErr.Message, "PGSERVICE is set in the environment")
+	for _, want := range []string{"keep the values these fields state", "leave unset into this section", "its own PG* environment variable", "connectionstring", "unset PGSERVICE"} {
+		assert.Contains(t, cfgErr.Action, want)
+	}
+	assert.NotContains(t, cfgErr.Error(), canaryPGService, "must never echo the service name")
+}
+
+const canaryPGService = "canary-service"
+
+func typedPostgresConfig(mode string) *DatabaseConfig {
+	return &DatabaseConfig{Type: PostgreSQL, Host: "db.internal", Port: 5432, Database: "d", Username: "u", TLS: TLSConfig{Mode: mode}}
+}
+
+// TestApplyDatabasePoolDefaultsRefusesTypedFieldsUnderPGService pins #2393: typed fields are
+// refused while PGSERVICE is non-empty, whatever the TLS mode and whether or not a service file
+// exists, ahead of every rule that judges a setting the service would outrank.
+func TestApplyDatabasePoolDefaultsRefusesTypedFieldsUnderPGService(t *testing.T) {
+	for _, mode := range append([]string{""}, pgSSLModes...) {
+		t.Run("no_service_file_mode_"+mode, func(t *testing.T) {
+			hermeticPGEnv(t)
+			t.Setenv(pgEnvService, canaryPGService)
+			assertTypedServiceRefusal(t, ApplyDatabasePoolDefaults(typedPostgresConfig(mode)), fieldDatabase)
+		})
+	}
+
+	for _, c := range []testutil.PostgresTypedServiceCase{testutil.PostgresTypedServiceDropsCert, testutil.PostgresTypedServiceDropsTLS} {
+		t.Run(c.Name, func(t *testing.T) {
+			hermeticPGEnv(t)
+			testutil.SetEnv(t, c.Env)
+			serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
+			require.NoError(t, os.WriteFile(serviceFile, []byte(c.ServiceFileBody(canaryPGService)), 0o600))
+			t.Setenv("PGSERVICEFILE", serviceFile)
+			cfg := typedPostgresConfig(c.Mode)
+			if c.Cert {
+				cfg.TLS.CertFile, cfg.TLS.KeyFile = testTLSCertFile, testTLSKeyFile
+			}
+			require.NoError(t, ApplyDatabasePoolDefaults(cfg), "the section must be valid without PGSERVICE")
+
+			t.Setenv(pgEnvService, canaryPGService)
+			assertTypedServiceRefusal(t, ApplyDatabasePoolDefaults(cfg), fieldDatabase)
+		})
+	}
+
+	t.Run("ahead_of_the_empty_host_refusal", func(t *testing.T) {
+		hermeticPGEnv(t)
+		t.Setenv(pgEnvService, canaryPGService)
+		cfg := typedPostgresConfig("")
+		cfg.Host = ""
+		assertTypedServiceRefusal(t, ApplyDatabasePoolDefaults(cfg), fieldDatabase)
+	})
+	t.Run("empty_pgservice_accepted", func(t *testing.T) {
+		hermeticPGEnv(t) // sets PGSERVICE to ""
+		require.NoError(t, ApplyDatabasePoolDefaults(typedPostgresConfig(sslModeRequire)))
+	})
+	t.Run("oracle_accepted", func(t *testing.T) {
+		hermeticPGEnv(t)
+		t.Setenv(pgEnvService, canaryPGService)
+		cfg := &DatabaseConfig{Type: Oracle, Host: "db.internal", Port: 1521, Database: "d", Username: "u"}
+		require.NoError(t, ApplyDatabasePoolDefaults(cfg))
+	})
+}
+
+// TestValidateRefusesTypedFieldsUnderPGServiceInEverySection pins that each section kind is
+// judged and that the refusal names the section.
+func TestValidateRefusesTypedFieldsUnderPGServiceInEverySection(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func() *Config
+		field string
+	}{
+		{"root", func() *Config {
+			cfg := singleTenantFixture()
+			cfg.Database = *typedPostgresConfig("")
+			return cfg
+		}, "database"},
+		{"named", func() *Config {
+			cfg := singleTenantFixture()
+			cfg.Database = DatabaseConfig{}
+			cfg.Databases = map[string]DatabaseConfig{"reporting": *typedPostgresConfig("")}
+			return cfg
+		}, "databases.reporting"},
+		{"static_tenant", func() *Config {
+			cfg := staticMultitenantFixture()
+			cfg.Databases = nil
+			cfg.Multitenant.Tenants = map[string]TenantEntry{"acme": {Database: *typedPostgresConfig("")}}
+			return cfg
+		}, "multitenant.tenants.acme.database"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hermeticPGEnv(t)
+			require.NoError(t, Validate(tt.build()), "the config must be valid without PGSERVICE")
+
+			t.Setenv(pgEnvService, canaryPGService)
+			assertTypedServiceRefusal(t, Validate(tt.build()), tt.field)
+		})
+	}
+}
+
+// TestSSLCertModeDisableAcceptsTheDefaultCertificatePair pins #2393's second decision on both
+// forms: nobody configured pgx's default ~/.postgresql pair, and disable is how an operator
+// tells pgx not to send it. TestPgxSkipsTheDefaultCertificatePairUnderDisable is the oracle.
+func TestSSLCertModeDisableAcceptsTheDefaultCertificatePair(t *testing.T) {
+	hermeticPGEnv(t)
+	testutil.WriteDefaultPostgresCertPair(t)
+	t.Setenv(pgEnvSSLCertMode, sslCertModeDisable)
+
+	require.NoError(t, ApplyDatabasePoolDefaults(typedPostgresConfig(sslModeRequire)))
+	require.NoError(t, ApplyDatabasePoolDefaults(&DatabaseConfig{ConnectionString: "host=db.internal user=u sslmode=require"}))
 }
 
 // assertServiceRefusal pins [C66.3]'s refusal of cs: the Action names the carrier of the
