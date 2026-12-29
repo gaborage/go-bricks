@@ -9,7 +9,7 @@
       "description": "Update the indirect Go requirements of both modules, which Renovate disables by default, as one PR a week: without this, golang.org/x/crypto, golang.org/x/net, moby and the rest move only when a direct dependency or `make update` lifts them. Every raise is also a new minimum for each service that uses go-bricks, which is why they travel together, weekly, and are typed chore like any other indirect update (no release of their own). go.opentelemetry.io is excluded because the opentelemetry-go rules below own it, including the modules held on purpose. This rule stays first so that a later rule's group or hold wins.",
       "matchManagers": ["gomod"],
       "matchDepTypes": ["indirect"],
-      "matchPackageNames": ["*", "!go.opentelemetry.io/**"],
+      "matchPackageNames": ["!go.opentelemetry.io/**"],
       "enabled": true,
       "groupName": "indirect go dependencies",
       "schedule": ["* * * * 2"],
@@ -22,7 +22,7 @@
       "matchManagers": ["gomod"],
       "matchDepTypes": ["indirect"],
       "matchUpdateTypes": ["major"],
-      "matchPackageNames": ["*", "!go.opentelemetry.io/**"],
+      "matchPackageNames": ["!go.opentelemetry.io/**"],
       "enabled": false
     },
     {
