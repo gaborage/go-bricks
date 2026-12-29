@@ -2353,7 +2353,7 @@ Amended 2026-10-17 (#2010): each App binds its own seal runtime (facts and instr
 `*messaging.Declarations` it builds, so a second App's `Run`, successful or failed, re-aims no
 handle of another App, and a seal-tagged declaration on a Declarations no App bound fails
 `Validate` with the not-configured error. A module's `Init` writing `ModuleDeps` or the shared
-config is refused by [ADR-205](adr_205_shared_deps_write_refusal.md); a pull `go:linkname` is below the bar. See
+config is refused by [ADR-205](adr_205_shared_deps_write_refusal.md), within the limits it lists; a pull `go:linkname` is below the bar. See
 [migrations.md](migrations.md) `[C73.2]`.
 
 **Key Benefits:** the blank import of `messaging/sealed` is the only codec, and no exported
@@ -3545,8 +3545,9 @@ it lands during a setup.
 One `*ModuleDeps` and one `*config.Config` go to every module, so a module could swap the key store,
 rewrite the keys the keystore module loads, re-aim a token verifier or a connection, or silence the
 metrics, by accident or not. The registry now compares both after each startup callback of a
-module and at the start and end of runtime preparation: every config section by fingerprint, every field but the four resolver funcs by identity or value. A difference is
-refused with an error naming the module and the field or section, never a value. It does not contain
+module and at the start and end of runtime preparation: every config section by fingerprint, its
+loaded source by identity, every field but the four resolver funcs by identity or value. A difference
+is refused with an error naming the field or section and, where known, the module, never a value. It does not contain
 malicious code. Closes the path ADR-139 left open. See [migrations.md](migrations.md) `[C77.3]`.
 
 **Key Benefits:** what a module is configured with is what the deployment configured, or the service
