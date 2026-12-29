@@ -81,7 +81,7 @@ for _, m := range []app.Module{
 | Outer `alg` is not the declared `Policy.SigAlg` (`SealModeJWSofJWE` and `SealModeJWSofJWEMinimal` only) | 400 | `JOSE_ALGORITHM_DISALLOWED` |
 | JWS signature invalid | 401 | `JOSE_SIGNATURE_INVALID` |
 | Inner JWS `cty` disagrees with policy | 400 | `JOSE_CTY_REJECTED` |
-| Outbound seal failed or panicked (server-side) | 500 | `JOSE_OUTBOUND_FAILED` |
+| Outbound seal failed or panicked (server-side) | 500, or the status a key resolver's error sets | `JOSE_OUTBOUND_FAILED`, or the code of the key resolver's error |
 
 `JOSE_ALGORITHM_DISALLOWED` is raised at registration time (an invalid `jose:` struct tag or `Policy.Validate()` failure) on every mode, and additionally at request time in the two JWS-of-JWE modes alone (`SealModeJWSofJWE`, `SealModeJWSofJWEMinimal`), where `Open` refuses an outer `alg` other than the declared `Policy.SigAlg` with a 400 before any key is touched. A disallowed `alg`/`enc` on the wire fails go-jose's compact parse instead, which surfaces as `JOSE_MALFORMED` (or `JOSE_INNER_NOT_JWS` for the inner-JWS layer) above.
 
