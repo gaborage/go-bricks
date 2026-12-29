@@ -24,11 +24,18 @@ registers. No framework module and no documented pattern writes to either.
 
 ## Decision
 
-**The registry compares the shared dependencies with what it handed out, after each module's
-`Init`, and refuses any difference.** `Register`, and so `App.RegisterModule`, returns an error
-naming the module, the checkpoint, and each `ModuleDeps` field or config section (by its config key)
-that changed. It never carries a value.
+**The registry compares the shared dependencies with what it handed out, at every point where a
+module has just run during startup, and refuses any difference.** The error names the module, the
+checkpoint, and each `ModuleDeps` field or config section (by its config key) that changed. It never
+carries a value.
 
+- **Checkpoints:** after each module's `Init`, `DeclareMessaging`, `RegisterJobs`,
+  `GlobalMiddleware` and `RegisterRoutes`, once after every module's `DeclareStreams`, and once at
+  the start and once at the end of runtime preparation. Those three name no module: a write made
+  after the last registration, or by the `PostRegisterRoutes` hook, has no known author.
+- **How it is returned:** `App.RegisterModule` and `App.Run` return it. A registry driven without an
+  App returns it from `Register`, `DeclareMessaging` and `RegisterJobs`, and panics with it from
+  `CollectGlobalMiddleware` and `RegisterRoutes`, which have no error result.
 - **Config:** the `deps.Config` pointer is the same, and so is each top-level section's fingerprint,
   the SHA-256 of its canonical JSON (`config.Config.SectionFingerprints`). A type-walk test fails on
   a config field that encoding could hide.
@@ -55,7 +62,11 @@ There is no key to turn the guard off.
 - An interface value that cannot be compared, and is replaced by another of its type, is not seen.
 - The loaded koanf tree behind `InjectInto` and the config getters is not fingerprinted: no exported
   API writes it, and its getters return copies.
-- A write made after the last `Init`, from a later module callback, is not checked.
+- A consumer, a job or a goroutine that writes while startup runs races with the check, as it does
+  with every other reader of the config, so it may be refused, missed or crash the process.
+- A write made once runtime preparation has ended, for example from a request handler, is not
+  checked. The listeners read their settings right after it, and a reader that kept the pointer can
+  read later still.
 
 ## Alternatives considered
 
@@ -70,14 +81,17 @@ There is no key to turn the guard off.
 
 ## Consequences
 
-- **Breaking.** A module that writes to `ModuleDeps` or its `Config` in `Init` now stops startup,
+- **Breaking.** A module that writes to `ModuleDeps` or its `Config` during startup now stops it,
   including one that did so by accident, such as adding an entry to a config map it read.
 - A caller that builds the config by hand finishes it before the first `RegisterModule`. A write
   between two registrations is reported by the next one, under the module being registered.
-- Startup encodes the config once per registered module, well under a millisecond each for an
-  ordinary config.
+- The checkpoints up to `DeclareMessaging` run before the slots start, so a write made by then never
+  re-aims a connection a slot dials.
+- Startup encodes the config once per checkpoint, at most five times per module and three times more,
+  well under a millisecond each for an ordinary config.
 
 ## References
 
-- `app/deps_guard.go`, `app/module_registry.go` (`Register`), `config/fingerprint.go`
+- `app/deps_guard.go`, `app/module_registry.go` (`checkSharedDeps`), `app/lifecycle.go`
+  (`prepareRuntime`), `config/fingerprint.go`
 - [migrations.md](migrations.md) `[C77.3]`. #2146

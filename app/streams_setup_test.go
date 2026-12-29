@@ -105,6 +105,19 @@ func TestPrepareStreamConsumersWithoutDeclarationsIsNoop(t *testing.T) {
 	assert.Empty(t, a.closers)
 }
 
+func TestPrepareStreamConsumersRefusesAWriteFromDeclareStreams(t *testing.T) {
+	a := newStreamsApp(t, config.StreamsConfig{URI: unreachableStreamURI})
+	require.NoError(t, a.registry.Register(&streamModule{name: "orders", declaration: func(decls *streams.Declarations) {
+		declareOneConsumer(decls)
+		a.cfg.Messaging.Streams.URI = "rabbitmq-stream://guest:" + plantedSecret + "@127.0.0.1:1/%2f"
+	}}))
+
+	err := a.prepareStreamConsumers(context.Background())
+
+	require.ErrorContains(t, err, `config section "messaging", detected after DeclareStreams of the modules`)
+	assert.NotContains(t, err.Error(), plantedSecret)
+}
+
 func TestPrepareStreamConsumersRequiresRegistry(t *testing.T) {
 	a := &App{logger: logger.New("error", false)}
 
@@ -242,9 +255,9 @@ func TestShutdownStreamConsumersStopsTheManager(t *testing.T) {
 // declaring module would otherwise boot green and run handlers with no tenant in
 // context.
 func TestPrepareStreamConsumersRejectsMultiTenantBypass(t *testing.T) {
-	a := newStreamsApp(t, config.StreamsConfig{URI: unreachableStreamURI},
-		&streamModule{name: "orders", declaration: declareOneConsumer})
+	a := newStreamsApp(t, config.StreamsConfig{URI: unreachableStreamURI})
 	a.cfg.Multitenant.Enabled = true
+	require.NoError(t, a.registry.Register(&streamModule{name: "orders", declaration: declareOneConsumer}))
 	a.installSlots(fixturePlan(a.cfg))
 
 	err := a.prepareStreamConsumers(context.Background())

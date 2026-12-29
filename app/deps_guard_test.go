@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
@@ -11,6 +12,8 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/gaborage/go-bricks/config"
+	"github.com/gaborage/go-bricks/messaging"
+	"github.com/gaborage/go-bricks/server"
 )
 
 const plantedSecret = "planted-secret-7f3a"
@@ -174,6 +177,138 @@ func TestChangedDepsFieldsComparesInterfacesByTypeThenValue(t *testing.T) {
 			} else {
 				assert.Empty(t, got)
 			}
+		})
+	}
+}
+
+// phaseWriterModule runs write on the shared deps in the callback of one startup phase.
+type phaseWriterModule struct {
+	recordingModule
+	deps  *ModuleDeps
+	phase string
+	write func(*ModuleDeps)
+}
+
+func (m *phaseWriterModule) Init(deps *ModuleDeps) error {
+	m.deps = deps
+	return nil
+}
+
+func (m *phaseWriterModule) in(phase string) {
+	if m.phase == phase {
+		m.write(m.deps)
+	}
+}
+
+func (m *phaseWriterModule) DeclareMessaging(*messaging.Declarations) { m.in("DeclareMessaging") }
+
+func (m *phaseWriterModule) RegisterJobs(JobRegistrar) error {
+	m.in("RegisterJobs")
+	return nil
+}
+
+func (m *phaseWriterModule) GlobalMiddleware() []server.MiddlewareFunc {
+	m.in("GlobalMiddleware")
+	return nil
+}
+
+func (m *phaseWriterModule) RegisterRoutes(*server.HandlerRegistry, server.RouteRegistrar) {
+	m.in("RegisterRoutes")
+}
+
+var sharedDepsWrites = []struct {
+	name, want string
+	write      func(*ModuleDeps)
+}{
+	{name: "config", want: `config section "database"`, write: func(d *ModuleDeps) { d.Config.Database.Host = plantedSecret }},
+	{name: "field", want: "ModuleDeps.MeterProvider", write: func(d *ModuleDeps) { d.MeterProvider = &valueMeter{} }},
+}
+
+// guardedApp is an App with a scheduler wired, whose slots record their start in started.
+func guardedApp(t *testing.T, started *[]string) *App {
+	t.Helper()
+	a := newLifecycleCheckApp(t, &config.Config{App: config.AppConfig{Name: testApp, Env: "test", Version: "1.0.0"}})
+	a.registry.deps.Scheduler = &MockSchedulerModule{}
+	a.slots = []resourceSlot{&recordingSlot{sealedReadiness: sealedReadiness{kind: componentDatabase}, order: started}}
+	a.judge = readinessJudge{slots: a.slots}
+	return a
+}
+
+func TestPrepareRuntimeRefusesAWriteToTheSharedDepsInEachPhase(t *testing.T) {
+	for _, phase := range []string{"DeclareMessaging", "RegisterJobs", "GlobalMiddleware", "RegisterRoutes"} {
+		for _, tc := range sharedDepsWrites {
+			t.Run(phase+"_"+tc.name, func(t *testing.T) {
+				var started []string
+				a := guardedApp(t, &started)
+				require.NoError(t, a.RegisterModule(&phaseWriterModule{phase: phase, write: tc.write}))
+
+				err := a.prepareRuntime(context.Background())
+
+				require.ErrorContains(t, err, tc.want)
+				assert.Contains(t, err.Error(), "after "+phase+` of module "recording"`)
+				assert.NotContains(t, err.Error(), plantedSecret)
+				if phase == "DeclareMessaging" {
+					assert.Empty(t, started, "no connection is dialed")
+				}
+			})
+		}
+	}
+}
+
+func TestPrepareRuntimeRefusesAWriteMadeAfterTheLastRegister(t *testing.T) {
+	for _, tc := range sharedDepsWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			var started []string
+			a := guardedApp(t, &started)
+			module := &phaseWriterModule{}
+			require.NoError(t, a.RegisterModule(module))
+			tc.write(module.deps)
+
+			err := a.prepareRuntime(context.Background())
+
+			require.ErrorContains(t, err, tc.want)
+			assert.Contains(t, err.Error(), "at the start of runtime preparation")
+			assert.NotContains(t, err.Error(), "recording")
+			assert.Nil(t, a.messagingDeclarations)
+			assert.Empty(t, started)
+		})
+	}
+}
+
+// TestPrepareRuntimeRefusesAWriteFromThePostRegisterRoutesHook covers the last write before the
+// listeners read their config.
+func TestPrepareRuntimeRefusesAWriteFromThePostRegisterRoutesHook(t *testing.T) {
+	for _, tc := range sharedDepsWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			var started []string
+			a := guardedApp(t, &started)
+			module := &phaseWriterModule{}
+			require.NoError(t, a.RegisterModule(module))
+			a.postRegisterRoutes = func([]server.RouteDescriptor) error {
+				tc.write(module.deps)
+				return nil
+			}
+
+			err := a.prepareRuntime(context.Background())
+
+			require.ErrorContains(t, err, tc.want)
+			assert.Contains(t, err.Error(), "at the end of runtime preparation")
+		})
+	}
+}
+
+// TestRegistryDoorsWithoutAnErrorPanicOnAWrite covers a registry driven without an App.
+func TestRegistryDoorsWithoutAnErrorPanicOnAWrite(t *testing.T) {
+	doors := map[string]func(*ModuleRegistry){
+		"GlobalMiddleware": func(r *ModuleRegistry) { r.CollectGlobalMiddleware() },
+		"RegisterRoutes":   func(r *ModuleRegistry) { r.RegisterRoutes(&stampingRegistrar{}) },
+	}
+	for phase, door := range doors {
+		t.Run(phase, func(t *testing.T) {
+			registry := NewModuleRegistry(guardedDeps())
+			require.NoError(t, registry.Register(&phaseWriterModule{phase: phase, write: func(d *ModuleDeps) { d.Tracer = nil }}))
+			assert.PanicsWithValue(t, "module registry: shared dependencies changed: ModuleDeps.Tracer, detected after "+phase+
+				` of module "recording"; modules must not write to ModuleDeps or its Config`, func() { door(registry) })
 		})
 	}
 }
