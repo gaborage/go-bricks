@@ -232,7 +232,11 @@ Give such a tenant discrete fields, and carry over everything the string says:
   `flyway.url` still sends every tenant to one database, unrefused.
 
 When the service itself needs the string at runtime, hand the migration its fields
-through a provider that returns a copy with the string cleared:
+through a provider that returns a copy with the string cleared. This one is for
+PostgreSQL tenants and refuses another vendor's: for Oracle, set `config.Oracle` and
+the Oracle fields, under a conf that reads them as above. It leaves the credentials
+unchecked, because a `MigratorIdentity` overlays them after the provider returns; without
+one, have `target` refuse a tenant whose username or password is empty.
 
 ```go
 // migrationTarget is what the connection string would have said.
@@ -259,11 +263,14 @@ func (p migrationFieldsProvider) DBConfig(ctx context.Context, tenantID string) 
     if cfg.ConnectionString == "" {
         return cfg, nil
     }
+    if cfg.Type != "" && cfg.Type != config.PostgreSQL {
+        return nil, fmt.Errorf("tenant %q: not a PostgreSQL tenant", tenantID)
+    }
     target, err := p.target(tenantID)
     if err != nil {
         return nil, err
     }
-    if target.Host == "" || target.Database == "" || target.Username == "" || target.Password == "" || target.TLS.Mode == "" {
+    if target.Host == "" || target.Database == "" || target.TLS.Mode == "" {
         return nil, fmt.Errorf("tenant %q: incomplete migration target", tenantID)
     }
     out := *cfg // copy: the inner provider may cache its document

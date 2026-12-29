@@ -3540,7 +3540,7 @@ it lands during a setup.
 
 ### [ADR-204: A Fleet Run Refuses a Tenant Configured With a Connection String](adr_204_connection_string_tenant_refused.md)
 
-**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** `MigrateAll`, and so `go-bricks-migrate`, refuses a tenant with a non-empty `database.connectionstring` before Flyway runs, where it migrated the conf's target and reported success
+**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** `MigrateAll` refuses a tenant with a non-empty `database.connectionstring` before Flyway runs, where it migrated the conf's target and reported success; `go-bricks-migrate` does too once its go-bricks pin includes this
 
 The framework does not parse a connection string, so nothing about the database it names reaches
 Flyway: two tenants with different strings got one identical run each, both succeeded, and the
@@ -3895,7 +3895,8 @@ connecting without the client certificate, because the framework does not forwar
 `sslcert`/`sslkey` — the limit is ours, not a pgjdbc format rule. Oracle and TLS-free
 `connectionstring` configs keep the conf-owned URL; a `connectionstring` carrying
 `database.tls.*` fails on `ErrMigrationTLSWithConnectionString`, since the migrator cannot
-assume the per-tenant config passed `config.Validate`.
+assume the per-tenant config passed `config.Validate`. In a `MigrateAll` run every
+`connectionstring` tenant is refused before that, on `ErrConnectionStringTenant` (ADR-204).
 
 **Key Benefits:** a `database.tls` setting that is a guarantee rather than an advisory, one
 source of truth for the migration target, and `ApplicationName` without a per-conf hand-edit.
