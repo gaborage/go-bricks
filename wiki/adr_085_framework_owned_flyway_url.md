@@ -206,14 +206,17 @@ or databases gets a distinct URL per tenant, from the same source the runtime us
   URL is necessary but NOT sufficient: confirm it names the SAME host and database as the
   DSN, because an encrypted migration applied to the wrong target is still the wrong target,
   and nothing in the framework can cross-check a DSN it does not parse.
-  For the same reason `MigrateAll` refuses a `connectionstring` tenant outright since
-  [ADR-204](adr_204_connection_string_tenant_refused.md); this rule holds for
-  `Migrate`, `MigrateFor` and the other single-configuration verbs.
+  For the same reason a fleet run refuses such a tenant outright since
+  [ADR-204](adr_204_connection_string_tenant_refused.md). Only `MigrateAll` does: `Migrate`,
+  `MigrateFor` and the other single-configuration verbs still accept a connection string, and
+  this remedy and the next bullet's error are theirs.
 - **Breaking**: a PostgreSQL config carrying both `database.connectionstring` and any
   `database.tls.*` field now fails the migration with
   `errors.Is(err, migration.ErrMigrationTLSWithConnectionString)` instead of running on the
   DSN with the TLS settings dropped. Only reachable for configs bypassing `config.Validate`
-  — a dynamic `DBConfigProvider` or the CLI's `tenants.yaml`. `[C61.4]`.
+  — a per-tenant config handed to `MigrateFor`. A fleet tenant, from a dynamic
+  `DBConfigProvider` or the CLI's `tenants.yaml`, meets `ErrConnectionStringTenant` first
+  (ADR-204). `[C61.4]`.
 - **A `database:` block naming no URL-target field keeps the conf-owned URL** (`type` alone is
   still an ADR-047 identity marker — what is missing is a target to build a URL from). Nothing to build a
   URL from, so no guarantee is offered — and with TLS set it fails rather than deferring.
