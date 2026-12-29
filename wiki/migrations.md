@@ -19994,10 +19994,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
   ```bash
   # the section in YAML (quoted or not), its environment variables, and code that reads it or its keys
-  git grep --untracked --no-exclude-standard -nE '^.?websocket.? *:|WEBSOCKET_[A-Z]|["`]websocket["`.]' -- '*.yaml' '*.yml' '*.tmpl' '*.env*' '*.go' '*Dockerfile*'
+  git grep --untracked --no-exclude-standard -nE '^ *.?websocket.? *:|WEBSOCKET_[A-Z]|["`]websocket["`.]' -- '*.yaml' '*.yml' '*.tmpl' '*.env*' '*.go' '*Dockerfile*'
   ```
 
-  Also read the runtime environment (`env | grep '^WEBSOCKET_'`), which the repository does not show.
+  An indented hit counts only when the key is at the root of the configuration `config.Load` reads, not
+  nested in another section such as `custom`. Also read the runtime environment
+  (`env | grep '^WEBSOCKET_'`), which the repository does not show.
 - gate: match = the service keeps settings of its own under a top-level `websocket` key, or reads
   one. no-match = it has none, or only the keys `websocket.Handle` documents.
 - scope: `config.Load`, whether or not the service serves WebSocket routes. The framework's keys are
@@ -20017,7 +20019,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
     a section.
 - apply: move the service's own settings to `custom.websocket.*` or another name (`CUSTOM_WEBSOCKET_*`
   in the environment), with the code that reads them.
-- verify: repeat the detect grep and expect only the framework's keys, then boot.
+- verify: repeat the detect grep and expect only the framework's keys and nested ones, then boot.
 - ref: gaborage/go-bricks#2620 · [ADR-203](adr_203_websocket_routes.md) · [websocket.md](websocket.md)
   · `config/websocket_section.go` (`normalizeWebSocket`)
 
