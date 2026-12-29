@@ -100,7 +100,7 @@ Add observability settings as needed (see Observability & Logging).
 Reading a key without a struct: `cfg.String`/`Int`/`Int64`/`Float64`/`Bool`/`Strings(key, defaults...)` return the default for an absent key, and each `Required*` twin (`RequiredStrings` included) returns an error instead. `Strings` converts exactly as `InjectInto` does for a `[]string` field — a YAML sequence yields its elements, an env scalar splits on commas (trimmed, empties dropped) — and a key delivered empty returns `[]string{}`, not the defaults. `cfg.Unmarshal` into a `[]string` does not split: it wraps the scalar as one element.
 
 ## Core Concepts
-- Framework injects dependencies via `*app.ModuleDeps`, shared by every module and read-only; a write stops startup (ADR-205). Avoid constructing raw `*sql.DB`.
+- Framework injects dependencies via `*app.ModuleDeps`, shared by every module and read-only; a write that the startup checks detect stops startup (limits: ADR-205). Avoid constructing raw `*sql.DB`.
 - Declarative messaging defines exchanges, queues, bindings, publishers, and consumers once; the framework replays per tenant.
 - Transactional outbox guarantees at-least-once event delivery: events written atomically with business data, then reliably published by a background relay.
 - Observability hooks (traces, metrics, structured logs) activate when `observability.enabled=true`.
