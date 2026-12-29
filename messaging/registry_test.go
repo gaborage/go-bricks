@@ -3359,9 +3359,10 @@ func TestRegistryRedeclarePassiveConflictSkipsLikeAnyStep(t *testing.T) {
 	assert.Equal(t, []string{"exchange:" + testExternalExchange}, skipped.Values("declaration"))
 }
 
-// TestRegistryTopologyStepsDeclareOwnedBeforeExternal pins the order of a pass: what this
+// TestRegistryTopologyStepsDeclareOwnedBeforeExternal pins the order each walk takes from
+// the one recorded list. The first declare runs it as recorded; in a pass, what this
 // service owns comes before the first step a missing external exchange can refuse. The
-// external names sort first, and the snapshot repeats because map iteration would match
+// external names sort first, and the recording repeats because map iteration would match
 // a single one by luck.
 func TestRegistryTopologyStepsDeclareOwnedBeforeExternal(t *testing.T) {
 	registry := NewRegistry(newReconnectingMockClient(), &stubLogger{})
@@ -3379,21 +3380,36 @@ func TestRegistryTopologyStepsDeclareOwnedBeforeExternal(t *testing.T) {
 	}
 	registry.RegisterBinding(&BindingDeclaration{Queue: "queue.undeclared", Exchange: "owned.a", RoutingKey: "k"})
 
-	want := []string{
+	recorded := []string{
+		"exchange:ext.a", "exchange:ext.b", "exchange:owned.a", "exchange:owned.b", "exchange:owned.c",
+		"queue:queue.a", "queue:queue.b", "queue:queue.c",
+		"binding[0]:queue.a|ext.a|k", "binding[1]:queue.a|owned.b|k", "binding[2]:queue.a|amq.topic|k",
+		"binding[3]:queue.a|owned.a|k", "binding[4]:queue.undeclared|owned.a|k",
+	}
+	owned := []string{
 		"exchange:owned.a", "exchange:owned.b", "exchange:owned.c",
 		"queue:queue.a", "queue:queue.b", "queue:queue.c",
 		"binding[1]:queue.a|owned.b|k", "binding[3]:queue.a|owned.a|k",
+	}
+	external := []string{
 		"exchange:ext.a", "exchange:ext.b",
 		"binding[0]:queue.a|ext.a|k", "binding[2]:queue.a|amq.topic|k", "binding[4]:queue.undeclared|owned.a|k",
 	}
 	for range 50 {
-		steps := registry.topologySteps()
-		got := make([]string, 0, len(steps))
-		for _, step := range steps {
-			got = append(got, step.key)
-		}
-		require.Equal(t, want, got)
+		steps := topologySteps(registry.client, registry.exchanges, registry.queues, registry.bindings)
+		require.Equal(t, recorded, stepKeys(steps))
+		gotOwned, _ := splitSteps(steps)
+		require.Equal(t, owned, stepKeys(gotOwned))
+		require.Equal(t, slices.Concat(owned, external), stepKeys(ownedFirst(steps)))
 	}
+}
+
+func stepKeys(steps []topologyStep) []string {
+	keys := make([]string, 0, len(steps))
+	for i := range steps {
+		keys = append(keys, steps[i].key)
+	}
+	return keys
 }
 
 // TestRegistryRedeclareRestoresOwnedTopologyWhileAnExternalExchangeIsMissing pins that a

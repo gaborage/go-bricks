@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -141,6 +140,9 @@ type Registry struct {
 	// repairOwed records a pass the halt refused or cut short, so the next re-arm
 	// replays it. Guarded by redeclareMu.
 	repairOwed bool
+	// steps is the topology DeclareInfrastructure recorded: it declares them in this order,
+	// and every later pass and restore replays them. Guarded by redeclareMu.
+	steps []topologyStep
 	// redeclareSkip holds declarations refused with PRECONDITION_FAILED. Guarded by redeclareMu.
 	redeclareSkip map[string]struct{}
 	// redeclareDone is the Done channel of this registry's topology-repair
@@ -396,11 +398,11 @@ func (r *Registry) RegisterConsumer(declaration *ConsumerDeclaration) {
 func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 	// The first declare IS a topology pass: it seeds handledGenerations and must
 	// not interleave with one a redeclare source drives. redeclareMu before mu is
-	// the documented order — topologySteps reads the declarations through the
-	// accessors, which take mu. A source that wakes during startup therefore
-	// queues behind this whole body, readiness wait included — bounded by
-	// readyTimeoutDuration (30s, constants.go), never by reconnect.readytimeout.
-	// ADR-113 carries the distinction and what "bounded" does not cover.
+	// the documented order: a pass holds redeclareMu when it reads declared. A
+	// source that wakes during startup therefore queues behind this whole body,
+	// readiness wait included — bounded by readyTimeoutDuration (30s,
+	// constants.go), never by reconnect.readytimeout. ADR-113 carries the
+	// distinction and what "bounded" does not cover.
 	r.redeclareMu.Lock()
 	defer r.redeclareMu.Unlock()
 	r.mu.Lock()
@@ -442,47 +444,13 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 		Int("bindings", len(r.bindings)).
 		Msg("Declaring messaging infrastructure")
 
-	// Declare exchanges first
-	for _, name := range slices.Sorted(maps.Keys(r.exchanges)) {
-		exchange := r.exchanges[name]
-		if err := r.client.DeclareExchange(ctx, exchange); err != nil {
-			return fmt.Errorf("failed to declare exchange %s: %w", name, err)
+	r.steps = topologySteps(r.client, r.exchanges, r.queues, r.bindings)
+	for i := range r.steps {
+		step := &r.steps[i]
+		if err := step.declare(ctx); err != nil {
+			return fmt.Errorf("%s: %w", step.failure, err)
 		}
-		if exchange.Passive {
-			// No type: the broker ignores one on a passive declare, so logging an
-			// empty string as this exchange's type would read as a defect.
-			r.logger.Info().
-				Str("exchange", name).
-				Msg("External exchange verified")
-			continue
-		}
-		r.logger.Info().
-			Str("exchange", name).
-			Str("type", exchange.Type).
-			Msg("Exchange declared successfully")
-	}
-
-	// Declare queues
-	for _, name := range slices.Sorted(maps.Keys(r.queues)) {
-		queue := r.queues[name]
-		if err := r.client.DeclareQueue(ctx, queue); err != nil {
-			return fmt.Errorf("failed to declare queue %s: %w", name, err)
-		}
-		r.logger.Info().
-			Str("queue", name).
-			Msg("Queue declared successfully")
-	}
-
-	// Create bindings
-	for _, binding := range r.bindings {
-		if err := r.client.BindQueue(ctx, binding); err != nil {
-			return fmt.Errorf("failed to bind queue %s to exchange %s: %w", binding.Queue, binding.Exchange, err)
-		}
-		r.logger.Info().
-			Str("queue", binding.Queue).
-			Str("exchange", binding.Exchange).
-			Str("routing_key", binding.RoutingKey).
-			Msg("Queue binding created successfully")
+		step.logDeclared(r.logger)
 	}
 
 	r.declared = true
@@ -555,7 +523,6 @@ func (r *Registry) restoreOwnedTopology(ctx context.Context, stops uint64) error
 	if !ready || (generation == r.handledGenerations[r.clientToken] && !r.repairOwed) {
 		return nil
 	}
-	owned := slices.DeleteFunc(r.topologySteps(), func(step topologyStep) bool { return step.external })
 	restoreCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r.mu.Lock()
@@ -564,6 +531,7 @@ func (r *Registry) restoreOwnedTopology(ctx context.Context, stops uint64) error
 		cancel()
 	}
 	r.mu.Unlock()
+	owned, _ := splitSteps(r.steps)
 	return r.replayTopology(restoreCtx, generation, owned)
 }
 
@@ -1493,61 +1461,6 @@ func observeChannelReady(source channelReadyNotifier, stop <-chan struct{}, rede
 	}
 }
 
-// topologyStep is one recorded declaration, keyed for logs and the skip set.
-type topologyStep struct {
-	key     string
-	declare func(context.Context) error
-	// external marks a step that needs something this service does not create.
-	external bool
-}
-
-// topologySteps snapshots the declarations in a fixed order: owned exchanges, queues and
-// the bindings between them come first, then external exchanges and every other
-// binding, with names sorted and bindings in registration order.
-// A pass ends at its first refusal, so a missing external exchange must not come before
-// anything this service can restore without it. An exchange or queue the registry holds
-// no declaration for counts as external: nothing here would create it.
-// A binding's key carries its index in the append-only registration order, so
-// two bindings whose names join to the same text or which differ only in Args
-// never share a skip-set entry.
-func (r *Registry) topologySteps() []topologyStep {
-	exchanges, queues, bindings := r.Exchanges(), r.Queues(), r.Bindings()
-	steps := make([]topologyStep, 0, len(exchanges)+len(queues)+len(bindings))
-	var external []topologyStep
-	for _, name := range slices.Sorted(maps.Keys(exchanges)) {
-		exchange := exchanges[name]
-		step := topologyStep{key: "exchange:" + name, declare: func(ctx context.Context) error {
-			return r.client.DeclareExchange(ctx, exchange)
-		}}
-		if exchange.Passive {
-			step.external = true
-			external = append(external, step)
-			continue
-		}
-		steps = append(steps, step)
-	}
-	for _, name := range slices.Sorted(maps.Keys(queues)) {
-		steps = append(steps, topologyStep{key: "queue:" + name, declare: func(ctx context.Context) error {
-			return r.client.DeclareQueue(ctx, queues[name])
-		}})
-	}
-	for i, binding := range bindings {
-		step := topologyStep{
-			key:     fmt.Sprintf("binding[%d]:%s|%s|%s", i, binding.Queue, binding.Exchange, binding.RoutingKey),
-			declare: func(ctx context.Context) error { return r.client.BindQueue(ctx, binding) },
-		}
-		exchange, exchangeDeclared := exchanges[binding.Exchange]
-		_, queueDeclared := queues[binding.Queue]
-		if !exchangeDeclared || exchange.Passive || !queueDeclared {
-			step.external = true
-			external = append(external, step)
-			continue
-		}
-		steps = append(steps, step)
-	}
-	return append(steps, external...)
-}
-
 // redeclareTopology runs a pass driven by the registry's own client, which is
 // what a consumer re-subscribe has in hand. It is a no-op for a client without
 // channelGeneration.
@@ -1593,7 +1506,7 @@ func (r *Registry) redeclareTopologyFrom(ctx context.Context, token *redeclareTo
 			return
 		}
 		r.handledGenerations[token] = generation
-		_ = r.replayTopology(ctx, generation, r.topologySteps()) // logged; the next channel retries
+		_ = r.replayTopology(ctx, generation, ownedFirst(r.steps)) // logged; the next channel retries
 	}
 	// Falling out of the loop means the halt (or this driver's own context) ended
 	// the pass rather than the generation guard, which returns above.
@@ -1629,7 +1542,8 @@ func (r *Registry) redeclareHalted() bool {
 // replayTopology runs one pass of steps on generation and returns the failure that ended it,
 // already logged, or nil when ctx did. The caller holds redeclareMu.
 func (r *Registry) replayTopology(ctx context.Context, generation uint64, steps []topologyStep) error {
-	for _, step := range steps {
+	for i := range steps {
+		step := &steps[i]
 		if _, skipped := r.redeclareSkip[step.key]; skipped {
 			continue
 		}
