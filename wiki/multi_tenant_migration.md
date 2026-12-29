@@ -235,7 +235,8 @@ Give such a tenant discrete fields, and carry over everything the string says:
 When the service itself needs the string at runtime, hand the migration its fields
 through a provider that returns a copy with the string cleared. This one is for
 PostgreSQL tenants and refuses another vendor's: for Oracle, set `config.Oracle` and
-the Oracle fields, under a conf that reads them as above. It leaves the credentials
+the Oracle fields, under a conf that reads them as above. It takes a type-less tenant
+for PostgreSQL, so set the type of an Oracle one first. It leaves the credentials
 unchecked, because a `MigratorIdentity` overlays them after the provider returns; without
 one, have `target` refuse a tenant whose username or password is empty.
 
