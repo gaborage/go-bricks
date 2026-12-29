@@ -70,7 +70,7 @@ type FilterFactory interface {
 	Or(filters ...Filter) Filter
 	Not(filter Filter) Filter
 
-	// Raw escape hatch
+	// Raw escape hatch. A blank condition fails ToSQL() with ErrEmptyExpressionSQL.
 	Raw(condition string, args ...any) Filter
 
 	// Subquery support (v2.1+)
@@ -144,7 +144,8 @@ type JoinFilterFactory interface {
 	And(filters ...JoinFilter) JoinFilter
 	Or(filters ...JoinFilter) JoinFilter
 
-	// Raw escape hatch for complex JOIN conditions
+	// Raw escape hatch for complex JOIN conditions, under the same blank rule as
+	// FilterFactory.Raw.
 	Raw(condition string, args ...any) JoinFilter
 }
 
@@ -194,7 +195,8 @@ type SelectQueryBuilder interface {
 	GroupBy(groupBys ...any) SelectQueryBuilder
 
 	// Having adds a HAVING predicate. It accepts exactly three forms (ADR-177):
-	//   - a string with its trailing arguments;
+	//   - a string with its trailing arguments, a blank one failing ToSQL() with
+	//     ErrEmptyExpressionSQL;
 	//   - a RawExpression, or a non-nil pointer to one, with its trailing
 	//     arguments: prefer Having(qb.MustExpr("SUM(amount) > ?"), 100), or qb.Expr
 	//     when you handle its (RawExpression, error) return, for the aggregate
