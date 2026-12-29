@@ -2353,7 +2353,7 @@ Amended 2026-10-17 (#2010): each App binds its own seal runtime (facts and instr
 `*messaging.Declarations` it builds, so a second App's `Run`, successful or failed, re-aims no
 handle of another App, and a seal-tagged declaration on a Declarations no App bound fails
 `Validate` with the not-configured error. A module's `Init` writing `ModuleDeps` or the shared
-config stays open, tracked in #2146; a pull `go:linkname` is below the bar. See
+config is refused by [ADR-205](adr_205_shared_deps_write_refusal.md); a pull `go:linkname` is below the bar. See
 [migrations.md](migrations.md) `[C73.2]`.
 
 **Key Benefits:** the blank import of `messaging/sealed` is the only codec, and no exported
@@ -3538,6 +3538,22 @@ it lands during a setup.
 
 ---
 
+### [ADR-205: Startup Refuses a Module That Writes to the Shared Dependencies](adr_205_shared_deps_write_refusal.md)
+
+**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** a module whose `Init` assigns a `ModuleDeps` field or writes through `deps.Config` now fails registration, where every later module and framework read saw the write
+
+One `*ModuleDeps` and one `*config.Config` go to every module, so a module could swap the key store,
+rewrite the keys the keystore module loads, re-aim a token verifier or a connection, or silence the
+metrics, by accident or not. The registry now compares both after each `Init`: every config section
+by fingerprint, every field but the four resolver funcs by identity or value. A difference is
+refused with an error naming the module and the field or section, never a value. It does not contain
+malicious code. Closes the path ADR-139 left open. See [migrations.md](migrations.md) `[C77.3]`.
+
+**Key Benefits:** what a module is configured with is what the deployment configured, or the service
+does not start.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4379,7 +4395,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-202) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-205) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 
