@@ -4800,7 +4800,7 @@ func (m *Module) exchange(req ExchangeRequest, ctx server.HandlerContext) (Excha
 | Inner payload not a JWS | 400 | `JOSE_INNER_NOT_JWS` | pre-trust | `application/json` |
 | JWS signature invalid | 401 | `JOSE_SIGNATURE_INVALID` | pre-trust | `application/json` |
 | Inner JWS `cty` disagrees with policy | 400 | `JOSE_CTY_REJECTED` | pre-trust | `application/json` |
-| Outbound seal failed or panicked (server-side bug) | 500, or the status from 200 to 599 a key resolver's error sets | `JOSE_OUTBOUND_FAILED`; for a key resolver's error, the code of its `*jose.Error`, or `INTERNAL_ERROR` when it is not one | post-trust | `application/json` (cannot encrypt without trust) |
+| Outbound seal failed or panicked (server-side bug) | 500, or the status from 200 to 599 a key resolver's error sets (a 204 or 304 carries no body, so no code) | `JOSE_OUTBOUND_FAILED`; for a key resolver's error, the code of its `*jose.Error`, or `INTERNAL_ERROR` when it is not one | post-trust | `application/json` (cannot encrypt without trust) |
 | Application returns `IAPIError` | per error | (your code) | post-trust | `application/jose` (encrypted standard envelope) |
 
 `JOSE_ALGORITHM_DISALLOWED` is registration-time only (see Algorithm Allowlist above) and never reaches an HTTP caller — except in the two JWS-of-JWE modes (`SealModeJWSofJWE`, `SealModeJWSofJWEMinimal`), where `Open` refuses an outer `alg` other than the declared `Policy.SigAlg` as a request-time 400.

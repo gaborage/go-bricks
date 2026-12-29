@@ -19843,7 +19843,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   from one, an `httpclient.JOSETransport` with `Outbound` set and `Inbound` nil that calls one, and a
   proxy or contract test that refuses a response header it does not list.
 - gate: match = a service with a `jose:`-tagged route, or a client of one that does not open its
-  responses. no-match = none; `httpclient`'s JOSE transport itself and code that calls `jose.Seal`
+  responses or that a proxy or test guards against headers it does not list. no-match = none; `httpclient`'s JOSE transport itself and code that calls `jose.Seal`
   itself do not change.
 - scope: responses the framework writes after the request was decrypted and verified. **Unchanged**: a
   response the handler already wrote itself, which nothing replaces; every pre-trust failure, still
@@ -19871,8 +19871,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - verify: drive a verified request into a handler that panics; the 500 has
   `Content-Type: application/jose` and opens with the peer's keys to `error.code`
   `INTERNAL_ERROR`.
-- ref: gaborage/go-bricks#2631 · [jose.md](jose.md) · `server/jose.go` (`joseHandleResponse`,
-  `writeSealed`) · `server/server.go` (`customErrorHandler`)
+- ref: gaborage/go-bricks#2631 · [jose.md](jose.md) · `server/jose.go` (`joseEncoder`) ·
+  `server/response_writer.go` (`responseWriter`) · `server/server.go` (`customErrorHandler`)
 
 ### [C77.6] A blank `f.Raw`, `jf.Raw` or string `Having` condition fails `ToSQL()` · breaking · when: match
 

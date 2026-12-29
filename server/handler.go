@@ -735,17 +735,10 @@ func (rp *requestProcessor[T]) process(c *echo.Context) (T, IAPIError) {
 	return request, nil
 }
 
-// routeWriterContextKey carries a raw route's responseWriter to the global error handler, so a
+// routeWriterContextKey carries the route's responseWriter to the global error handler, so a
 // later panic or returned error is answered in the route's own wire shape. A route that uses
 // the standard envelope, the error handler's default, never sets it (ADR-026).
 const routeWriterContextKey = "_route_response_writer"
-
-// joseErrorFormatterContextKey carries a JOSE route's errorFormatter to the global error
-// handler once the request verified, so a later panic or returned error is sealed too.
-const joseErrorFormatterContextKey = "_jose_error_formatter"
-
-// errorFormatter writes apiErr in one route's wire shape.
-type errorFormatter func(c *echo.Context, apiErr IAPIError, cfg *config.Config) error
 
 // joseRouteConfig bundles the per-route JOSE state. Threaded as a single nil-safe pointer
 // through the wrapper so non-JOSE routes pay zero state cost and the constructor signature
@@ -800,7 +793,7 @@ type handlerWrapper[T any, R any] struct {
 func newHandlerWrapper[T, R any](binder *RequestBinder, cfg *config.Config, log logger.Logger, rawResponse bool, joseCfg *joseRouteConfig) *handlerWrapper[T, R] {
 	return &handlerWrapper[T, R]{
 		processor:   newRequestProcessor[T](binder),
-		writer:      newRouteResponseWriter(cfg, log, rawResponse),
+		writer:      newRouteResponseWriter(cfg, log, rawResponse, joseCfg),
 		checker:     newContextChecker(),
 		rawResponse: rawResponse,
 		jose:        joseCfg,
@@ -811,17 +804,16 @@ func newHandlerWrapper[T, R any](binder *RequestBinder, cfg *config.Config, log 
 // Orchestration is broken into helper methods to keep cognitive complexity manageable
 // (SonarCloud S3776) and so each phase of the pipeline reads in isolation.
 func (hw *handlerWrapper[T, R]) wrap(handlerFunc HandlerFunc[T, R]) echo.HandlerFunc {
-	formatErr := hw.selectErrorFormatter()
 	return func(c *echo.Context) error {
 		if hw.rawResponse {
 			c.Set(routeWriterContextKey, hw.writer)
 		}
 
 		if apiErr := hw.checker.checkCancellation(c, "or canceled"); apiErr != nil {
-			return formatErr(c, apiErr, hw.writer.cfg)
+			return hw.writer.writeError(c, apiErr)
 		}
-		if apiErr := hw.runJOSEInbound(c, formatErr); apiErr != nil {
-			return formatJOSEPlaintextError(c, apiErr)
+		if apiErr := hw.runJOSEInbound(c); apiErr != nil {
+			return hw.writer.writeError(c, apiErr)
 		}
 		if refused := refuseUnknownPathTenant(c); refused != nil {
 			return hw.dispatchResponse(c, nil, refused)
@@ -829,15 +821,15 @@ func (hw *handlerWrapper[T, R]) wrap(handlerFunc HandlerFunc[T, R]) echo.Handler
 
 		request, apiErr := hw.processor.process(c)
 		if apiErr != nil {
-			return formatErr(c, apiErr, hw.writer.cfg)
+			return hw.writer.writeError(c, apiErr)
 		}
 		if cancelErr := hw.checker.checkCancellation(c, "during validation"); cancelErr != nil {
-			return formatErr(c, cancelErr, hw.writer.cfg)
+			return hw.writer.writeError(c, cancelErr)
 		}
 
 		response, apiErr := handlerFunc(request, newHandlerContext(c, hw.writer.cfg))
 		if c.Request().Context().Err() != nil {
-			return formatErr(c, NewServiceUnavailableError("Request timeout or canceled during handler execution"), hw.writer.cfg)
+			return hw.writer.writeError(c, NewServiceUnavailableError("Request timeout or canceled during handler execution"))
 		}
 		return hw.dispatchResponse(c, response, apiErr)
 	}
@@ -846,8 +838,8 @@ func (hw *handlerWrapper[T, R]) wrap(handlerFunc HandlerFunc[T, R]) echo.Handler
 // runJOSEInbound runs the JOSE decrypt+verify step when the route has an inbound policy,
 // recording the failure and returning the IAPIError so the caller can emit the plaintext
 // minimal envelope. Returns nil for non-JOSE routes or successful decode; after a decode it
-// leaves formatErr for the global error handler, so a later panic is sealed too.
-func (hw *handlerWrapper[T, R]) runJOSEInbound(c *echo.Context, formatErr errorFormatter) IAPIError {
+// leaves the route's writer for the global error handler, so a later panic is sealed too.
+func (hw *handlerWrapper[T, R]) runJOSEInbound(c *echo.Context) IAPIError {
 	policy := hw.jose.inbound()
 	if policy == nil {
 		return nil
@@ -857,7 +849,7 @@ func (hw *handlerWrapper[T, R]) runJOSEInbound(c *echo.Context, formatErr errorF
 		hw.jose.obs().recordFailure(c.Request().Context(), c, "inbound", apiErr)
 		return apiErr
 	}
-	c.Set(joseErrorFormatterContextKey, formatErr)
+	c.Set(routeWriterContextKey, hw.writer)
 	return nil
 }
 
@@ -866,30 +858,7 @@ func (hw *handlerWrapper[T, R]) dispatchResponse(c *echo.Context, response any, 
 	if unknownTenant, ok := apiErr.(*UnknownTenantError); ok {
 		logUnknownTenantRefusal(unknownTenant, c, hw.writer.log, hw.writer.cfg.App.Debug)
 	}
-	if outbound := hw.jose.outbound(); outbound != nil {
-		return hw.writer.joseHandleResponseWithObs(c, response, apiErr, outbound, hw.jose.resolver(), hw.jose.obs())
-	}
 	return hw.writer.write(c, response, apiErr)
-}
-
-// selectErrorFormatter returns what answers a refusal on the way to the handler: the route's
-// writer, or on a JOSE route a closure that reads the inbound-verified flag at call time, so
-// one formatter handles both pre-trust and post-trust failures.
-func (hw *handlerWrapper[T, R]) selectErrorFormatter() errorFormatter {
-	outbound := hw.jose.outbound()
-	if outbound == nil {
-		return func(c *echo.Context, apiErr IAPIError, _ *config.Config) error {
-			return hw.writer.writeError(c, apiErr)
-		}
-	}
-	resolver := hw.jose.resolver()
-	obs := hw.jose.obs()
-	return func(c *echo.Context, apiErr IAPIError, cfg *config.Config) error {
-		if jose.IsInboundVerified(c.Request().Context()) {
-			return formatJOSEPostTrustError(c, apiErr, outbound, resolver, cfg, obs)
-		}
-		return formatJOSEPlaintextError(c, apiErr)
-	}
 }
 
 // WrapHandler wraps a business logic handler into an Echo-compatible handler.
@@ -1289,20 +1258,9 @@ func parseTime(s string) (time.Time, error) {
 	return time.Time{}, lastErr
 }
 
-// buildFrameworkMeta returns the framework-managed envelope meta map populated with
-// timestamp and traceId. Callers that need to merge handler-supplied meta should use
-// mergeEnvelopeMeta instead.
-func buildFrameworkMeta(c *echo.Context) map[string]any {
-	return map[string]any{
-		fieldTimestamp: time.Now().UTC().Format(time.RFC3339),
-		fieldTraceID:   getTraceID(c),
-	}
-}
-
-// newFrameworkMeta builds the typed form of the default envelope meta. It computes
-// the same values as buildFrameworkMeta (RFC3339 UTC timestamp + traceId) so the wire
-// output is identical, but as a struct it avoids the map allocation and per-key
-// any-boxing on the default success/error encode paths.
+// newFrameworkMeta builds the framework-managed envelope meta (RFC3339 UTC timestamp +
+// traceId). As a struct it avoids the map allocation and per-key any-boxing; a handler's own
+// meta is merged by mergeEnvelopeMeta instead, with the same two values.
 func newFrameworkMeta(c *echo.Context) frameworkMeta {
 	return frameworkMeta{
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -1641,9 +1599,8 @@ type ResultMetaProvider interface {
 // reservedMetaKeys are always authoritative — handler values for those keys are dropped
 // with a structured WARN.
 //
-// The framework asks for ResultEnvelopeProvider BEFORE ResultMetaProvider so a type satisfying
-// both keeps its meta. Maintainers MUST preserve that ordering in readHandlerResult and in the
-// JOSE outbound path, or ResultWithMeta would silently lose its meta payload.
+// readHandlerResult asks for ResultEnvelopeProvider BEFORE ResultMetaProvider, so a type
+// satisfying both keeps its meta on every route.
 //
 // On JOSE-protected routes, ResultEnvelopeProvider causes the sealed body to ship an
 // envelope shape ({"data": ..., "meta": ...}) instead of bare data. In raw-response mode

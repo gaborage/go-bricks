@@ -1225,7 +1225,7 @@ func TestCustomErrorHandlerRawMode(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	// Set raw response mode (as handlerWrapper.wrap does)
-	c.Set(routeWriterContextKey, newRouteResponseWriter(cfg, nil, true))
+	c.Set(routeWriterContextKey, newRouteResponseWriter(cfg, nil, true, nil))
 
 	// Simulate an IAPIError
 	apiErr := NewNotFoundError("Resource")
@@ -1253,7 +1253,7 @@ func TestCustomErrorHandlerRawModeTimeout(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	c.Set(routeWriterContextKey, newRouteResponseWriter(cfg, nil, true))
+	c.Set(routeWriterContextKey, newRouteResponseWriter(cfg, nil, true, nil))
 
 	customErrorHandler(c, context.DeadlineExceeded, cfg, &testLogger{})
 
@@ -1276,7 +1276,7 @@ func TestCustomErrorHandlerRawModeEchoHTTPError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	c.Set(routeWriterContextKey, newRouteResponseWriter(cfg, nil, true))
+	c.Set(routeWriterContextKey, newRouteResponseWriter(cfg, nil, true, nil))
 
 	echoErr := echo.NewHTTPError(http.StatusForbidden, "access denied")
 	customErrorHandler(c, echoErr, cfg, &testLogger{})

@@ -980,8 +980,8 @@ func (s *Server) readyCheck(c *echo.Context) error {
 
 // customErrorHandler is a centralized error handler that formats errors
 // into standardized APIResponse envelopes based on error type and server configuration.
-// It answers through the writer or JOSE formatter handlerWrapper.wrap left on the request
-// context, in the route's own wire shape, and in the standard envelope when there is none.
+// It answers through the writer handlerWrapper.wrap left on the request context, in the route's
+// own wire shape, and in the standard envelope when there is none.
 func customErrorHandler(c *echo.Context, err error, cfg *config.Config, log logger.Logger) {
 	// SAFETY: Prevent double-writes if error handler is invoked multiple times.
 	// This happens when a handler writes a response and then returns an error, or when a
@@ -993,14 +993,10 @@ func customErrorHandler(c *echo.Context, err error, cfg *config.Config, log logg
 
 	apiErr := classifyError(err, c, cfg, log)
 
-	// A raw route leaves its writer before anything else runs, a JOSE route its formatter once
-	// the request verified: until then the peer is unknown, so the standard envelope stands.
+	// A raw route leaves its writer before anything else runs, a JOSE route once the request
+	// verified: until then the peer is unknown, so the standard envelope stands.
 	if writer, ok := c.Get(routeWriterContextKey).(*responseWriter); ok {
 		_ = writer.writeError(c, apiErr)
-		return
-	}
-	if sealed, ok := c.Get(joseErrorFormatterContextKey).(errorFormatter); ok {
-		_ = sealed(c, apiErr, cfg)
 		return
 	}
 	_ = formatErrorResponse(c, apiErr, cfg)
