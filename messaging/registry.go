@@ -86,6 +86,11 @@ type Registry struct {
 	declared        bool
 	consumersActive bool
 	cancelConsumers context.CancelFunc
+	// stops counts the stops, so a start can tell that one landed while it held no lock, and
+	// cancelRestore ends the last topology restore a start ran, nil before the first. Guarded
+	// by mu.
+	stops         uint64
+	cancelRestore context.CancelFunc
 	// supervisors joins the supervisor goroutines of the latest StartConsumers. Each
 	// start allocates a fresh group, so a stop that gave up waiting never races a later
 	// start's Add; a stop leaves it in place, so a second stop still sees what the
@@ -383,7 +388,11 @@ func (r *Registry) RegisterConsumer(declaration *ConsumerDeclaration) {
 		Msg("Registered consumer")
 }
 
-// DeclareInfrastructure declares all registered messaging infrastructure
+// DeclareInfrastructure declares all registered messaging infrastructure:
+// exchanges, then queues, each in ascending name order, then bindings in
+// registration order. The first failure ends it, so a topology with several
+// problems reports the same one at every start. Owned and external exchanges
+// share the one order here; a redeclare pass keeps its own (ADR-201).
 func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 	// The first declare IS a topology pass: it seeds handledGenerations and must
 	// not interleave with one a redeclare source drives. redeclareMu before mu is
@@ -434,7 +443,8 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 		Msg("Declaring messaging infrastructure")
 
 	// Declare exchanges first
-	for name, exchange := range r.exchanges {
+	for _, name := range slices.Sorted(maps.Keys(r.exchanges)) {
+		exchange := r.exchanges[name]
 		if err := r.client.DeclareExchange(ctx, exchange); err != nil {
 			return fmt.Errorf("failed to declare exchange %s: %w", name, err)
 		}
@@ -453,7 +463,8 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 	}
 
 	// Declare queues
-	for name, queue := range r.queues {
+	for _, name := range slices.Sorted(maps.Keys(r.queues)) {
+		queue := r.queues[name]
 		if err := r.client.DeclareQueue(ctx, queue); err != nil {
 			return fmt.Errorf("failed to declare queue %s: %w", name, err)
 		}
@@ -481,6 +492,8 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 	return nil
 }
 
+var errStoppedWhileStarting = errors.New("consumers were stopped while starting")
+
 // StartConsumers starts all registered consumers with handlers.
 // This should be called after DeclareInfrastructure and before starting the main application.
 //
@@ -488,8 +501,9 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 // mutex, which a pass holds across declare RPCs no context cancels. The framework's own path
 // never hits that wait (a Manager-built registry is always freshly declared here, so the re-arm
 // short-circuits), but a consumer calling this directly after StopConsumers can.
-// It also re-arms topology repair after a StopConsumers, so the consumer-driven
-// pass survives a stop/start cycle.
+// A start that succeeds also re-arms topology repair after a StopConsumers, so the
+// consumer-driven pass survives a stop/start cycle. A start that fails leaves repair as
+// it found it: halted on a stopped registry, running on one never stopped.
 //
 // ctx contributes its tenant and its cancellation to the consumers, and nothing
 // else: every delivery's context starts from a root of the registry's own, so no
@@ -498,18 +512,77 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 // start returns ctx's error; a subscription that fails returns its own error, whether or
 // not ctx has ended. A start that fails, for that or any other reason, does not
 // wait for a handler already running: the next StopConsumers joins it, after a retry too.
+// A start that a StopConsumers overtook also fails.
 func (r *Registry) StartConsumers(ctx context.Context) error {
-	r.rearmRedeclaring()
+	r.mu.RLock()
+	stops := r.stops
+	r.mu.RUnlock()
 
+	restoreErr := r.restoreOwnedTopology(ctx, stops)
+	subscribed, err := r.subscribeConsumers(ctx, stops)
+	if err != nil {
+		if restoreErr != nil {
+			return fmt.Errorf("%w (restoring the topology first: %w)", err, restoreErr)
+		}
+		return err
+	}
+	return r.rearmRedeclaring(ctx, stops, subscribed)
+}
+
+// restoreOwnedTopology re-declares what this service owns on a stopped registry whose
+// channel was replaced since the last pass. Repair is halted until the start succeeds,
+// so without this a queue the broker lost would fail every later start with a 404.
+//
+// External exchanges are left out, because a missing one costs the channel the start is
+// about to subscribe on. The generation stays unrecorded for the same reason: the full
+// pass is still due, and the re-armed observer runs it. A pass a stop cut short recorded its
+// generation without finishing, so an owed repair restores whatever the ledger says.
+//
+// It declares nothing more once a stop lands. It returns the declaration that failed, which
+// is why the start behind it may find its channel closed. When the client has already opened
+// another, the start goes on, because the re-armed observer still owes that channel a pass.
+func (r *Registry) restoreOwnedTopology(ctx context.Context, stops uint64) error {
+	r.mu.RLock()
+	halted := r.redeclareHalted()
+	r.mu.RUnlock()
+	if !halted || r.clientToken == nil {
+		return nil
+	}
+
+	r.redeclareMu.Lock()
+	defer r.redeclareMu.Unlock()
+	generation, ready := r.clientToken.source.channelGeneration()
+	if !ready || (generation == r.handledGenerations[r.clientToken] && !r.repairOwed) {
+		return nil
+	}
+	owned := slices.DeleteFunc(r.topologySteps(), func(step topologyStep) bool { return step.external })
+	restoreCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.mu.Lock()
+	r.cancelRestore = cancel
+	if r.stops != stops || r.consumersActive { // another start's consumers share the channel
+		cancel()
+	}
+	r.mu.Unlock()
+	return r.replayTopology(restoreCtx, generation, owned)
+}
+
+// subscribeConsumers subscribes every consumer with a handler and marks the consumers
+// active, or cancels those it subscribed and returns why it could not. It reports false
+// when another start already had, and fails when a stop landed since stops was read.
+func (r *Registry) subscribeConsumers(ctx context.Context, stops uint64) (subscribed bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.stops != stops {
+		return false, errStoppedWhileStarting
+	}
 	if r.consumersActive {
-		return nil // Already started
+		return false, nil // Already started
 	}
 
 	if r.client == nil || !r.client.IsReady() {
-		return errors.New("AMQP client is not ready")
+		return false, errors.New("AMQP client is not ready")
 	}
 
 	consumersWithHandlers := 0
@@ -554,7 +627,7 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 		// lands during one subscription must not open the next.
 		if err := ctx.Err(); err != nil {
 			r.cancelConsumers()
-			return fmt.Errorf("consumer start canceled before queue %s: %w", consumer.Queue, err)
+			return false, fmt.Errorf("consumer start canceled before queue %s: %w", consumer.Queue, err)
 		}
 
 		r.logger.Info().
@@ -565,19 +638,19 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 
 		if err := r.startSingleConsumer(consumerCtx, consumer); err != nil {
 			r.cancelConsumers() // Cancel all consumers on error
-			return fmt.Errorf("failed to start consumer for queue %s: %w", consumer.Queue, err)
+			return false, fmt.Errorf("failed to start consumer for queue %s: %w", consumer.Queue, err)
 		}
 	}
 
 	// The last subscription can outlast ctx too.
 	if err := ctx.Err(); err != nil {
 		r.cancelConsumers()
-		return fmt.Errorf("consumer start canceled: %w", err)
+		return false, fmt.Errorf("consumer start canceled: %w", err)
 	}
 
 	r.consumersActive = true
 	r.logger.Info().Msg("All consumers started successfully")
-	return nil
+	return true, nil
 }
 
 // warnSharedQueuesLocked warns of each queue more than one consumer is registered on, which
@@ -604,8 +677,10 @@ func (r *Registry) warnSharedQueuesLocked() {
 // is the only driver the registry owns, so without the respawn the cycle would
 // retire repair for the rest of the process — #1761 one lifecycle event later.
 //
-// It runs before StartConsumers takes mu, because writing redeclareDone needs
-// redeclareMu first.
+// It runs once the consumers are active, so a start that fails re-arms nothing, and
+// after StartConsumers released mu, because writing redeclareDone needs redeclareMu
+// first. A re-subscribe in between has its pass refused, which the re-arm then owes. A
+// stop in between leaves no active consumer, so the start fails and re-arms nothing.
 //
 // It never WAITS for the observer the halt ended, which is the one thing these
 // locks cannot survive: that goroutine may be inside a pass holding redeclareMu,
@@ -616,17 +691,23 @@ func (r *Registry) warnSharedQueuesLocked() {
 // false again the moment this function replaces it. It also closes only the done
 // channel it captured, never the field. At most one observer is ACTIVE even while
 // an old one is still winding down.
-func (r *Registry) rearmRedeclaring() {
+//
+// The wait for a pass can outlast ctx, which cancels the consumers this start subscribed.
+// Such a start fails: it unwinds them, unless a stop already did, and leaves repair halted.
+// A concurrent start that joined them fails too, unless it took the locks first: it then
+// re-armed repair and returned, and repair stays armed.
+func (r *Registry) rearmRedeclaring(ctx context.Context, stops uint64, subscribed bool) error {
 	// Pre-checked under mu ALONE, which is legal because redeclareDone is written
 	// under redeclareMu and mu both, so either lock reads it. The point is to keep
 	// the common case — a start with nothing halted — off redeclareMu entirely: a
 	// pass holds that mutex across broker RPCs no context cancels, so queueing
 	// here would hold up a start that has nothing to re-arm.
 	r.mu.RLock()
-	needsRearm := r.declared && r.redeclareHalted()
+	halted := r.redeclareHalted()
+	err := r.joinedConsumersLocked(stops)
 	r.mu.RUnlock()
-	if !needsRearm {
-		return
+	if err != nil || !halted {
+		return err
 	}
 
 	r.redeclareMu.Lock()
@@ -635,13 +716,18 @@ func (r *Registry) rearmRedeclaring() {
 	defer r.mu.Unlock()
 
 	// Re-checked under both locks: the pre-check is advisory, and a StartConsumers
-	// racing another one must not re-arm twice.
-	if !r.declared || !r.redeclareHalted() {
-		return
+	// racing another one must not re-arm twice, nor undo a stop.
+	if subscribed && ctx.Err() != nil && r.stops == stops {
+		r.cancelConsumers()
+		r.consumersActive = false
+		return fmt.Errorf("consumer start canceled: %w", ctx.Err())
+	}
+	if err := r.joinedConsumersLocked(stops); err != nil || !r.redeclareHalted() {
+		return err
 	}
 	// Repair lives as long as the registry and serves no caller, so it keeps
 	// nothing of the call that armed it (ADR-198).
-	redeclareCtx, cancel := context.WithCancel(context.Background())
+	redeclareCtx, cancel := context.WithCancel(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
 
 	// A pass the halt refused, or cut short once it was already replaying, owes one
@@ -668,6 +754,21 @@ func (r *Registry) rearmRedeclaring() {
 	}
 
 	r.spawnRedeclareObserverLocked(redeclareCtx)
+	return nil
+}
+
+// joinedConsumersLocked fails when the consumers a start found or subscribed are gone: a stop
+// took them, even if a later start has subscribed others since, or the start that subscribed
+// them was canceled. The caller holds mu.
+func (r *Registry) joinedConsumersLocked(stops uint64) error {
+	switch {
+	case r.stops != stops:
+		return errStoppedWhileStarting
+	case r.consumersActive:
+		return nil
+	default:
+		return errors.New("the start that subscribed the consumers was canceled")
+	}
 }
 
 // StopConsumers gracefully stops all running consumers and halts topology repair
@@ -701,6 +802,10 @@ func stopWindow(ctx context.Context, budget time.Duration) (context.Context, con
 func (r *Registry) cancelConsumersAndRepair() *supervisorGroup {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.stops++
+	if r.cancelRestore != nil {
+		r.cancelRestore()
+	}
 
 	if r.consumersActive {
 		r.logger.Info().Msg("Stopping all consumers")
@@ -1332,7 +1437,7 @@ func (r *Registry) startRedeclaring() {
 	}
 	// Repair lives as long as the registry and serves no caller, so it keeps
 	// nothing of the call that armed it (ADR-198).
-	redeclareCtx, cancel := context.WithCancel(context.Background())
+	redeclareCtx, cancel := context.WithCancel(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
 	r.spawnRedeclareObserverLocked(redeclareCtx)
 }
@@ -1392,6 +1497,8 @@ func observeChannelReady(source channelReadyNotifier, stop <-chan struct{}, rede
 type topologyStep struct {
 	key     string
 	declare func(context.Context) error
+	// external marks a step that needs something this service does not create.
+	external bool
 }
 
 // topologySteps snapshots the declarations in a fixed order: owned exchanges, queues and
@@ -1413,6 +1520,7 @@ func (r *Registry) topologySteps() []topologyStep {
 			return r.client.DeclareExchange(ctx, exchange)
 		}}
 		if exchange.Passive {
+			step.external = true
 			external = append(external, step)
 			continue
 		}
@@ -1431,6 +1539,7 @@ func (r *Registry) topologySteps() []topologyStep {
 		exchange, exchangeDeclared := exchanges[binding.Exchange]
 		_, queueDeclared := queues[binding.Queue]
 		if !exchangeDeclared || exchange.Passive || !queueDeclared {
+			step.external = true
 			external = append(external, step)
 			continue
 		}
@@ -1484,7 +1593,7 @@ func (r *Registry) redeclareTopologyFrom(ctx context.Context, token *redeclareTo
 			return
 		}
 		r.handledGenerations[token] = generation
-		r.replayTopology(ctx, generation)
+		_ = r.replayTopology(ctx, generation, r.topologySteps()) // logged; the next channel retries
 	}
 	// Falling out of the loop means the halt (or this driver's own context) ended
 	// the pass rather than the generation guard, which returns above.
@@ -1517,9 +1626,10 @@ func (r *Registry) redeclareHalted() bool {
 	}
 }
 
-// replayTopology runs one pass of the recorded declarations on generation.
-func (r *Registry) replayTopology(ctx context.Context, generation uint64) {
-	for _, step := range r.topologySteps() {
+// replayTopology runs one pass of steps on generation and returns the failure that ended it,
+// already logged, or nil when ctx did. The caller holds redeclareMu.
+func (r *Registry) replayTopology(ctx context.Context, generation uint64, steps []topologyStep) error {
+	for _, step := range steps {
 		if _, skipped := r.redeclareSkip[step.key]; skipped {
 			continue
 		}
@@ -1528,7 +1638,7 @@ func (r *Registry) replayTopology(ctx context.Context, generation uint64) {
 			continue
 		}
 		if ctx.Err() != nil {
-			return
+			return nil //nolint:nilerr // the pass was ended, not refused
 		}
 		msg := "Messaging topology redeclare failed, the next channel retries"
 		var amqpErr *amqp.Error
@@ -1539,9 +1649,10 @@ func (r *Registry) replayTopology(ctx context.Context, generation uint64) {
 		}
 		withAMQPReply(r.logger.Warn(), err).Err(err).Str("declaration", step.key).
 			Uint64("channel_generation", generation).Msg(msg)
-		return
+		return fmt.Errorf("declare %s: %w", step.key, err)
 	}
 	r.logger.Info().Uint64("channel_generation", generation).Msg("Messaging topology redeclared on new channel")
+	return nil
 }
 
 // handleMessages runs a single consumer session: it spawns a worker pool

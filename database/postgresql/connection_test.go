@@ -571,6 +571,68 @@ func TestPgxResolvesServiceHostOverPGHOST(t *testing.T) {
 	}
 }
 
+// TestPgxRanksAServiceAboveTheTypedFieldsEnvironment uses pgx as the oracle for why config
+// refuses typed fields under PGSERVICE (#2393): the service section outranks what go-bricks
+// judged, so the client certificate is dropped, or TLS is.
+func TestPgxRanksAServiceAboveTheTypedFieldsEnvironment(t *testing.T) {
+	parse := func(t *testing.T, c testutil.PostgresTypedServiceCase, service string) (*pgconn.Config, error) {
+		t.Helper()
+		hermeticPgxEnv(t)
+		require.NoError(t, os.WriteFile(os.Getenv("PGSERVICEFILE"),
+			[]byte(c.ServiceFileBody(testutil.PostgresTypedServiceName)), 0o600))
+		testutil.SetEnv(t, c.Env)
+		t.Setenv("PGSERVICE", service)
+		cfg := &config.DatabaseConfig{Host: "db.example.com", Port: 5432, Username: "u", Database: "d", TLS: config.TLSConfig{Mode: c.Mode}}
+		if c.Cert {
+			cfg.TLS.CertFile, cfg.TLS.KeyFile = "/nonexistent/client.crt", "/nonexistent/client.key"
+		}
+		return pgconn.ParseConfig(buildPostgresDSN(cfg))
+	}
+
+	t.Run(testutil.PostgresTypedServiceDropsCert.Name, func(t *testing.T) {
+		_, err := parse(t, testutil.PostgresTypedServiceDropsCert, "")
+		require.ErrorIs(t, err, fs.ErrNotExist, "without the service pgx reads the configured pair")
+
+		pc, err := parse(t, testutil.PostgresTypedServiceDropsCert, testutil.PostgresTypedServiceName)
+		require.NoError(t, err, "under the service pgx skips the absent pair")
+		assert.Equal(t, "disable", pc.SSLCertMode)
+		assert.NotNil(t, pc.TLSConfig)
+	})
+	t.Run(testutil.PostgresTypedServiceDropsTLS.Name, func(t *testing.T) {
+		pc, err := parse(t, testutil.PostgresTypedServiceDropsTLS, "")
+		require.NoError(t, err)
+		assert.NotNil(t, pc.TLSConfig, "without the service PGSSLMODE applies")
+
+		pc, err = parse(t, testutil.PostgresTypedServiceDropsTLS, testutil.PostgresTypedServiceName)
+		require.NoError(t, err)
+		assert.Nil(t, pc.TLSConfig, "the service's sslmode outranks PGSSLMODE")
+	})
+}
+
+// TestPgxSkipsTheDefaultCertificatePairUnderDisable uses pgx as the oracle for the shape config
+// accepts (#2393): with only the default ~/.postgresql pair present, sslcertmode=disable makes
+// pgx read none of it, on the typed fields' DSN and on a connection string.
+func TestPgxSkipsTheDefaultCertificatePairUnderDisable(t *testing.T) {
+	typed := buildPostgresDSN(&config.DatabaseConfig{
+		Host: "db.example.com", Port: 5432, Username: "u", Database: "d", TLS: config.TLSConfig{Mode: "require"},
+	})
+	for name, dsn := range map[string]string{"typed": typed, "connectionstring": "host=db.example.com user=u sslmode=require"} {
+		t.Run(name, func(t *testing.T) {
+			hermeticPgxEnv(t)
+			testutil.WriteDefaultPostgresCertPair(t)
+			_, err := pgconn.ParseConfig(dsn)
+			require.Error(t, err, "the premise: pgx reads the default pair, which is no certificate")
+
+			t.Setenv(testutil.EnvPGSSLCertMode, "disable")
+			pc, err := pgconn.ParseConfig(dsn)
+			require.NoError(t, err)
+			require.NotNil(t, pc.TLSConfig)
+			assert.Empty(t, pc.TLSConfig.Certificates)
+			assert.Nil(t, pc.TLSConfig.GetClientCertificate)
+		})
+	}
+}
+
 func TestConnectionNewConnectionSuccess(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

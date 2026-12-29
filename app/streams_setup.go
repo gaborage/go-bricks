@@ -41,6 +41,10 @@ func (a *App) prepareStreamConsumers(ctx context.Context) error {
 	if collectErr != nil {
 		return collectErr
 	}
+	// Once for every module's DeclareStreams, before the connection reads its settings.
+	if err := a.registry.checkSharedDeps("after DeclareStreams of the modules"); err != nil {
+		return err
+	}
 	if decls.IsEmpty() {
 		return nil
 	}

@@ -1,7 +1,7 @@
 # ADR-149: A Type-less Tenant Runs With the Runner's Vendor, and an Undeliverable Migrator Identity Is Refused
 
 **Status:** Accepted
-**Date:** 2026-10-17 (amended 2026-12-10, [ADR-183](adr_183_unsupported_migration_type_refused.md))
+**Date:** 2026-10-17 (amended 2026-12-10, [ADR-183](adr_183_unsupported_migration_type_refused.md); 2026-12-29, [ADR-204](adr_204_connection_string_tenant_refused.md))
 
 ## Context
 
@@ -91,7 +91,8 @@ field moves.
   target for a conf that interpolates `${env.ORACLE_*}`. A type-less
   `connectionstring` tenant under a PostgreSQL runner still gets no `-url` but
   now receives `DB_*`, empty fields included (`DB_HOST=`, `DB_PORT=0`), which
-  override the parent's.
+  override the parent's. Since [ADR-204](adr_204_connection_string_tenant_refused.md)
+  `MigrateAll` refuses that tenant; a direct `MigrateFor` still exports them.
 - With an overlay, a tenant whose vendor resolves to neither, including an
   untyped DSN with an unrecognized scheme, is refused: ADR-050's tolerance of
   that DSN yields to the overlay. `go-bricks-migrate` gets this at its routine pin bump

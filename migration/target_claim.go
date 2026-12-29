@@ -20,7 +20,8 @@ type migrationTarget struct {
 	database string
 	// schema is set for a PostgreSQL target with an explicit postgresql.schema; username
 	// stands in for it otherwise, because the connecting role's search_path then picks the
-	// schema (and Oracle's schema is the connecting user).
+	// schema (and Oracle's schema is the connecting user). That holds only while neither the
+	// conf nor the environment names a schema or fixes the user: see ErrDuplicateMigrationTarget.
 	schema   string
 	username string
 }

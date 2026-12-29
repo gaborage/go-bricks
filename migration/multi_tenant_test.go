@@ -943,7 +943,6 @@ func TestMigrateAllMigratorIdentityOverlaysTenantCredentials(t *testing.T) {
 		parallelism int
 		wantEnv     map[string]string
 		wantArgs    []string
-		rejectArgs  []string
 	}{
 		{name: "postgresql_migrate_connects_as_migrator", tenant: newPGTenant(), action: ActionMigrate, identity: migrator, wantEnv: pgMigratorEnv, wantArgs: pgSchemaArgs},
 		{name: "parallel_postgresql_migrate_connects_as_migrator", tenant: newPGTenant(), action: ActionMigrate, identity: migrator, parallelism: 2, wantEnv: pgMigratorEnv, wantArgs: pgSchemaArgs},
@@ -965,15 +964,6 @@ func TestMigrateAllMigratorIdentityOverlaysTenantCredentials(t *testing.T) {
 		{
 			name: "type_less_under_oracle_runner_connects_as_migrator", runner: config.Oracle, tenant: withType(newOracleTenant(), ""),
 			action: ActionMigrate, identity: migrator, wantEnv: oracleMigratorEnv,
-		},
-		{
-			name:   "type_less_connection_string_under_postgresql_runner_exports_its_own_fields",
-			tenant: &config.DatabaseConfig{ConnectionString: "postgres://dsn-host:5432/dsn_db", Username: tenantUser, Password: tenantPassword},
-			action: ActionMigrate,
-			wantEnv: map[string]string{
-				"DB_USER": tenantUser, "DB_PASSWORD": tenantPassword, "DB_HOST": "", "DB_PORT": "0", "DB_NAME": "",
-			},
-			rejectArgs: []string{flagURL},
 		},
 	}
 
@@ -1001,9 +991,6 @@ func TestMigrateAllMigratorIdentityOverlaysTenantCredentials(t *testing.T) {
 			}
 			for _, arg := range tc.wantArgs {
 				assert.Contains(t, env["ARGS"], arg)
-			}
-			for _, arg := range tc.rejectArgs {
-				assert.NotContains(t, env["ARGS"], arg)
 			}
 			assert.Equal(t, wantType, tc.tenant.Type, "provider's document must not be mutated")
 			assert.Equal(t, tenantUser, tc.tenant.Username, "provider's document must not be mutated")
@@ -1192,16 +1179,16 @@ var sharedMigrator = &MigratorIdentity{Username: "fleet_migrator", Password: tes
 // every tenant's result is visible, and returns it with the number of Flyway runs started.
 func runDuplicateTargetFleet(t *testing.T, ids []string, cfgs map[string]*config.DatabaseConfig, identity *MigratorIdentity, action Action) (res *MigrateAllResult, runs int) {
 	t.Helper()
-	return runFleetWith(t, newFlywayMigratorForTest(t), ids, cfgs, identity, action)
+	return runFleetWith(t, newFlywayMigratorForTest(t), ids, cfgs, identity, action, 1)
 }
 
-// runFleetWith is runDuplicateTargetFleet over a caller-built migrator.
-func runFleetWith(t *testing.T, fm *FlywayMigrator, ids []string, cfgs map[string]*config.DatabaseConfig, identity *MigratorIdentity, action Action) (res *MigrateAllResult, runs int) {
+// runFleetWith is runDuplicateTargetFleet over a caller-built migrator and parallelism.
+func runFleetWith(t *testing.T, fm *FlywayMigrator, ids []string, cfgs map[string]*config.DatabaseConfig, identity *MigratorIdentity, action Action, parallelism int) (res *MigrateAllResult, runs int) {
 	t.Helper()
 	requireShellStubs(t)
 	stub, runLog := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
 	res, err := MigrateAll(context.Background(), fm, &fakeLister{ids: ids}, newFakeConfigProvider(cfgs), action,
-		MigrateAllOptions{BaseConfig: makeBaseConfig(t, stub), ContinueOnError: true, MigratorIdentity: identity})
+		MigrateAllOptions{BaseConfig: makeBaseConfig(t, stub), ContinueOnError: true, MigratorIdentity: identity, Parallelism: parallelism})
 	require.NoError(t, err)
 	runs = flywayRuns(t, runLog)
 	return res, runs
@@ -1238,11 +1225,6 @@ func TestMigrateAllRefusesTenantSharingAnEarlierTenantsTarget(t *testing.T) {
 }
 
 func TestMigrateAllAdmitsTenantsWithDistinctTargets(t *testing.T) {
-	dsn := func(username string) *config.DatabaseConfig {
-		db := pgTenant("db", 5432, "app", "", username)
-		db.ConnectionString = "postgres://db:5432/app"
-		return db
-	}
 	cases := []struct {
 		name     string
 		t1, t2   *config.DatabaseConfig
@@ -1252,7 +1234,6 @@ func TestMigrateAllAdmitsTenantsWithDistinctTargets(t *testing.T) {
 		{name: "per_tenant_migrator_roles", t1: pgTenant("db", 5432, "app", "", "t1_migrator"), t2: pgTenant("db", 5432, "app", "", "t2_migrator")},
 		{name: "oracle_distinct_users_one_pdb", t1: oracleTenant("t1"), t2: oracleTenant("t2")},
 		{name: "usernames_differ_only_in_case", t1: pgTenant("db", 5432, "app", "", "Migrator"), t2: pgTenant("db", 5432, "app", "", "migrator")},
-		{name: "connection_string_tenants", t1: dsn("u"), t2: dsn("u"), identity: sharedMigrator},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1260,6 +1241,48 @@ func TestMigrateAllAdmitsTenantsWithDistinctTargets(t *testing.T) {
 			assert.Empty(t, res.Failed())
 			assert.Equal(t, 2, runs)
 			require.NoError(t, res.Verdict())
+		})
+	}
+}
+
+// TestMigrateAllKeysEmptySchemaTenantsFromDatabaseSectionAlone pins the false negative
+// ErrDuplicateMigrationTarget documents: with an empty postgresql.schema, both tenants are admitted
+// under the settings that make Flyway give them one target. The stub proves the admission only.
+func TestMigrateAllKeysEmptySchemaTenantsFromDatabaseSectionAlone(t *testing.T) {
+	cases := []struct {
+		name string
+		conf string
+		env  map[string]string
+	}{
+		{name: "conf_default_schema", conf: "flyway.defaultSchema=shared\n"},
+		{name: "conf_schemas_only", conf: "flyway.schemas=shared\n"},
+		{name: "conf_fixed_user", conf: "flyway.user=shared\n"},
+		{name: "inherited_env_default_schema", env: map[string]string{"FLYWAY_DEFAULT_SCHEMA": "shared"}},
+		{name: "inherited_env_user", env: map[string]string{"FLYWAY_USER": "shared", "FLYWAY_PASSWORD": testconsts.FakePassword("shared")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireShellStubs(t)
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			stub, runLog := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
+			base := makeBaseConfig(t, stub)
+			require.NoError(t, os.WriteFile(base.ConfigPath, []byte(tc.conf), 0o600))
+			cfgs := map[string]*config.DatabaseConfig{"t1": pgTenant("pg", 5432, "app", "", "u1"), "t2": pgTenant("pg", 5432, "app", "", "u2")}
+
+			res, err := MigrateAll(context.Background(), newFlywayMigratorForTest(t), &fakeLister{ids: []string{"t1", "t2"}},
+				newFakeConfigProvider(cfgs), ActionMigrate, MigrateAllOptions{BaseConfig: base, ContinueOnError: true})
+			require.NoError(t, err)
+			require.NoError(t, res.Verdict(), "both tenants are admitted")
+
+			runs, err := os.ReadFile(runLog)
+			require.NoError(t, err)
+			argv := strings.Split(strings.TrimSpace(string(runs)), "\n")
+			require.Len(t, argv, 2)
+			assert.Equal(t, argv[0], argv[1], "both runs name one URL and one conf")
+			assert.NotContains(t, argv[0], "-schemas=")
+			assert.NotContains(t, argv[0], "-defaultSchema=")
 		})
 	}
 }
@@ -1455,7 +1478,7 @@ func TestMigrateAllRefusesAnUnsupportedTenantType(t *testing.T) {
 						"t1": withType(pgTenant("db", 5432, "app", "", "u"), tc.dbType),
 						"t2": pgTenant("db", 5432, "other", "s", "u"),
 					}
-					res, runs := runFleetWith(t, fm, []string{"t1", "t2"}, cfgs, nil, action)
+					res, runs := runFleetWith(t, fm, []string{"t1", "t2"}, cfgs, nil, action, 1)
 					require.Len(t, res.Results, 2)
 					require.ErrorIs(t, res.Results[0].Err, ErrUnsupportedDatabaseType)
 					assert.Equal(t, saferender.PlainToken(tc.dbType), res.Results[0].Vendor)
@@ -1466,5 +1489,135 @@ func TestMigrateAllRefusesAnUnsupportedTenantType(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// withConnectionString returns a copy of db that also carries dsn.
+func withConnectionString(db *config.DatabaseConfig, dsn string) *config.DatabaseConfig {
+	out := *db
+	out.ConnectionString = dsn
+	return &out
+}
+
+// connectionStringTenant builds a tenant with a connection string and no discrete target.
+func connectionStringTenant(vendor, dsn, schema string) *config.DatabaseConfig {
+	return &config.DatabaseConfig{
+		Type: vendor, ConnectionString: dsn, Username: "dsn_user", Password: testconsts.FakePassword("dsn-user"),
+		PostgreSQL: config.PostgreSQLConfig{Schema: schema},
+	}
+}
+
+// assertConnectionStringRefusal asserts the refusal of tenantID and that it echoes nothing of db.
+func assertConnectionStringRefusal(t *testing.T, err error, tenantID string, db *config.DatabaseConfig) {
+	t.Helper()
+	require.ErrorIs(t, err, ErrConnectionStringTenant)
+	msg := err.Error()
+	assert.Contains(t, msg, fmt.Sprintf("tenant %q", tenantID))
+	assert.Contains(t, msg, "discrete database fields")
+	for _, leaked := range []string{db.ConnectionString, "dsn-host", "dsn_db", "://", db.Host, db.Username, db.Password} {
+		if leaked != "" {
+			assert.NotContains(t, msg, leaked)
+		}
+	}
+}
+
+func TestMigrateAllRefusesConnectionStringTenants(t *testing.T) {
+	const pgDSN1, pgDSN2 = "postgres://u:p@dsn-host-1:5432/dsn_db_1", "postgres://u:p@dsn-host-2:5432/dsn_db_2"
+	cases := []struct {
+		name     string
+		runner   string
+		t1, t2   *config.DatabaseConfig
+		identity *MigratorIdentity
+	}{
+		{name: "postgresql", t1: connectionStringTenant(config.PostgreSQL, pgDSN1, ""), t2: connectionStringTenant(config.PostgreSQL, pgDSN2, "")},
+		{name: "postgresql_distinct_schemas", t1: connectionStringTenant(config.PostgreSQL, pgDSN1, "s1"), t2: connectionStringTenant(config.PostgreSQL, pgDSN2, "s2")},
+		{
+			name: "oracle",
+			t1:   connectionStringTenant(config.Oracle, "oracle://u1:p@dsn-host-1:1521/DSN1", ""),
+			t2:   connectionStringTenant(config.Oracle, "oracle://u2:p@dsn-host-2:1521/DSN2", ""),
+		},
+		{name: "type_less_under_untyped_runner", t1: connectionStringTenant("", pgDSN1, ""), t2: connectionStringTenant("", pgDSN2, "")},
+		{name: "type_less_under_postgresql_runner", runner: config.PostgreSQL, t1: connectionStringTenant("", pgDSN1, ""), t2: connectionStringTenant("", pgDSN2, "")},
+		{
+			name: "beside_complete_discrete_fields",
+			t1:   withConnectionString(pgTenant("discrete-1.internal", 5432, "app", "s1", "u1_runtime"), pgDSN1),
+			t2:   withConnectionString(pgTenant("discrete-2.internal", 5432, "app", "s2", "u2_runtime"), pgDSN2),
+		},
+		{name: "deliverable_identity", t1: connectionStringTenant(config.PostgreSQL, pgDSN1, ""), t2: connectionStringTenant(config.PostgreSQL, pgDSN2, ""), identity: sharedMigrator},
+	}
+	for _, tc := range cases {
+		for _, action := range []Action{ActionMigrate, ActionValidate, ActionInfo} {
+			for _, parallelism := range []int{1, 2} {
+				t.Run(fmt.Sprintf("%s_%s_parallelism_%d", tc.name, action, parallelism), func(t *testing.T) {
+					cfgs := map[string]*config.DatabaseConfig{"t1": tc.t1, "t2": tc.t2}
+					res, runs := runFleetWith(t, newFlywayMigratorForVendor(t, tc.runner), []string{"t1", "t2"}, cfgs, tc.identity, action, parallelism)
+					require.Len(t, res.Results, 2)
+					for _, r := range res.Results {
+						assertConnectionStringRefusal(t, r.Err, r.TenantID, cfgs[r.TenantID])
+						assert.Equal(t, cmp.Or(cfgs[r.TenantID].Type, tc.runner), r.Vendor)
+					}
+					assert.Zero(t, runs, "no Flyway process starts")
+					require.ErrorIs(t, res.Verdict(), ErrFleetSplit)
+				})
+			}
+		}
+	}
+}
+
+// A string that repeats a sibling's own target is refused before the claim, so it neither takes
+// the target nor hides behind ErrDuplicateMigrationTarget.
+func TestMigrateAllRunsDiscreteTenantsBesideConnectionStringTenants(t *testing.T) {
+	discrete := pgTenant("db", 5432, "app", "s", "u")
+	refused := withConnectionString(discrete, "postgres://dsn-host:5432/dsn_db")
+	cfgs := map[string]*config.DatabaseConfig{
+		"t1": refused, "t2": discrete, "t3": connectionStringTenant(config.PostgreSQL, "postgres://dsn-host:5432/dsn_db", ""),
+		"t4": pgTenant("db", 5432, "app", "other", "u"),
+	}
+	res, runs := runDuplicateTargetFleet(t, []string{"t1", "t2", "t3", "t4"}, cfgs, nil, ActionMigrate)
+	require.Len(t, res.Results, 4)
+	require.ErrorIs(t, res.Results[0].Err, ErrConnectionStringTenant)
+	require.NoError(t, res.Results[1].Err)
+	require.ErrorIs(t, res.Results[2].Err, ErrConnectionStringTenant)
+	require.NoError(t, res.Results[3].Err)
+	assert.Equal(t, 2, runs)
+	require.ErrorIs(t, res.Verdict(), ErrFleetSplit)
+}
+
+func TestMigrateAllFailFastReturnsTheConnectionStringRefusal(t *testing.T) {
+	requireShellStubs(t)
+	stub, runLog := createCommandCapturingStub(t, minimalMigrateSuccessJSON)
+	res, err := MigrateAll(context.Background(), newFlywayMigratorForTest(t), &fakeLister{ids: []string{"t1", "t2"}},
+		newFakeConfigProvider(map[string]*config.DatabaseConfig{
+			"t1": connectionStringTenant(config.PostgreSQL, "postgres://dsn-host:5432/dsn_db", ""), "t2": pgTenant("db", 5432, "app", "s", "u"),
+		}), ActionMigrate, MigrateAllOptions{BaseConfig: makeBaseConfig(t, stub)})
+	require.ErrorIs(t, err, ErrConnectionStringTenant)
+	assert.Equal(t, []string{"t2"}, res.NeverDispatched)
+	assert.Zero(t, flywayRuns(t, runLog))
+	require.ErrorIs(t, res.Verdict(), ErrFleetSplit)
+}
+
+func TestMigrateAllConnectionStringRefusalPrecedence(t *testing.T) {
+	const dsn = "postgres://dsn-host:5432/dsn_db"
+	cases := []struct {
+		name     string
+		tenant   *config.DatabaseConfig
+		identity *MigratorIdentity
+		want     error
+	}{
+		{name: "undeliverable_identity_first", tenant: connectionStringTenant("mysql", dsn, ""), identity: sharedMigrator, want: ErrMigratorIdentityUndeliverable},
+		{name: "unsupported_type_first", tenant: connectionStringTenant("postgres", dsn, ""), want: ErrUnsupportedDatabaseType},
+		{name: "before_tls_beside_a_connection_string", tenant: dsnConfigWithTLS(func(c *config.DatabaseConfig) { c.TLS.Mode = "require" }), want: ErrConnectionStringTenant},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, runs := runDuplicateTargetFleet(t, []string{"t1"}, map[string]*config.DatabaseConfig{"t1": tc.tenant}, tc.identity, ActionMigrate)
+			require.ErrorIs(t, res.Results[0].Err, tc.want)
+			for _, other := range []error{ErrMigratorIdentityUndeliverable, ErrUnsupportedDatabaseType, ErrConnectionStringTenant, ErrMigrationTLSWithConnectionString} {
+				if !errors.Is(tc.want, other) {
+					require.NotErrorIs(t, res.Results[0].Err, other)
+				}
+			}
+			assert.Zero(t, runs)
+		})
 	}
 }

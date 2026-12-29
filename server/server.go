@@ -860,8 +860,10 @@ func applyServerTimeouts(srv *http.Server, t config.TimeoutConfig) {
 // accepting at once and each gets the whole deadline. The probe listener stops last, after both
 // and whatever the application drain returned, so /ready answers 503 rather than refusing
 // connections throughout (ADR-120); it gets its own budget, detached from ctx. A side listener
-// that overruns is closed with a WARN, and that alone is not an error. No goroutine Shutdown
-// starts outlives it.
+// that overruns is closed with a WARN, and that alone is not an error. Upgraded connections
+// (AddUpgrade) drain within ctx beside the application listener, because net/http no longer
+// tracks them; one that does not finish in time is an error. No goroutine Shutdown starts
+// outlives it.
 func (s *Server) Shutdown(ctx context.Context) error {
 	sides := s.sideListeners()
 	serving := make([]*sideServer, len(sides))
@@ -882,8 +884,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			wg.Go(func() { sideErrs[i] = s.stopSideListener(ctx, l, serving[i]) })
 		}
 	}
+	var hubErr error
+	wg.Go(func() { hubErr = s.admission.drainHub(ctx) })
 	err := drainApplication(ctx, srv)
 	wg.Wait()
+	if hubErr != nil {
+		err = goerrors.Join(err, hubErr)
+	}
 	for i := len(sides) - 1; i >= 0; i-- {
 		if !sides[i].drainsWithCaller() {
 			sideErrs[i] = s.stopSideListener(ctx, sides[i], serving[i])

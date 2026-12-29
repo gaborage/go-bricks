@@ -170,6 +170,9 @@ is built ([ADR-183](adr_183_unsupported_migration_type_refused.md)):
 | empty | `postgresql` or `oracle` | runs typed with the runner's vendor, as a tenant typed that way does |
 | empty | empty or unsupported | under `MigrateAll` with a `MigratorIdentity`, refused with `ErrMigratorIdentityUndeliverable`; otherwise not refused: runs with no `-url`, no `DB_*`/`ORACLE_*`, no schema args and no `WithSharedMigrator` guard, against the conf `Config.ConfigPath` names (by default `flyway/flyway-unknown.conf`) |
 
+A tenant the table lets run is still refused by `MigrateAll` when it carries a
+`connectionstring` (see [Connection-string tenants](#connection-string-tenants)).
+
 The [`MigratorIdentity`](#migrator-identity) refusal is checked before the type,
 so it wins wherever both apply. The runner's own config, run by `Migrate`,
 `Validate`, `Info` or `RunMigrationsAtStartup`, follows the same table with its
@@ -190,6 +193,99 @@ supported` refusal of `database.type`, `cache.type`, `log.level`, `source.type`,
 ([ADR-159](adr_159_one_credential_url_posture.md), amended). The rule is not a
 secret detector: a secret that fits the alphabet is echoed.
 
+### Connection-string tenants
+
+`MigrateAll` refuses every tenant whose resolved config has a non-empty
+`connectionstring`, for `migrate`, `validate` and `info`, before any Flyway process
+starts ([ADR-204](adr_204_connection_string_tenant_refused.md)). The framework does
+not parse the string, so Flyway would migrate the database the conf's `flyway.url`
+names and report success for a tenant whose own database it never reached. The rule
+holds for PostgreSQL, Oracle and a type-less tenant, with or without
+`postgresql.schema`, and when discrete fields are set beside the string.
+
+The tenant's `TenantResult.Err` wraps `migration.ErrConnectionStringTenant` and names
+only the tenant ID. It is checked after the `MigratorIdentity` and unsupported-type
+refusals and before [Duplicate targets](#duplicate-targets), and it counts as
+dispatched and failed: fail-fast stops there, `ContinueOnError` runs the rest, and
+`res.Verdict()` is `ErrFleetSplit`. Direct `MigrateFor`/`ValidateFor`/`InfoFor` calls
+and `quiesce` still accept a string.
+
+Give such a tenant discrete fields, and carry over everything the string says:
+
+- Set `type`. The runtime can infer it from the string; `MigrateAll` cannot, and a
+  type-less tenant under an untyped runner runs against the conf's target
+  ([Database type](#database-type)).
+- Move the string's `sslmode` and `sslrootcert` to `tls.mode` and `tls.ca`. A
+  PostgreSQL tenant with discrete fields gets the framework-built `-url=`, which
+  outranks the conf's `flyway.url` and any `sslmode` in it, so a tenant with no
+  `tls.mode` migrates under the driver's `prefer`.
+- Give `username` and `password` too, unless a [`MigratorIdentity`](#migrator-identity)
+  supplies them: a string usually holds them itself. A tenant secret needs a non-empty
+  `username` even then, because the secrets provider refuses the secret before the
+  identity is applied.
+- A string whose TLS the framework-built URL refuses (a client certificate, a CA without
+  `verify-ca` or `verify-full`, or `sslrootcert=system`; see
+  [ADR-085](adr_085_framework_owned_flyway_url.md)) has no fleet path, `go-bricks-migrate`
+  included. Migrate that tenant with a direct `MigrateFor` and a conf of its own, whose
+  `flyway.url` names the tenant's database and carries those settings, and leave the tenant
+  out of the fleet's list, where it would fail every run.
+- For Oracle the conf still owns the URL. The fields reach Flyway only as `ORACLE_*`
+  variables, so the conf must take its URL, user and password from them, as the one
+  under [Duplicate targets](#duplicate-targets) does. A conf with a fixed
+  `flyway.url` still sends every tenant to one database, unrefused.
+
+When the service itself needs the string at runtime, hand the migration its fields
+through a provider that returns a copy with the string cleared. This one is for
+PostgreSQL tenants and refuses another vendor's: for Oracle, set `config.Oracle` and
+the Oracle fields, under a conf that reads them as above. It takes a type-less tenant
+for PostgreSQL, so set the type of an Oracle one first. It leaves the credentials
+unchecked, because a `MigratorIdentity` overlays them after the provider returns; without
+one, have `target` refuse a tenant whose username or password is empty.
+
+```go
+// migrationTarget is what the connection string would have said.
+type migrationTarget struct {
+    Host, Database     string
+    Port               int
+    Username, Password string
+    TLS                config.TLSConfig
+}
+
+type migrationFieldsProvider struct {
+    inner  database.DBConfigProvider
+    target func(tenantID string) (migrationTarget, error)
+}
+
+func (p migrationFieldsProvider) DBConfig(ctx context.Context, tenantID string) (*config.DatabaseConfig, error) {
+    cfg, err := p.inner.DBConfig(ctx, tenantID)
+    if err != nil {
+        return nil, err
+    }
+    if cfg == nil {
+        return nil, database.ErrNoDatabaseConfig
+    }
+    if cfg.ConnectionString == "" {
+        return cfg, nil
+    }
+    if cfg.Type != "" && cfg.Type != config.PostgreSQL {
+        return nil, fmt.Errorf("tenant %q: not a PostgreSQL tenant", tenantID)
+    }
+    target, err := p.target(tenantID)
+    if err != nil {
+        return nil, err
+    }
+    if target.Host == "" || target.Database == "" || target.TLS.Mode == "" {
+        return nil, fmt.Errorf("tenant %q: incomplete migration target", tenantID)
+    }
+    out := *cfg // copy: the inner provider may cache its document
+    out.ConnectionString = ""
+    out.Type = config.PostgreSQL // never inferred once the string is gone
+    out.Host, out.Port, out.Database, out.TLS = target.Host, target.Port, target.Database, target.TLS
+    out.Username, out.Password = target.Username, target.Password
+    return &out, nil
+}
+```
+
 ## Migrator identity
 
 `MigrateAllOptions.MigratorIdentity` makes Flyway connect as one shared migrator
@@ -204,7 +300,8 @@ runs, since the overlay could not reach it: its `TenantResult.Err` wraps
 quoted type; set the tenant's `type` to `postgresql` or `oracle`
 ([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)). On
 `go-bricks-migrate`, whose runner is untyped, that covers a type-less tenant, an
-untyped `connectionstring` with an unrecognized scheme and a non-canonical type
+untyped `connectionstring` with an unrecognized scheme (one with a recognized scheme gets
+[its own refusal](#connection-string-tenants)) and a non-canonical type
 (`postgres`), and the run exits `1` once its routine go-bricks pin bump lands.
 An empty username or password, a password shorter than
 `config.MinDatabasePasswordLength` (too short to redact from Flyway output), or a
@@ -256,8 +353,13 @@ targeting a schema is the whole wiring — add a `postgresql` block to the secre
 }
 ```
 
-An empty schema keeps legacy behavior unchanged **by default** — the conf file
-or the connection's `search_path` decides where migrations land. A migrator
+An empty schema keeps legacy behavior unchanged **by default**: Flyway's own
+settings decide where migrations land. `flyway.defaultSchema` wins when set,
+otherwise the first entry of `flyway.schemas`, otherwise the connection's
+`search_path`. Each setting is resolved on its own, its environment variable
+(`FLYWAY_DEFAULT_SCHEMA`, `FLYWAY_SCHEMAS`) overriding its conf value, so a
+conf-owned `flyway.defaultSchema` still beats `FLYWAY_SCHEMAS`. The
+[duplicate-target check](#duplicate-targets) sees neither setting. A migrator
 shared across tenants has no role-level `search_path` to fall back on (see
 [Shared and out-of-band migrators](migration_roles.md#shared-and-out-of-band-migrators)),
 so build that runner with `migration.NewFlywayMigrator(cfg, log).WithSharedMigrator()`:
@@ -311,12 +413,12 @@ tenant IDs (`tenant "t2" resolves to the same migration target as tenant "t1"`,
 or `tenant "t1" is listed more than once`), never the host, username or
 password.
 
-The key is read from the effective config, after the `MigratorIdentity`
-overlay:
+The key is computed from the tenant's effective database section alone, after the
+`MigratorIdentity` overlay, and equals Flyway's target exactly when Flyway takes
+every target part from that section:
 
-- **PostgreSQL with a framework-built URL** (discrete host and database, no
-  `connectionstring`): host, port, database and `postgresql.schema`; with the
-  schema empty, host, port, database and the effective username, because the
+- **PostgreSQL with a framework-built URL** (discrete host and database): host,
+  port, database and `postgresql.schema`; with the schema empty, host, port, database and the effective username, because the
   connecting role's `search_path` then picks the schema. Distinct per-tenant
   migrator roles in one database therefore keep passing.
 - **Oracle:** host, port, PDB and the effective username.
@@ -324,26 +426,39 @@ overlay:
 The host compares lowercased and without IPv6 brackets, a PostgreSQL port of 0
 equals 5432, and database, schema and username compare byte-exact.
 
-Blind spots: a conf-owned target (a `connectionstring`, or no host or database)
-and a tenant whose vendor resolves to neither are not keyed, even when the same
+Blind spots: a conf-owned target (no host or database) and a tenant whose
+vendor resolves to neither are not keyed, even when the same
 tenant ID is listed twice, since the claim is per target. Being unkeyed exempts
 a tenant from this check only: whether it runs at all is decided by its type
-([Database type](#database-type)) and the overlay
-([Migrator identity](#migrator-identity)). Also missed: DNS aliases (a CNAME, or
+([Database type](#database-type)), the overlay
+([Migrator identity](#migrator-identity)) and whether it carries a
+[`connectionstring`](#connection-string-tenants). Also missed: DNS aliases (a CNAME, or
 an IP against a name), an Oracle port of 0 against 1521, Oracle's
 case-insensitive unquoted user and service names (`app` against `APP`), distinct
 PostgreSQL roles with no role-level `search_path` (all land in `public`), and two
 separate `MigrateAll` calls, which rely on Flyway's own lock. A type-less tenant
 under a runner typed `postgresql` or `oracle` runs typed with the runner's vendor
 ([ADR-149](adr_149_typeless_tenant_runs_with_runner_vendor.md)) and is keyed as
-a typed tenant is. An Oracle target is conf-owned, and the key reads only
-`database.*`: tenants keyed apart still migrate one target, unrefused, when the
-conf fixes `flyway.url` or `flyway.user` or interpolates only some `ORACLE_*`
-variables, when an inherited `FLYWAY_URL` or `FLYWAY_USER` overrides the conf,
-or when the conf or the environment sets `flyway.schemas` or
-`flyway.defaultSchema`. Tenants that share a key always share the target, so the
-Oracle key can only miss a collision, never invent one. In the shared-migrator
-empty-schema case the first tenant is a false green too, and only
+a typed tenant is.
+
+Tenants keyed apart also migrate one target, unrefused, when the conf or the
+inherited environment supplies a part of it:
+
+- **PostgreSQL with an empty `postgresql.schema`:** the conf or the environment
+  sets `flyway.schemas` or `flyway.defaultSchema` (`FLYWAY_SCHEMAS`,
+  `FLYWAY_DEFAULT_SCHEMA`), the conf fixes `flyway.user`, or the parent sets
+  `FLYWAY_USER` (observed only with `FLYWAY_PASSWORD` set too). An explicit
+  `postgresql.schema` reaches Flyway's arguments, which outrank both, so set it on
+  every tenant sharing a host, port and database, in its config or a
+  [provider decorator](#decorating-the-config-provider), or arm
+  [`WithSharedMigrator`](#schema-targeting-postgresql) to refuse a tenant without it.
+- **Oracle**, whose target is conf-owned: the conf fixes `flyway.url` or
+  `flyway.user` or interpolates only some `ORACLE_*` variables, an inherited
+  `FLYWAY_URL` or `FLYWAY_USER` overrides the conf, or either sets one of the same
+  two schema settings. Oracle tenants that share a key always share the target, so
+  that key can only miss a collision, never invent one.
+
+In the shared-migrator empty-schema case the first tenant is a false green too, and only
 [`WithSharedMigrator`](#schema-targeting-postgresql) catches it. A tenant that
 claims a target and then fails its own run still holds the claim.
 
@@ -748,8 +863,10 @@ go through it: resolve a single-database `MigrateFor` target through the same
 wrapper. The example judges `Host` only where Flyway targets it — a PostgreSQL
 config with discrete fields, whose framework-built `-url=` outranks the conf
 ([ADR-085](adr_085_framework_owned_flyway_url.md)) — and refuses every other
-shape. For Oracle or a `connectionstring` config the conf's `flyway.url` sets the
-target, so a guard that admits them must validate that URL instead.
+shape. For Oracle the conf's `flyway.url` sets the target, so a guard that admits it
+must validate that URL instead. `MigrateAll` itself refuses a tenant that still has a
+`connectionstring` ([Connection-string tenants](#connection-string-tenants)); the
+example's own check also covers a `MigrateFor` resolved through it.
 
 What a decorator can do:
 

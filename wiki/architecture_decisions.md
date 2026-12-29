@@ -1317,7 +1317,7 @@ normalization agree.
 
 ### [ADR-062: Fail Closed on `database.tls` Misconfiguration (Mode Allowlist + Material/Mode Coherence)](adr_062_database_tls_fail_closed.md)
 
-**Date:** 2026-08-14 (amended 2026-11-10, #2310; 2026-11-12, #2376) | **Status:** Accepted
+**Date:** 2026-08-14 (amended 2026-11-10, #2310; 2026-11-12, #2376; 2026-12-29, #2393) | **Status:** Accepted
 
 `database.tls` reached pgx unvalidated apart from the cert/key pairing check, so five shapes booted
 green while doing something other than what was configured: `disable`/`allow`/`prefer`/unset plus
@@ -2353,7 +2353,7 @@ Amended 2026-10-17 (#2010): each App binds its own seal runtime (facts and instr
 `*messaging.Declarations` it builds, so a second App's `Run`, successful or failed, re-aims no
 handle of another App, and a seal-tagged declaration on a Declarations no App bound fails
 `Validate` with the not-configured error. A module's `Init` writing `ModuleDeps` or the shared
-config stays open, tracked in #2146; a pull `go:linkname` is below the bar. See
+config is refused by [ADR-205](adr_205_shared_deps_write_refusal.md), within the limits it lists; a pull `go:linkname` is below the bar. See
 [migrations.md](migrations.md) `[C73.2]`.
 
 **Key Benefits:** the blank import of `messaging/sealed` is the only codec, and no exported
@@ -2413,7 +2413,7 @@ messages silently in every tenant.
 
 ### [ADR-143: A Fleet Run Refuses a Tenant Whose Migration Target Another Tenant Claimed](adr_143_duplicate_migration_target_refusal.md)
 
-**Date:** 2026-10-04 | **Status:** Accepted | **Breaking:** a `MigrateAll` run in which two tenants resolve to one migration target now ends `ErrFleetSplit` instead of clean
+**Date:** 2026-10-04 (amended 2026-10-17, ADR-149; 2026-12-29, ADR-204) | **Status:** Accepted | **Breaking:** a `MigrateAll` run in which two tenants resolve to one migration target now ends `ErrFleetSplit` instead of clean
 
 Two tenants on one target both reported success: the second found the shared history at head,
 a false green. Each `MigrateAll` call now keeps a mutex-guarded claim set; a tenant whose
@@ -2524,7 +2524,7 @@ fails at `ToSQL()` instead of reaching the database.
 
 ### [ADR-149: A Type-less Tenant Runs With the Runner's Vendor, and an Undeliverable Migrator Identity Is Refused](adr_149_typeless_tenant_runs_with_runner_vendor.md)
 
-**Date:** 2026-10-17 (amended 2026-12-10, ADR-183) | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
+**Date:** 2026-10-17 (amended 2026-12-10, ADR-183; 2026-12-29, ADR-204) | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
 
 The Flyway run path resolved a type-less tenant's vendor from the runner for the URL, schema
 args, conf and duplicate-target key, but the environment builder switched on the tenant's raw
@@ -3503,7 +3503,7 @@ unfiltered statement.
 
 ### [ADR-201: The AMQP Client Alone Paces a Channel Re-open](adr_201_channel_reopen_pacing.md)
 
-**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
+**Date:** 2026-12-23 (amended 2026-12-29, #2611) | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
 
 An exchange another service owns that disappeared at runtime made each redeclare pass close the
 registry client's channel with a 404, and the client re-opened it at once, about 1,600 times a
@@ -3521,7 +3521,7 @@ is still restored without a restart once the exchange is back.
 
 ### [ADR-202: Consumer Setup Excludes Per Key, Not Per Manager](adr_202_per_key_consumer_setup.md)
 
-**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** no compile break; one silent-behavior atom
+**Date:** 2026-12-23 (amended 2026-12-29, #2612) | **Status:** Accepted | **Breaking:** no compile break; two silent-behavior atoms
 
 `messaging.Manager` held its manager-wide consumer lock through a key's whole first setup, up to 45s
 or more against a slow broker, and every other tenant's first setup, the consumer stats, the
@@ -3530,11 +3530,46 @@ maps. Singleflight, already keyed per key, is the setup exclusion; closed is che
 entry and its declaration hash are installed; and a setup in flight is registered with the manager,
 so `StopConsumers` and `Close` cancel it and join it within their 5s window. A setup that finds the
 manager closed rolls itself back and returns `ErrManagerClosed`. First setups of different keys now
-overlap, so a custom client factory or resource source is called concurrently. See
-[migrations.md](migrations.md) `[C76.10]`.
+overlap, so a custom client factory or resource source is called concurrently. A stop also holds for
+a key set up after it: its topology is declared and it is installed stopped. See
+[migrations.md](migrations.md) `[C76.10]` and `[C77.4]`.
 
 **Key Benefits:** one tenant's slow broker delays that tenant alone, and a stop is bounded even when
 it lands during a setup.
+
+---
+
+### [ADR-204: A Fleet Run Refuses a Tenant Configured With a Connection String](adr_204_connection_string_tenant_refused.md)
+
+**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** `MigrateAll` refuses a tenant with a non-empty `database.connectionstring` before Flyway runs, where it migrated the conf's target and reported success; `go-bricks-migrate` does too once its go-bricks pin includes this
+
+The framework does not parse a connection string, so nothing about the database it names reaches
+Flyway: two tenants with different strings got one identical run each, both succeeded, and the
+second tenant's database was never migrated. `MigrateAll` now refuses such a tenant for migrate,
+validate and info with `migration.ErrConnectionStringTenant`, whatever its type, schema or discrete
+fields, after the undeliverable-identity and unsupported-type refusals. `MigrateFor` and the other
+single-configuration verbs, and the CLI's `quiesce`, still accept a string. Amends ADR-085, ADR-143
+and ADR-149. See [migrations.md](migrations.md) `[C77.2]`.
+
+**Key Benefits:** a clean fleet verdict no longer covers a database Flyway never reached.
+
+---
+
+### [ADR-205: Startup Refuses a Module That Writes to the Shared Dependencies](adr_205_shared_deps_write_refusal.md)
+
+**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** a module that assigns a `ModuleDeps` field or writes through `deps.Config` during startup now stops it, where every later module and framework read saw the write
+
+One `*ModuleDeps` and one `*config.Config` go to every module, so a module could swap the key store,
+rewrite the keys the keystore module loads, re-aim a token verifier or a connection, or silence the
+metrics, by accident or not. The registry now compares both after each startup callback of a
+module (once for all of them after `DeclareStreams`) and at the start and end of runtime
+preparation: every config section by fingerprint, its
+loaded source by identity, every field but the four resolver funcs by identity or value. A difference
+is refused with an error naming the field or section and, where known, the module, never a value. It does not contain
+malicious code. Closes the path ADR-139 left open. See [migrations.md](migrations.md) `[C77.3]`.
+
+**Key Benefits:** what a module is configured with is what the deployment configured, or the service
+does not start.
 
 ---
 
@@ -3863,7 +3898,7 @@ key material is caught by shape where no name needle could match.
 
 ### [ADR-085: The Framework Owns the PostgreSQL Flyway JDBC URL](adr_085_framework_owned_flyway_url.md)
 
-**Date:** 2026-08-24 | **Status:** Accepted | **Breaking:** `flyway.url` in a conf is outranked for PG discrete-field configs; PG mTLS migrations refused
+**Date:** 2026-08-24 (amended 2026-12-29, ADR-204) | **Status:** Accepted | **Breaking:** `flyway.url` in a conf is outranked for PG discrete-field configs; PG mTLS migrations refused
 
 `database.tls` reached Flyway only as `DB_SSL*` environment variables that the operator's
 `flyway.conf` may or may not have interpolated into its own JDBC URL — so a conf naming no
@@ -3879,7 +3914,9 @@ connecting without the client certificate, because the framework does not forwar
 `sslcert`/`sslkey` — the limit is ours, not a pgjdbc format rule. Oracle and TLS-free
 `connectionstring` configs keep the conf-owned URL; a `connectionstring` carrying
 `database.tls.*` fails on `ErrMigrationTLSWithConnectionString`, since the migrator cannot
-assume the per-tenant config passed `config.Validate`.
+assume the per-tenant config passed `config.Validate`. In a `MigrateAll` run every
+`connectionstring` tenant is refused before that, on `ErrConnectionStringTenant` (ADR-204), or on
+an unsupported type or an undeliverable `MigratorIdentity`, which are checked first.
 
 **Key Benefits:** a `database.tls` setting that is a guarantee rather than an advisory, one
 source of truth for the migration target, and `ApplicationName` without a per-conf hand-edit.
@@ -4377,9 +4414,25 @@ turns any of this off. The inbound counterpart is ADR-167. See [migrations.md](m
 its trace backend or its error reporters through the client, and a peer can no longer write
 into the client's error text through a redirect.
 
+---
+
+### [ADR-203: WebSocket Routes Run by the Framework](adr_203_websocket_routes.md)
+
+**Date:** 2026-12-26 | **Status:** Accepted
+
+`websocket.Handle` registers a GET route that upgrades to a WebSocket. The framework runs the
+connection and calls the module's `Session` one call at a time, each call with its own deadline,
+trace and leases, all released before anything is sent. An error keeps the connection open and the
+next poll is the retry. `Server.Shutdown` now drains upgraded connections, spreading their closes
+over half its budget, and gzip leaves WebSocket handshakes alone. Bounds sit under `websocket.*`.
+See [websocket.md](websocket.md).
+
+**Key Benefits:** a slow or dead client never holds a tenant database, a deploy does not bring
+every client back at once, and a module's session is tested as two plain functions.
+
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-202) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-205) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 
