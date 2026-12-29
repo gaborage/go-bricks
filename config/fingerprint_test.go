@@ -159,6 +159,18 @@ func TestSectionFingerprintsOfANilConfig(t *testing.T) {
 	assert.Empty(t, fingerprintsOf(t, cfg))
 }
 
+func TestSameSource(t *testing.T) {
+	loaded := &Config{src: newConfigSource()}
+	copied := *loaded
+	var none *Config
+	assert.True(t, loaded.SameSource(&copied))
+	assert.False(t, loaded.SameSource(&Config{src: newConfigSource()}))
+	assert.False(t, loaded.SameSource(&Config{}))
+	assert.False(t, loaded.SameSource(nil))
+	assert.False(t, none.SameSource(loaded))
+	assert.True(t, none.SameSource(nil))
+}
+
 func TestFingerprintSectionErrorNamesTheSectionAndNoValue(t *testing.T) {
 	_, err := fingerprintSection("server", math.NaN())
 	require.EqualError(t, err, `config: section "server" holds a value that cannot be fingerprinted`)
@@ -210,7 +222,7 @@ func structFingerprintGaps(typ reflect.Type, path string, seen map[reflect.Type]
 		}
 		switch {
 		case at == "Config.src":
-			continue // no exported API writes it, and its getters return copies
+			continue // no exported API writes it, its getters return copies, and SameSource sees it replaced
 		case !field.IsExported():
 			gaps = append(gaps, at+": unexported")
 		case field.Anonymous:

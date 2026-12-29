@@ -29,6 +29,9 @@ type ModuleRegistry struct {
 	// globalMiddlewareSources are the GlobalMiddleware implementers of the last
 	// CollectGlobalMiddleware, in registration order.
 	globalMiddlewareSources []globalMiddlewareSource
+	// baseline is what the modules were handed, taken before the first Init and updated only
+	// with the registry's own wiring. Nil until a module registers.
+	baseline *depsBaseline
 }
 
 // NewModuleRegistry creates a new module registry with the given dependencies.
@@ -51,6 +54,10 @@ func NewModuleRegistry(deps *ModuleDeps) *ModuleRegistry {
 // or KeyStoreProvider are automatically wired into the corresponding ModuleDeps fields
 // (Scheduler, Outbox, Inbox, KeyStore) so subsequent modules can use them.
 //
+// It also returns an error when a ModuleDeps field or the shared Config changed since the last
+// registration, which names the module, and the field or config section (ADR-205). Init has
+// succeeded by then, so a caller that carries on must call that module's Shutdown itself.
+//
 // IMPORTANT: Duplicate module errors are unrecoverable and must be handled with log.Fatal().
 func (r *ModuleRegistry) Register(module Module) error {
 	moduleName := module.Name()
@@ -71,7 +78,17 @@ func (r *ModuleRegistry) Register(module Module) error {
 		return err
 	}
 
+	if r.baseline == nil {
+		baseline, err := newDepsBaseline(r.deps)
+		if err != nil {
+			return err
+		}
+		r.baseline = baseline
+	}
 	if err := module.Init(r.deps); err != nil {
+		return err
+	}
+	if err := r.baseline.check(r.deps, fmt.Sprintf("after Init of module %q", moduleName)); err != nil {
 		return err
 	}
 
@@ -79,6 +96,7 @@ func (r *ModuleRegistry) Register(module Module) error {
 	// make it available to other modules via deps.Scheduler
 	if jobRegistrar, ok := module.(JobRegistrar); ok {
 		r.deps.Scheduler = jobRegistrar
+		r.baseline.deps.Scheduler = r.deps.Scheduler
 		r.logger.Info().
 			Str("module", moduleName).
 			Msg("Scheduler module registered - available to other modules via deps.Scheduler")
@@ -88,6 +106,7 @@ func (r *ModuleRegistry) Register(module Module) error {
 	// make it available to other modules via deps.Outbox
 	if outboxProvider, ok := module.(OutboxProvider); ok {
 		r.deps.Outbox = outboxProvider.OutboxPublisher()
+		r.baseline.deps.Outbox = r.deps.Outbox
 		r.logger.Info().
 			Str("module", moduleName).
 			Msg("Outbox module registered - available to other modules via deps.Outbox")
@@ -97,6 +116,7 @@ func (r *ModuleRegistry) Register(module Module) error {
 	// make it available to other modules via deps.Inbox
 	if inboxProvider, ok := module.(InboxProvider); ok {
 		r.deps.Inbox = inboxProvider.InboxProcessor()
+		r.baseline.deps.Inbox = r.deps.Inbox
 		r.logger.Info().
 			Str("module", moduleName).
 			Msg("Inbox module registered - available to other modules via deps.Inbox")
@@ -112,6 +132,7 @@ func (r *ModuleRegistry) Register(module Module) error {
 			)
 		}
 		r.deps.KeyStore = ksProvider.KeyStore()
+		r.baseline.deps.KeyStore = r.deps.KeyStore
 		r.logger.Info().
 			Str("module", moduleName).
 			Msg("KeyStore module registered - available to other modules via deps.KeyStore")
