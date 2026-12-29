@@ -225,7 +225,8 @@ Give such a tenant discrete fields, and carry over everything the string says:
   `verify-ca` or `verify-full`, or `sslrootcert=system`; see
   [ADR-085](adr_085_framework_owned_flyway_url.md)) has no fleet path, `go-bricks-migrate`
   included. Migrate that tenant with a direct `MigrateFor` and a conf of its own, whose
-  `flyway.url` names the tenant's database and carries those settings.
+  `flyway.url` names the tenant's database and carries those settings, and leave the tenant
+  out of the fleet's list, where it would fail every run.
 - For Oracle the conf still owns the URL. The fields reach Flyway only as `ORACLE_*`
   variables, so the conf must take its URL, user and password from them, as the one
   under [Duplicate targets](#duplicate-targets) does. A conf with a fixed
