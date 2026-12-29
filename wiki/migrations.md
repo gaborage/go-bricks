@@ -19949,7 +19949,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   Also read `PGSSLMODE` and `PGSSLROOTCERT` in each runtime environment, look for
   `~/.postgresql/root.crt` there, and read each server's version with `SHOW server_version`. Where a
   `DBConfigProvider` resolves tenant databases from an external store, or a `connectionstring` comes
-  from a secret or a variable, read those values too, for `verify-ca` and for
+  from a secret, a variable or a configuration file the deployment supplies, read those values too, for `verify-ca` and for
   `default_query_exec_mode=simple_protocol`: the repository does not show them.
 - gate: match = any of: (a) a PostgreSQL connection whose effective sslmode is `verify-ca` has no CA
   from `database.tls.ca`, `sslrootcert`, `PGSSLROOTCERT` or `~/.postgresql/root.crt`; (b) a
@@ -19998,8 +19998,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   ```
 
   An indented hit counts only when the key is at the root of the configuration `config.Load` reads, not
-  nested in another section such as `custom`. Also read the runtime environment
-  (`env | grep '^WEBSOCKET_'`), which the repository does not show.
+  nested in another section such as `custom`. Also read what the repository does not show: the runtime
+  environment (`env | grep '^WEBSOCKET_'`), and any `config.yaml`, `config.yml` or
+  `config.<APP_ENV>.yaml`/`.yml` the deployment puts in the working directory.
 - gate: match = the service keeps settings of its own under a top-level `websocket` key, or reads
   one. no-match = it has none, or only the keys `websocket.Handle` documents.
 - scope: `config.Load`, whether or not the service serves WebSocket routes. The framework's keys are
