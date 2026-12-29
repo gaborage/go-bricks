@@ -41,6 +41,7 @@ var pgSSLEnvKeys = []pgSSLEnvKey{
 }
 
 const (
+	pgEnvService     = "PGSERVICE"
 	pgEnvSSLRootCert = "PGSSLROOTCERT"
 	pgEnvSSLCert     = "PGSSLCERT"
 	pgEnvSSLKey      = "PGSSLKEY"
