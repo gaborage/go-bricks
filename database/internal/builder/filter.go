@@ -213,13 +213,13 @@ func (ff *FilterFactory) JSONContains(column string, value any) dbtypes.Filter {
 // Null creates an IS NULL filter.
 // Column names are automatically quoted according to database vendor rules.
 func (ff *FilterFactory) Null(column string) dbtypes.Filter {
-	return nullPredicate(ff.qb, column, false, wrapFilter)
+	return nullPredicate(ff.qb, column, opEqual, wrapFilter)
 }
 
 // NotNull creates an IS NOT NULL filter.
 // Column names are automatically quoted according to database vendor rules.
 func (ff *FilterFactory) NotNull(column string) dbtypes.Filter {
-	return nullPredicate(ff.qb, column, true, wrapFilter)
+	return nullPredicate(ff.qb, column, opNotEqual, wrapFilter)
 }
 
 // Between creates a BETWEEN filter (column BETWEEN lowerBound AND upperBound).

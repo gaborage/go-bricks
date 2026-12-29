@@ -236,13 +236,13 @@ func (jff *JoinFilterFactory) Like(column, pattern string) dbtypes.JoinFilter {
 // Null creates an IS NULL condition.
 // Column names are automatically quoted according to database vendor rules.
 func (jff *JoinFilterFactory) Null(column string) dbtypes.JoinFilter {
-	return nullPredicate(jff.qb, column, false, wrapJoinFilter)
+	return nullPredicate(jff.qb, column, opEqual, wrapJoinFilter)
 }
 
 // NotNull creates an IS NOT NULL condition.
 // Column names are automatically quoted according to database vendor rules.
 func (jff *JoinFilterFactory) NotNull(column string) dbtypes.JoinFilter {
-	return nullPredicate(jff.qb, column, true, wrapJoinFilter)
+	return nullPredicate(jff.qb, column, opNotEqual, wrapJoinFilter)
 }
 
 // Between creates a BETWEEN condition (column BETWEEN lowerBound AND upperBound).

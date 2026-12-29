@@ -447,8 +447,7 @@ func applyTimeoutDefault(
 	value *time.Duration,
 	fieldName string,
 	globalWasSet bool,
-	globalTimeout time.Duration,
-	componentDefault time.Duration,
+	globalTimeout, componentDefault time.Duration,
 ) error {
 	if *value < 0 {
 		return NewValidationError(fieldName, errMustBeNonNegative)

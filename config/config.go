@@ -422,7 +422,7 @@ const listSeparator = ","
 // lets a single env var express a multi-element list, e.g.
 // SCHEDULER_SECURITY_CIDRALLOWLIST=10.0.0.0/8,192.168.0.0/16.
 func stringToTrimmedSliceHookFunc(sep string) mapstructure.DecodeHookFunc {
-	return func(f reflect.Type, t reflect.Type, data any) (any, error) {
+	return func(f, t reflect.Type, data any) (any, error) {
 		if f.Kind() != reflect.String || t != reflect.TypeOf([]string(nil)) {
 			return data, nil
 		}

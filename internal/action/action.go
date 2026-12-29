@@ -55,7 +55,7 @@ func SeedCounters(ctx context.Context) context.Context {
 // context.WithValue(ctx, key{}, &Action{}) at one allocation instead of two,
 // paid by every request, consumed message and job run.
 type unitCtx struct {
-	context.Context
+	context.Context // NOSONAR S8242: this is a context node, and wrapping its parent is its job
 	Action
 }
 

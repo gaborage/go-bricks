@@ -18,7 +18,7 @@ import (
 // cannot shed values it does not know the keys of, so the root is a new one and
 // the tenant is the one thing copied onto it (ADR-198).
 func lifetimeContext(ctx context.Context) context.Context {
-	root := context.Background()
+	root := context.Background() // NOSONAR S8239: deliberate, see the comment above
 	if tenant, ok := multitenant.GetTenant(ctx); ok {
 		root = multitenant.SetTenant(root, tenant)
 	}
