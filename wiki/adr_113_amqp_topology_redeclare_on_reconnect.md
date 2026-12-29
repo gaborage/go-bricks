@@ -35,13 +35,13 @@
 > **Amended (2026-12-29, #2608 — a failed start re-arms nothing):** `StartConsumers` re-armed repair
 > as its first step, so a start that failed on a stopped registry left repair running on a registry
 > its caller believes is stopped. It now re-arms once its consumers are active, so a failed start
-> leaves repair as it found it, and a stop that lands before the re-arm keeps repair halted. A
-> stop that lands before the start subscribed, or a context that ends while the re-arm waits for a
-> pass, fails the start. That observer was also what restored a queue lost during the stop between
-> two failed starts, so each start on a stopped registry now re-declares the owned topology itself,
-> before it subscribes and only on a channel no pass has handled or when a stop cut a pass short.
-> It leaves external exchanges to the full pass that follows the re-arm, because a missing one
-> closes the channel the start is about to subscribe on.
+> leaves repair as it found it, and a stop that lands before the re-arm, or a context that ends
+> while it waits for a pass, fails the start. That observer was also what restored a queue lost
+> during the stop between two failed starts, so each start on a stopped registry now re-declares
+> the owned topology itself, before it subscribes and only on a channel no pass has handled or
+> when a stop cut a pass short. It leaves external exchanges to the full pass that follows the
+> re-arm, because a missing one closes the channel the start is about to subscribe on. A
+> restore the broker refuses closes that channel too, and the start fails naming the declaration.
 
 ## Context
 

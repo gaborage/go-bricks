@@ -5380,9 +5380,8 @@ func TestRegistryRearmLeavesAStoppedRegistryHalted(t *testing.T) {
 	registry := newPublisherOnlyRegistry(t, newReconnectingMockClient())
 	registry.StopConsumers(context.Background())
 
-	stopped, cancel := context.WithCancel(context.Background())
-	cancel()
-	require.NoError(t, registry.rearmRedeclaring(context.Background(), stopped, true))
+	require.Equal(t, uint64(1), registry.stops)
+	require.ErrorIs(t, registry.rearmRedeclaring(context.Background(), 0, true), errStoppedWhileStarting)
 
 	assert.True(t, registry.redeclareHalted(), "a re-arm behind a stop left repair running")
 }
@@ -5416,7 +5415,7 @@ func TestRegistryStopDuringTheRestoreFailsTheStart(t *testing.T) {
 func TestRegistryJoinedStartFailsOnceItsConsumersAreCanceled(t *testing.T) {
 	registry := newPublisherOnlyRegistry(t, newReconnectingMockClient())
 	defer registry.StopConsumers(context.Background())
-	require.ErrorContains(t, registry.rearmRedeclaring(context.Background(), registry.nextStop(), false), "was canceled")
+	require.ErrorContains(t, registry.rearmRedeclaring(context.Background(), registry.stops, false), "was canceled")
 }
 
 // TestRegistryFailedStartNamesTheRefusedRestore pins the cause of a start whose restore the
@@ -5436,6 +5435,23 @@ func TestRegistryFailedStartNamesTheRefusedRestore(t *testing.T) {
 
 	require.ErrorIs(t, err, amqp.ErrClosed)
 	require.ErrorContains(t, err, "declare exchange:"+testExchangeName)
+}
+
+// TestRegistryRestoreLeavesAnotherStartsConsumersAlone pins the start that waited while another
+// subscribed: a refused declaration would close the channel those consumers are on.
+func TestRegistryRestoreLeavesAnotherStartsConsumersAlone(t *testing.T) {
+	client := newReconnectingMockClient()
+	registry := startRedeclareRegistry(context.Background(), t, client, &stubLogger{}, &countingTestHandler{})
+	defer registry.StopConsumers(context.Background())
+	registry.StopConsumers(context.Background())
+	client.newChannel()
+	subscribed, err := registry.subscribeConsumers(context.Background(), registry.stops)
+	require.NoError(t, err)
+	require.True(t, subscribed)
+
+	require.NoError(t, registry.restoreOwnedTopology(context.Background(), registry.stops))
+
+	assert.NotContains(t, client.declaresOf("queue:"+testQueueName), "2")
 }
 
 // TestRegistryContextEndingDuringTheRearmFailsTheStart pins the start whose context ends
@@ -5458,17 +5474,18 @@ func TestRegistryContextEndingDuringTheRearmFailsTheStart(t *testing.T) {
 		defer registry.mu.RUnlock()
 		return registry.consumersActive
 	}, 5*time.Second, time.Millisecond)
-	untilStop := registry.nextStop()
-	go func() { joined <- registry.rearmRedeclaring(context.Background(), untilStop, false) }()
+	stops := registry.stops
+	go func() { joined <- registry.rearmRedeclaring(context.Background(), stops, false) }()
 	cancel()
 	registry.redeclareMu.Unlock()
 
 	require.ErrorIs(t, <-started, context.Canceled)
-	if err := <-joined; err != nil { // whichever takes the lock first
-		require.ErrorContains(t, err, "was canceled")
+	joinedErr := <-joined
+	if joinedErr != nil { // whichever takes the lock first
+		require.ErrorContains(t, joinedErr, "was canceled")
 	}
 	assert.False(t, registry.consumersActive)
-	assert.True(t, registry.redeclareHalted())
+	assert.Equal(t, joinedErr != nil, registry.redeclareHalted(), "repair is armed only by a start that succeeded")
 
 	client.onSubscribe = func() {}
 	require.NoError(t, registry.StartConsumers(context.Background()))
