@@ -161,6 +161,12 @@ scheduler's job API and the debug endpoints), so they are never reachable
 where module routes are. Say "sys port" only for its port number.
 _Avoid_: admin server, management port, internal port
 
+**Session**:
+One WebSocket client's connection as a module sees it: what to answer when the
+client sends, and what to send when polled. The framework owns everything else
+about the connection and runs one call at a time (ADR-203).
+_Avoid_: socket, client, handler, connection (that is the framework's side)
+
 ### Messaging
 
 **Lane**:

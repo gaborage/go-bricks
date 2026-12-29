@@ -61,6 +61,10 @@ func normalize(cfg *Config) error {
 		return fmt.Errorf("scheduler config: %w", err)
 	}
 
+	if err := normalizeWebSocket(&cfg.WebSocket); err != nil {
+		return fmt.Errorf("websocket config: %w", err)
+	}
+
 	normalizeKeyStore(&cfg.KeyStore)
 
 	// Before normalizeMultitenant: its static-tenant gate reads source.type.

@@ -82,6 +82,7 @@ runs that step on its own.
 
 - **Modular architecture** with explicit dependencies and lifecycle hooks
 - **Echo-based HTTP server** with typed handlers, standardized response envelopes, and raw response mode for legacy API migration
+- **WebSocket routes** for native clients, where the framework owns pings, limits, database leases and shutdown ([wiki/websocket.md](wiki/websocket.md))
 - **Production-ready HTTP client** with retries, exponential backoff, W3C trace propagation, and interceptor chains
 - **AMQP messaging** with validate-once, replay-many pattern, auto-scaling consumer concurrency, and panic recovery
 - **RabbitMQ streams consumer** over the native stream protocol with server-side offset commits and single-active-consumer support (single-tenant)
