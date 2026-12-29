@@ -196,7 +196,7 @@ type MigratorIdentity struct {
 // port, PDB and username. The host is compared lowercased and without IPv6 brackets, and a
 // PostgreSQL port of 0 equals 5432; database, schema and username compare byte-exact.
 //
-// Blind spots: a conf-owned target (a connectionstring, or no host or database) or a tenant whose
+// Blind spots: a conf-owned target (no host or database) or a tenant whose
 // vendor resolves to neither, even when its ID is listed twice (the claim is per target), DNS
 // aliases (a CNAME, or an IP against a name), an Oracle port of 0 against 1521, Oracle's
 // case-insensitive unquoted user and service names (app against APP), distinct PostgreSQL roles
@@ -219,6 +219,16 @@ var ErrDuplicateMigrationTarget = errors.New("migration: tenant resolves to a mi
 // starts no Flyway process and claims no target, for migrate, validate and info alike. The message
 // names the tenant ID and its type, never the host, username, password or connection string.
 var ErrMigratorIdentityUndeliverable = errors.New("migration: migrator identity cannot be delivered to the tenant's database type")
+
+// ErrConnectionStringTenant is a tenant's TenantResult.Err when its resolved config has a non-empty
+// ConnectionString, whatever other fields are set beside it. The framework does not parse a connection
+// string, so Flyway would migrate the database the conf names and report success for a tenant whose
+// own database it never reached (ADR-204). The refused tenant starts no Flyway process and claims no
+// target, for migrate, validate and info alike. ErrMigratorIdentityUndeliverable and
+// ErrUnsupportedDatabaseType take precedence. The fix is discrete database fields, which a
+// DBConfigProvider can return for the migration alone. MigrateFor, ValidateFor and InfoFor still
+// accept a connection string. The message names the tenant ID, never the string or a field's value.
+var ErrConnectionStringTenant = errors.New("migration: tenant is configured with a connection string, whose database Flyway would not migrate")
 
 // ErrNoLister is returned when MigrateAll is called without a TenantLister.
 var ErrNoLister = errors.New("migration: TenantLister is nil")
@@ -298,6 +308,11 @@ func duplicateTargetError(tenantID, owner string) error {
 	}
 	return fmt.Errorf("%w: tenant %q resolves to the same migration target as tenant %q; give each tenant a distinct "+
 		"postgresql.schema or migrator role, or de-list the alias; a re-run collides again", ErrDuplicateMigrationTarget, tenantID, owner)
+}
+
+func connectionStringTenantError(tenantID string) error {
+	return fmt.Errorf("%w: tenant %q; configure its migration with the discrete database fields (type, host, port, database, "+
+		"username, password, and tls for what the string sets) and no connectionstring", ErrConnectionStringTenant, tenantID)
 }
 
 func undeliverableIdentityError(tenantID, vendor string) error {
@@ -523,6 +538,17 @@ func runOne(
 		overlaid.Username = identity.Username
 		overlaid.Password = identity.Password
 		dbCfg = &overlaid
+	}
+	// The verb refuses an unsupported type too; judged here it also precedes the refusals below.
+	if err := refuseUnsupportedType(dbCfg); err != nil {
+		res.Err = err
+		res.Duration = time.Since(start)
+		return res
+	}
+	if dbCfg.ConnectionString != "" {
+		res.Err = connectionStringTenantError(tenantID)
+		res.Duration = time.Since(start)
+		return res
 	}
 	if target, keyed := migrationTargetFor(dbCfg, vendor); keyed {
 		if owner, claimed := claims.claim(&target, tenantID); !claimed {
