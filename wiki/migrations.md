@@ -19739,11 +19739,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   service needs the string at runtime, pass `MigrateAll` a provider that returns a copy with the
   string cleared and the fields set ([Connection-string tenants](multi_tenant_migration.md#connection-string-tenants)). A caller that
   matched `ErrMigrationTLSWithConnectionString` from `MigrateAll` matches the new sentinel.
-- verify: run `MigrateAll` with `ActionInfo` over the fleet and confirm that no tenant is refused and
-  each reports its own database's history. That history may be behind, because earlier runs migrated
-  the conf's database: `validate` fails while migrations are pending, so migrate first, then expect a
-  nil `Verdict()` from `ActionValidate`. Check a tenant left out of the fleet on its own, with
-  `InfoFor` and `ValidateFor`.
+- verify: run `MigrateAll` with `ActionInfo` over the fleet and confirm that no tenant is refused. A
+  tenant's own database may be behind, because earlier runs migrated the conf's database: `validate`
+  fails while migrations are pending, so migrate first, then expect a nil `Verdict()` from
+  `ActionValidate`. Neither action shows which database Flyway reached, so also connect to each
+  tenant's database and read its `flyway_schema_history` table (or the conf's `flyway.table`). Check
+  a tenant left out of the fleet the same way, with `ValidateFor` and its own history table.
 - ref: gaborage/go-bricks#2161 · [ADR-204](adr_204_connection_string_tenant_refused.md) ·
   `migration/multi_tenant.go` (`runOne`) · extends `[C72.14]`
 

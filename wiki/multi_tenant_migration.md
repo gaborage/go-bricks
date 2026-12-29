@@ -220,7 +220,9 @@ Give such a tenant discrete fields, and carry over everything the string says:
   outranks the conf's `flyway.url` and any `sslmode` in it, so a tenant with no
   `tls.mode` migrates under the driver's `prefer`.
 - Give `username` and `password` too, unless a [`MigratorIdentity`](#migrator-identity)
-  supplies them: a string usually holds them itself.
+  supplies them: a string usually holds them itself. A tenant secret needs a non-empty
+  `username` even then, because the secrets provider refuses the secret before the
+  identity is applied.
 - A string whose TLS the framework-built URL refuses (a client certificate, a CA without
   `verify-ca` or `verify-full`, or `sslrootcert=system`; see
   [ADR-085](adr_085_framework_owned_flyway_url.md)) has no fleet path, `go-bricks-migrate`
