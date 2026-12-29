@@ -720,7 +720,7 @@ func (r *Registry) rearmRedeclaring(ctx context.Context, stops uint64, subscribe
 	}
 	// Repair lives as long as the registry and serves no caller, so it keeps
 	// nothing of the call that armed it (ADR-198).
-	redeclareCtx, cancel := context.WithCancel(context.Background())
+	redeclareCtx, cancel := context.WithCancel(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
 
 	// A pass the halt refused, or cut short once it was already replaying, owes one
@@ -1429,7 +1429,7 @@ func (r *Registry) startRedeclaring() {
 	}
 	// Repair lives as long as the registry and serves no caller, so it keeps
 	// nothing of the call that armed it (ADR-198).
-	redeclareCtx, cancel := context.WithCancel(context.Background())
+	redeclareCtx, cancel := context.WithCancel(context.Background()) // NOSONAR S8239: deliberate, see the comment above
 	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
 	r.spawnRedeclareObserverLocked(redeclareCtx)
 }
