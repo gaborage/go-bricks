@@ -37,7 +37,10 @@ var (
 	// cannot match.
 	ErrOrderingOperandNotComparable = errors.New("ordering comparison requires a scalar operand")
 
-	// ErrEmptyExpressionSQL is returned when Expr() is called with empty SQL.
+	// ErrEmptyExpressionSQL is returned when raw SQL text is empty or only
+	// whitespace: by Expr() and every door that validates a RawExpression, and
+	// from ToSQL (or BuildUpsert for WithConflictPredicate) for the condition of
+	// f.Raw or jf.Raw and the string form of Having (ADR-206).
 	ErrEmptyExpressionSQL = errors.New("expression SQL cannot be empty")
 
 	// ErrTooManyAliases is returned when Expr() is called with more than 1 alias.

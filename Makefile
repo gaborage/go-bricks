@@ -22,7 +22,7 @@ GOSEC_BIN := $(GOSEC_DIR)/gosec
 # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
 GOLANGCI_LINT_VERSION := v2.16.0
 # renovate: datasource=go depName=github.com/go-gremlins/gremlins
-GREMLINS_VERSION := v0.10.1
+GREMLINS_VERSION := v0.10.2
 # renovate: datasource=npm depName=markdownlint-cli2
 MARKDOWNLINT_VERSION := 0.25.0
 # gremlins is INSTALLED, not `go run`, so the wrapper's cancel reaches it and its exit

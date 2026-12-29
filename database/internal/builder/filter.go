@@ -317,6 +317,8 @@ func (ff *FilterFactory) Not(filter dbtypes.Filter) dbtypes.Filter {
 // is a forcing function for review and makes call sites grep-discoverable via
 // `git grep -E 'f\.Raw\(|jf\.Raw\('`. See CLAUDE.md "Detailed Security Guidelines".
 //
+// A blank condition fails ToSQL() with dbtypes.ErrEmptyExpressionSQL (ADR-206).
+//
 // Use this method ONLY when the type-safe methods cannot express your condition.
 // For Oracle, remember to quote reserved words: Raw(`"number" = ?`, value)
 //
@@ -329,7 +331,7 @@ func (ff *FilterFactory) Not(filter dbtypes.Filter) dbtypes.Filter {
 //	// SECURITY: Manual SQL review completed - both args parameterized; spatial fn is a built-in
 //	f.Raw(`ST_Distance(location, ?) < ?`, point, radius)
 func (ff *FilterFactory) Raw(condition string, args ...any) dbtypes.Filter {
-	return Filter{sqlizer: squirrel.Expr(condition, args...)}
+	return rawPredicate(condition, args, wrapFilter)
 }
 
 // ========== Subquery Support ==========
