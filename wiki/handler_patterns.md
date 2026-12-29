@@ -133,7 +133,7 @@ func (h *Handler) getLegacyUser(req GetReq, ctx server.HandlerContext) (LegacyUs
 
 For **full control** over legacy error formats, catch domain errors in the handler and return them as the response type `R` with a custom status via `Result[R]`. `IAPIError` is for framework-level issues only.
 
-**What is preserved in raw mode:** W3C `traceparent` header propagation, custom headers via `Result[R]`, `NoContent()` (204), all status codes from 200 to 599 via `Result[R]` (any other answers a 500, on every route).
+**What is preserved in raw mode:** W3C `traceparent` header propagation, custom headers via `Result[R]`, `NoContent()` (204), all status codes from 200 to 599 via `Result[R]` (a success that leaves it 0 still means 200; any other answers a 500, on every route, unless the handler already wrote the response itself).
 
 **What is bypassed:** `data`/`meta` envelope, `APIErrorResponse` envelope (replaced with minimal `{"code","message"}` structure).
 
