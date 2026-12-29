@@ -3503,7 +3503,7 @@ unfiltered statement.
 
 ### [ADR-201: The AMQP Client Alone Paces a Channel Re-open](adr_201_channel_reopen_pacing.md)
 
-**Date:** 2026-12-23 | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
+**Date:** 2026-12-23 (amended 2026-12-29, #2611) | **Status:** Accepted | **Breaking:** silently, on the registry's own client a channel that closes within `messaging.reconnect.delay` of opening is re-opened after a backoff, where it was re-opened at once
 
 An exchange another service owns that disappeared at runtime made each redeclare pass close the
 registry client's channel with a 404, and the client re-opened it at once, about 1,600 times a
