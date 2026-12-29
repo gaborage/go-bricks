@@ -19844,12 +19844,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   failure, still plaintext `{code,message}` with no trace header; a refusal raised before the route's
   handler starts, still the standard plaintext envelope (ADR-152); a panic before verification; the
   plaintext `{code,message}` answer when a response cannot be sealed; the `error.details` gate
-  (ADR-084); enveloped and raw routes; every signature and config key.
+  (ADR-084); a panic with `http.ErrAbortHandler`, which closes the connection unanswered; enveloped
+  and raw routes; every signature and config key.
 - before (v0.76.0): a handler panic answered the plaintext standard envelope under
   `application/json`. A success or error with a status such as 99 or 1000, or an error with status 0,
-  answered that plaintext under `Content-Type: application/jose`. Status 101 was written with a
-  sealed body, and an error status from 600 to 999 was written as given. No sealed response, 204 or
-  304 carried `traceparent`.
+  answered that plaintext under `Content-Type: application/jose`. Status 101 and any status from
+  600 to 999 were written as given, with a sealed body. No sealed response, 204 or 304 carried
+  `traceparent`.
 - after: a panic, and any status outside 200 to 599, answer a sealed 500 whose body is the standard
   error envelope with code `INTERNAL_ERROR`. A success with status 0 still means 200. Sealed
   responses, 204 and 304 carry `traceparent`. A panic while sealing answers the plaintext
