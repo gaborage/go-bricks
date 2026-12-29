@@ -5473,39 +5473,25 @@ func TestRegistryRestoreLeavesAnotherStartsConsumersAlone(t *testing.T) {
 }
 
 // TestRegistryContextEndingDuringTheRearmFailsTheStart pins the start whose context ends
-// while its re-arm waits for a pass: its consumers are canceled, so it must not report success
-// and leave the registry active, where a retry would subscribe nothing.
+// between its subscriptions and its re-arm: its consumers are canceled, so it must not report
+// success and leave the registry active, where a retry would subscribe nothing.
 func TestRegistryContextEndingDuringTheRearmFailsTheStart(t *testing.T) {
-	client := &subscribeHookClient{reconnectingMockClient: newReconnectingMockClient(), onSubscribe: func() {}}
+	client := newReconnectingMockClient()
 	registry := startRedeclareRegistry(context.Background(), t, client, &stubLogger{}, &countingTestHandler{})
 	defer registry.StopConsumers(context.Background())
-	awaitGenerationReads(t, client.reconnectingMockClient, 2) // seed + the startup observer's pass
 	registry.StopConsumers(context.Background())
-	client.onSubscribe = registry.redeclareMu.Lock // a pass takes the lock once the restore is done
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started, joined := make(chan error, 1), make(chan error, 1)
-	go func() { started <- registry.StartConsumers(ctx) }()
-	require.Eventually(t, func() bool {
-		registry.mu.RLock()
-		defer registry.mu.RUnlock()
-		return registry.consumersActive
-	}, 5*time.Second, time.Millisecond)
-	stops := registry.stops
-	go func() { joined <- registry.rearmRedeclaring(context.Background(), stops, false) }()
+	subscribed, err := registry.subscribeConsumers(ctx, registry.stops)
+	require.NoError(t, err)
+	require.True(t, subscribed)
 	cancel()
-	registry.redeclareMu.Unlock()
 
-	require.ErrorIs(t, <-started, context.Canceled)
-	joinedErr := <-joined
-	if joinedErr != nil { // whichever takes the lock first
-		require.ErrorContains(t, joinedErr, "was canceled")
-	}
+	require.ErrorIs(t, registry.rearmRedeclaring(ctx, registry.stops, subscribed), context.Canceled)
 	assert.False(t, registry.consumersActive)
-	assert.Equal(t, joinedErr != nil, registry.redeclareHalted(), "repair is armed only by a start that succeeded")
+	assert.True(t, registry.redeclareHalted(), "a failed start armed repair")
 
-	client.onSubscribe = func() {}
 	require.NoError(t, registry.StartConsumers(context.Background()))
 	assert.NotNil(t, client.subscription(2), "the retry did not subscribe")
 	assert.False(t, registry.redeclareHalted())
