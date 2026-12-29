@@ -113,7 +113,7 @@ func (c *conn) serve(every time.Duration) {
 // random, because clients that reconnected together would otherwise poll together from then on.
 // Each later one starts when the last Poll ended, so a slow database is not polled harder.
 func (c *conn) loop(every time.Duration) *closeError {
-	reason := c.call(opPoll, c.session.Poll)
+	reason := c.poll()
 	next := time.NewTimer(rand.N(every)) //#nosec G404 -- spreads load, not cryptographic
 	defer next.Stop()
 	for reason == nil {
@@ -123,11 +123,20 @@ func (c *conn) loop(every time.Duration) *closeError {
 		case text := <-c.in:
 			reason = c.call(opReceive, func(ctx context.Context) ([]string, error) { return c.session.Receive(ctx, text) })
 		case <-next.C:
-			reason = c.call(opPoll, c.session.Poll)
+			reason = c.poll()
 			next.Reset(every)
 		}
 	}
 	return reason
+}
+
+// poll calls Poll, unless the connection has ended: a shutdown would wait for that call. Receive
+// has no such check, because a client may send its last message and leave at once.
+func (c *conn) poll() *closeError {
+	if c.ctx.Err() != nil {
+		return c.cause()
+	}
+	return c.call(opPoll, c.session.Poll)
 }
 
 // read hands the client's messages to loop one by one. After the connection has ended it keeps

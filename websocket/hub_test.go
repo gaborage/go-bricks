@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,6 +159,30 @@ func TestShutdownCancelsACallThatOutlivesTheBudget(t *testing.T) {
 	case <-time.After(patience):
 		t.Fatal("the call was not canceled")
 	}
+}
+
+// TestAConnectionOpenedDuringShutdownIsNotPolled pins that no Poll starts once a connection's
+// turn to close has come: Shutdown would wait for it.
+func TestAConnectionOpenedDuringShutdownIsNotPolled(t *testing.T) {
+	opening, proceed := make(chan struct{}), make(chan struct{})
+	var opened, latePolls atomic.Int32
+	a := start(t, func(server.HandlerContext) (websocket.Session, server.IAPIError) {
+		if opened.Add(1) == 1 {
+			return session{}, nil
+		}
+		close(opening)
+		<-proceed
+		return session{poll: func(context.Context) ([]string, error) { latePolls.Add(1); return nil, nil }}, nil
+	})
+	first := a.connect(tenantA)
+	a.rawConnect()
+	<-opening
+	stopped := make(chan error, 1)
+	go func() { stopped <- a.stop(patience) }()
+	assert.Equal(t, "closed 1001", first.next(), "the drain has started")
+	close(proceed)
+	require.NoError(t, <-stopped)
+	assert.Zero(t, latePolls.Load())
 }
 
 func TestASilentPeerDelaysShutdownByAtMostTheCloseWait(t *testing.T) {
