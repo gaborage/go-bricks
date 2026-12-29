@@ -529,30 +529,6 @@ func TestTraceParentResponseHeaderGenerateWhenMissing(t *testing.T) {
 	assert.Len(t, parts[3], 2)
 }
 
-func TestFormatSuccessResponseWithStatusDefaultsWhenZero(t *testing.T) {
-	e := newEngine()
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", http.NoBody)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	headers := http.Header{"X-Test": []string{"value"}}
-
-	err := formatSuccessResponseWithStatus(c, map[string]string{"ok": "true"}, 0, headers)
-	require.NoError(t, err)
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, "value", rec.Header().Get("X-Test"))
-
-	var resp APIResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-
-	data, ok := resp.Data.(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "true", data["ok"])
-	assert.NotEmpty(t, resp.Meta["traceId"])
-	assert.NotEmpty(t, resp.Meta["timestamp"])
-}
-
 // failingValidator returns a fixed error for any input, to exercise non-ValidationError path
 type failingValidator struct{ err error }
 
@@ -1585,25 +1561,6 @@ func TestWrapHandlerRawResponseValidationError(t *testing.T) {
 	assert.False(t, hasMeta, "raw error should not have 'meta' key")
 }
 
-func TestWrapHandlerRawResponseNoContent(t *testing.T) {
-	e, binder, cfg := newTypedPipeline(t)
-
-	handler := func(_ helloReq, _ HandlerContext) (NoContentResult, IAPIError) {
-		return NoContent(), nil
-	}
-
-	h := wrapHandler(handler, binder, cfg, nil, true)
-
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, testRouteWithQueryParams, http.NoBody)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	err := h(c)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusNoContent, rec.Code)
-	assert.Equal(t, 0, rec.Body.Len())
-}
-
 func TestWrapHandlerRawResponseErrorProdOmitsDetails(t *testing.T) {
 	e := newValidatedEngine(t)
 
@@ -1942,7 +1899,7 @@ func TestGetTraceIDRejectsInvalidInboundHeader(t *testing.T) {
 // TestFrameworkEnvelopeWireParity proves the internal typed frameworkEnvelope used on the
 // default success/error encode paths serializes byte-for-byte identically to the public
 // APIResponse with a map[string]any meta. It also drives the real production writers
-// (formatSuccessResponse / formatErrorResponse) and asserts the emitted meta sub-object is
+// (the enveloped responseWriter / formatErrorResponse) and asserts the emitted meta sub-object is
 // {"timestamp":...,"traceId":...} with timestamp ordered before traceId.
 func TestFrameworkEnvelopeWireParity(t *testing.T) {
 	const (
@@ -1988,14 +1945,14 @@ func TestFrameworkEnvelopeWireParity(t *testing.T) {
 	// in the bytes the production writers emit.
 	metaOrderRe := `"meta":{"timestamp":`
 
-	t.Run("formatSuccessResponse_emits_typed_envelope", func(t *testing.T) {
+	t.Run("success_emits_typed_envelope", func(t *testing.T) {
 		e := newEngine()
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, testRoute, http.NoBody)
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
 		c.Response().Header().Set(echo.HeaderXRequestID, fixedTraceID)
 
-		require.NoError(t, formatSuccessResponse(c, helloResp{Message: "ok"}))
+		require.NoError(t, newRouteResponseWriter(&config.Config{}, nil, false).write(c, helloResp{Message: "ok"}, nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
 
 		body := rec.Body.String()
@@ -2014,7 +1971,7 @@ func TestFrameworkEnvelopeWireParity(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("formatErrorResponse_emits_typed_envelope", func(t *testing.T) {
+	t.Run("error_emits_typed_envelope", func(t *testing.T) {
 		e := newEngine()
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, testRoute, http.NoBody)
 		rec := httptest.NewRecorder()
@@ -3562,29 +3519,28 @@ func TestWrapHandlerNamedStringSliceHeaderReturns200(t *testing.T) {
 // TestEnsureTraceParentHeaderNeverReflectsAnInvalidInboundValue covers the
 // response-reflection door of ADR-070. ensureTraceParentHeader reads
 // c.Request().Header directly, so the context guard in enrichTraceContext does
-// not reach it: every one of its six call sites would otherwise echo a caller's
-// bytes straight back onto the wire. The table drives all six.
+// not reach it: a call site would otherwise echo a caller's bytes straight back
+// onto the wire. The table drives the typed routes' response writer in each shape.
 func TestEnsureTraceParentHeaderNeverReflectsAnInvalidInboundValue(t *testing.T) {
 	cfg := &config.Config{App: config.AppConfig{Env: "development", Debug: true}}
 
+	enveloped := newRouteResponseWriter(cfg, nil, false)
+	raw := newRouteResponseWriter(cfg, nil, true)
 	respond := map[string]func(c *echo.Context) error{
-		"formatSuccessResponse": func(c *echo.Context) error {
-			return formatSuccessResponse(c, helloResp{Message: "ok"})
+		"enveloped_result": func(c *echo.Context) error {
+			return enveloped.write(c, helloResp{Message: "ok"}, nil)
 		},
-		"formatSuccessEnvelopeWithStatus": func(c *echo.Context) error {
-			return formatSuccessEnvelopeWithStatus(c, helloResp{Message: "ok"}, http.StatusCreated, nil, nil, nil)
+		"enveloped_no_content": func(c *echo.Context) error {
+			return enveloped.write(c, NoContentResult{}, nil)
 		},
-		"formatErrorResponse": func(c *echo.Context) error {
-			return formatErrorResponse(c, NewBadRequestError("nope"), cfg)
+		"enveloped_error": func(c *echo.Context) error {
+			return enveloped.write(c, nil, NewBadRequestError("nope"))
 		},
-		"formatRawSuccessResponse": func(c *echo.Context) error {
-			return formatRawSuccessResponse(c, helloResp{Message: "ok"})
+		"raw_result": func(c *echo.Context) error {
+			return raw.write(c, helloResp{Message: "ok"}, nil)
 		},
-		"formatRawSuccessResponseWithStatus": func(c *echo.Context) error {
-			return formatRawSuccessResponseWithStatus(c, helloResp{Message: "ok"}, http.StatusAccepted, nil)
-		},
-		"formatRawErrorResponse": func(c *echo.Context) error {
-			return formatRawErrorResponse(c, NewBadRequestError("nope"), cfg)
+		"raw_error": func(c *echo.Context) error {
+			return raw.write(c, nil, NewBadRequestError("nope"))
 		},
 	}
 

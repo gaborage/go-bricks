@@ -980,9 +980,8 @@ func (s *Server) readyCheck(c *echo.Context) error {
 
 // customErrorHandler is a centralized error handler that formats errors
 // into standardized APIResponse envelopes based on error type and server configuration.
-// handlerWrapper.wrap leaves on the request context what the route needs here: the raw
-// response flag, under which formatRawErrorResponse writes minimal JSON without the
-// envelope, or a JOSE route's formatter, which seals the envelope once the request verified.
+// It answers through the writer or JOSE formatter handlerWrapper.wrap left on the request
+// context, in the route's own wire shape, and in the standard envelope when there is none.
 func customErrorHandler(c *echo.Context, err error, cfg *config.Config, log logger.Logger) {
 	// SAFETY: Prevent double-writes if error handler is invoked multiple times.
 	// This happens when a handler writes a response and then returns an error, or when a
@@ -992,17 +991,19 @@ func customErrorHandler(c *echo.Context, err error, cfg *config.Config, log logg
 		return
 	}
 
-	// Select formatter based on the route's wire shape (set early in handlerWrapper.wrap).
-	// Before a JOSE request is verified its peer is unknown, so the standard envelope stands.
-	formatter := errorFormatter(formatErrorResponse)
-	if raw, ok := c.Get(rawResponseContextKey).(bool); ok && raw {
-		formatter = formatRawErrorResponse
-	} else if sealed, ok := c.Get(joseErrorFormatterContextKey).(errorFormatter); ok {
-		formatter = sealed
-	}
-
 	apiErr := classifyError(err, c, cfg, log)
-	_ = formatter(c, apiErr, cfg)
+
+	// A raw route leaves its writer before anything else runs, a JOSE route its formatter once
+	// the request verified: until then the peer is unknown, so the standard envelope stands.
+	if writer, ok := c.Get(routeWriterContextKey).(*responseWriter); ok {
+		_ = writer.writeError(c, apiErr)
+		return
+	}
+	if sealed, ok := c.Get(joseErrorFormatterContextKey).(errorFormatter); ok {
+		_ = sealed(c, apiErr, cfg)
+		return
+	}
+	_ = formatErrorResponse(c, apiErr, cfg)
 }
 
 // The 500 body's message text. Production hides the internal wording; debug
@@ -1090,9 +1091,8 @@ func statusForError(err error) int {
 	return classifyErrorClass(err).status
 }
 
-// isWireStatus reports whether the error handler, or a JOSE response, can answer with status
-// as written. A 1xx is informational, so net/http follows it with an implicit 200; 0 becomes
-// echo's default 200; outside 100-999 net/http panics.
+// isWireStatus reports whether a response can carry status as written. A 1xx is informational,
+// so net/http follows it with an implicit 200; 0 becomes echo's default 200; outside 100-999 net/http panics.
 func isWireStatus(status int) bool {
 	return status >= http.StatusOK && status <= 599
 }
