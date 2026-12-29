@@ -1197,6 +1197,10 @@ func (sqb *SelectQueryBuilder) Having(pred any, rest ...any) dbtypes.SelectQuery
 	}
 	switch p := pred.(type) {
 	case string:
+		if err := admitRawSQL("Having", p); err != nil {
+			sqb.Fail(err)
+			return sqb
+		}
 		sqb.selectBuilder = sqb.selectBuilder.Having(p, rest...)
 	case dbtypes.RawExpression:
 		sqb.havingExpr(p, rest)

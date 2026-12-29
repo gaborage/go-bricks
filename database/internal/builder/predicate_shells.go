@@ -3,6 +3,7 @@ package builder
 import (
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/Masterminds/squirrel"
 
@@ -41,6 +42,25 @@ func admitPredicate(door string, predicate squirrel.Sqlizer) error {
 func isNilPointer(v any) bool {
 	r := reflect.ValueOf(v)
 	return r.Kind() == reflect.Pointer && r.IsNil()
+}
+
+// admitRawSQL judges the text of a raw predicate. A blank one renders a clause
+// with no predicate, or is dropped by squirrel's And and Or, so the statement
+// runs with one condition fewer (ADR-206). The error names the door, never the
+// arguments.
+func admitRawSQL(door, condition string) error {
+	if strings.TrimSpace(condition) == "" {
+		return fmt.Errorf("%s: %w", door, dbtypes.ErrEmptyExpressionSQL)
+	}
+	return nil
+}
+
+// rawPredicate is the shared body of Filter.Raw and JoinFilter.Raw.
+func rawPredicate[T squirrel.Sqlizer](condition string, args []any, wrap func(squirrel.Sqlizer) T) T {
+	if err := admitRawSQL("Raw", condition); err != nil {
+		return wrap(errorSqlizer{err: err})
+	}
+	return wrap(squirrel.Expr(condition, args...))
 }
 
 // logicalDoor names And or Or and says what to do about a call with no real

@@ -315,6 +315,8 @@ func wrapJoinFilter(sqlizer squirrel.Sqlizer) dbtypes.JoinFilter {
 // specific safety property checked. See FilterFactory.Raw for details and
 // CLAUDE.md "Security Guidelines".
 //
+// A blank condition fails ToSQL() with dbtypes.ErrEmptyExpressionSQL (ADR-206).
+//
 // Use this method ONLY when the type-safe methods cannot express your JOIN condition.
 //
 // Examples:
@@ -324,7 +326,7 @@ func wrapJoinFilter(sqlizer squirrel.Sqlizer) dbtypes.JoinFilter {
 //	// SECURITY: Manual SQL review completed - column-to-column comparison only, no user input
 //	jf.Raw(`ST_Distance(users.location, stores.location) < 1000`)
 func (jff *JoinFilterFactory) Raw(condition string, args ...any) dbtypes.JoinFilter {
-	return JoinFilter{sqlizer: squirrel.Expr(condition, args...)}
+	return rawPredicate(condition, args, wrapJoinFilter)
 }
 
 // columnPair renders both sides of a column-to-column join condition, reporting the

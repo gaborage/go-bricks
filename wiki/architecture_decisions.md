@@ -3538,6 +3538,20 @@ it lands during a setup.
 
 ---
 
+### [ADR-206: A Blank Raw Condition Is Refused](adr_206_blank_raw_condition_refused.md)
+
+**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** `f.Raw`, `jf.Raw` and a string `Having` refuse a blank condition with `ErrEmptyExpressionSQL` from `ToSQL()`
+
+A blank condition rendered a bare `WHERE`, `ON` or `HAVING` that the database rejected, and beside a
+real member of `And`/`Or` it was dropped, so a `DELETE` ran with one condition fewer than its caller
+wrote. A condition that is empty or only whitespace is now refused with the sentinel a blank
+`RawExpression` already used. The refusal is deferred to `ToSQL()`, names the door and never an
+argument, and surfaces wherever the filter is nested. See [migrations.md](migrations.md) `[C77.6]`.
+
+**Key Benefits:** raw text that went missing is a build error, not a wider statement.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -4379,7 +4393,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-202) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-206) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 
