@@ -658,7 +658,8 @@ func validateVendorSpecificFields(cfg *DatabaseConfig) error {
 // validatePostgreSQLFields fails closed on the PostgreSQL shapes pgx would silently discard
 // or downgrade: the database.tls blocks of ADR-062, and an empty host, which is where the
 // ADR-050 amendment's one identity exception lives. Check order is load-bearing:
-// connectionstring short-circuits (into validatePostgreSQLConnectionString), then the
+// connectionstring short-circuits (into validatePostgreSQLConnectionString), then the PGSERVICE
+// refusal (#2393), since every later rule judges settings a service would outrank, then the
 // empty-host refusal, then the mode allowlist, then the unix-socket-host refusal, then the
 // material/mode coherence rule, then the cert/key pairing, then PGSSLCERTMODE beside the client
 // certificate in effect: the config keys, else PGSSLCERT/PGSSLKEY (#2310, #2376).
@@ -673,6 +674,9 @@ func validatePostgreSQLFields(cfg *DatabaseConfig) error {
 			}
 		}
 		return validatePostgreSQLConnectionString(cfg.ConnectionString)
+	}
+	if os.Getenv(pgEnvService) != "" {
+		return errTypedFieldsUnderPGService()
 	}
 
 	// An empty host is not a dial target: libpq semantics substitute the local socket
@@ -692,11 +696,27 @@ func validatePostgreSQLFields(cfg *DatabaseConfig) error {
 	return validatePostgreSQLCertMode(fieldDatabaseTLS, pgDSNSetting{}, pgTypedClientCertSource(cfg))
 }
 
+// errTypedFieldsUnderPGService refuses typed fields while PGSERVICE is set: pgx ranks a service
+// section above the environment for every key the built DSN does not state, and go-bricks reads
+// no service file. It never carries the variable's value.
+func errTypedFieldsUnderPGService() error {
+	return &ConfigError{
+		Category: errCategoryInvalid,
+		Field:    fieldDatabase,
+		Message: "PGSERVICE is set in the environment, so pgx would take every setting these fields do " +
+			"not state from a libpq service file, which go-bricks does not read",
+		Action: "keep the values these fields state, which pgx already used over the service's; move only " +
+			"what they leave unset into this section, or, for a setting with no field here, into its own " +
+			"PG* environment variable or a connectionstring that replaces these fields, then unset PGSERVICE",
+	}
+}
+
 // pgTypedClientCertSource names the source of the typed fields' client certificate, or "" when
 // the rule counts none (#2376). It counts database.tls.cert/key, paired by the coherence rule and
 // shadowing PGSSLCERT/PGSSLKEY, else a non-empty PGSSLCERT/PGSSLKEY where pgx builds TLS for them.
-// pgx's default ~/.postgresql pair and a PGSERVICE section are not read, nor is PGSSLMODE: an
-// unset mode counts as prefer.
+// pgx's default ~/.postgresql pair is not counted by design: nobody configured it, and disable is
+// how an operator tells pgx not to send it (#2393). PGSSLMODE is not read: an unset mode counts as
+// prefer.
 func pgTypedClientCertSource(cfg *DatabaseConfig) string {
 	if cfg.TLS.CertFile != "" || cfg.TLS.KeyFile != "" {
 		return "database.tls.cert and database.tls.key"
@@ -896,7 +916,7 @@ func pgServiceSource(scan *pgDSNScan) string {
 	switch {
 	case scan.service.set:
 		return "service= in the connection string"
-	case os.Getenv("PGSERVICE") != "":
+	case os.Getenv(pgEnvService) != "":
 		return "PGSERVICE in the environment"
 	}
 	return ""
