@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.77.0](https://github.com/gaborage/go-bricks/compare/v0.76.0...v0.77.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **database:** refuse a blank raw condition ([#2636](https://github.com/gaborage/go-bricks/issues/2636))
+* **migration:** refuse a tenant with a connection string in a fleet run ([#2628](https://github.com/gaborage/go-bricks/issues/2628))
+* **app:** refuse a write to the shared deps in every startup phase ([#2633](https://github.com/gaborage/go-bricks/issues/2633))
+* **app:** refuse a module Init that writes to the shared deps ([#2632](https://github.com/gaborage/go-bricks/issues/2632))
+* **config:** refuse typed PostgreSQL fields while PGSERVICE is set ([#2627](https://github.com/gaborage/go-bricks/issues/2627))
+
+### Added
+
+* **config:** fingerprint each config section ([#2630](https://github.com/gaborage/go-bricks/issues/2630)) ([e49d2a1](https://github.com/gaborage/go-bricks/commit/e49d2a1ec642fba3c533b7882671da95b23ba117))
+* **server:** let a framework package take a connection over ([#2619](https://github.com/gaborage/go-bricks/issues/2619)) ([207a353](https://github.com/gaborage/go-bricks/commit/207a353392f8fd62686112419d7161263f46ccae))
+* **websocket:** serve WebSocket routes to native clients ([#2620](https://github.com/gaborage/go-bricks/issues/2620)) ([1dbb8f0](https://github.com/gaborage/go-bricks/commit/1dbb8f0e010da1e22d262eba29764a922e691cff))
+
+
+### Fixed
+
+* **app:** refuse a module Init that writes to the shared deps ([#2632](https://github.com/gaborage/go-bricks/issues/2632)) ([c9d07de](https://github.com/gaborage/go-bricks/commit/c9d07de76c9d79fbd67cc0391fb9727dc94d153d))
+* **app:** refuse a write to the shared deps in every startup phase ([#2633](https://github.com/gaborage/go-bricks/issues/2633)) ([11eb78d](https://github.com/gaborage/go-bricks/commit/11eb78d219c8a2f203c65d4f99e180cd27685262))
+* **config:** refuse typed PostgreSQL fields while PGSERVICE is set ([#2627](https://github.com/gaborage/go-bricks/issues/2627)) ([8ec8fc6](https://github.com/gaborage/go-bricks/commit/8ec8fc608560e9b311fac1c590bbbbfbb92034c2))
+* **database:** refuse a blank raw condition ([#2636](https://github.com/gaborage/go-bricks/issues/2636)) ([b728bbf](https://github.com/gaborage/go-bricks/commit/b728bbf8cbeec3050c31c83c2127940b89590bce))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.1 ([#2618](https://github.com/gaborage/go-bricks/issues/2618)) ([35713fa](https://github.com/gaborage/go-bricks/commit/35713fa7d75ebb907d0efef739c7feacd1491cb0))
+* **messaging:** declare startup topology in name order ([#2638](https://github.com/gaborage/go-bricks/issues/2638)) ([0eb2424](https://github.com/gaborage/go-bricks/commit/0eb24245998bfa9cd8745cfed771c3df11827f38))
+* **messaging:** hold a consumer stop for keys set up after it ([#2637](https://github.com/gaborage/go-bricks/issues/2637)) ([f5208a4](https://github.com/gaborage/go-bricks/commit/f5208a4860c7687a41d69d1c9124ec1614419875))
+* **messaging:** leave topology repair halted when a start fails ([#2626](https://github.com/gaborage/go-bricks/issues/2626)) ([91a5307](https://github.com/gaborage/go-bricks/commit/91a53077f370c11b7f26dac3e56fab06e6e9c8e9))
+* **migration:** refuse a tenant with a connection string in a fleet run ([#2628](https://github.com/gaborage/go-bricks/issues/2628)) ([e222867](https://github.com/gaborage/go-bricks/commit/e222867a87912f2ab1fc1ff8937109d3ae7bca17))
+* **server:** seal every response a verified JOSE peer gets ([#2634](https://github.com/gaborage/go-bricks/issues/2634)) ([f8a9989](https://github.com/gaborage/go-bricks/commit/f8a9989fa7509b9f7da02f4742532c008f51b3a0))
+
+
+### Changed
+
+* clear the open SonarCloud code smells ([#2653](https://github.com/gaborage/go-bricks/issues/2653)) ([4b7c274](https://github.com/gaborage/go-bricks/commit/4b7c27488bee6b8714dfa9e81a499ce6caacc505))
+* **messaging:** let repair drive a pooled publisher's channels ([#2650](https://github.com/gaborage/go-bricks/issues/2650)) ([c7e9148](https://github.com/gaborage/go-bricks/commit/c7e91480bc62abb6413d3fe830ba17a705b86119))
+* **messaging:** move topology repair out of the registry ([#2649](https://github.com/gaborage/go-bricks/issues/2649)) ([da4790e](https://github.com/gaborage/go-bricks/commit/da4790e89d1a72def4d6fb86e44bfa20945cef75))
+* **messaging:** record the topology steps once ([#2648](https://github.com/gaborage/go-bricks/issues/2648)) ([961e3d0](https://github.com/gaborage/go-bricks/commit/961e3d028203de249083daccf6b51f1dc730c307))
+* **server:** give enveloped and raw routes one response writer ([#2655](https://github.com/gaborage/go-bricks/issues/2655)) ([991c1f7](https://github.com/gaborage/go-bricks/commit/991c1f7748f967862cd94e9d83a257bca0bd176a))
+* **server:** move JOSE routes onto the shared response writer ([#2656](https://github.com/gaborage/go-bricks/issues/2656)) ([781ecf1](https://github.com/gaborage/go-bricks/commit/781ecf16ffb789a2bd71b0eb5d93b520fbeee2ab))
+
 ## [0.76.0](https://github.com/gaborage/go-bricks/compare/v0.75.0...v0.76.0) (2026-12-24)
 
 
