@@ -94,6 +94,9 @@ always emitted; `SkipMigratorRole` drops the migrator's.
   for how the runner passes `-schemas`/`-defaultSchema` explicitly — this
   role-level default is the belt to that suspenders, covering any caller
   that provisions roles without going through the runner's explicit args.
+  It holds only while neither the conf nor the environment names a schema or fixes
+  the user, since Flyway consults `search_path` last, and
+  [Duplicate targets](multi_tenant_migration.md#duplicate-targets) cannot see either.
   A migrator provisioned with `SkipMigratorRole` gets no such default, so
   every tenant `DatabaseConfig` a shared-migrator run passes to the runner
   **must** set `postgresql.schema`: the runner emits `-schemas` /

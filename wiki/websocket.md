@@ -51,6 +51,15 @@ func (s *session) Poll(ctx context.Context) ([]string, error) {
 
 Test a session by calling `Receive` and `Poll`; no socket is needed.
 
+A test that registers routes needs a real server's registrar: `Handle` panics when it is given a
+fake `RouteRegistrar` or a wrapper around one. The server is never started, so nothing listens.
+
+```go
+start := server.DefaultRouteRegistry.Count()
+m.RegisterRoutes(server.NewHandlerRegistry(cfg), server.New(cfg, log).ModuleGroup())
+routes := server.DefaultRouteRegistry.Routes()[start:]
+```
+
 ## Errors
 
 | What the session does | What happens |

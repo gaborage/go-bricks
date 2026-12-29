@@ -27,6 +27,9 @@
 >   `ErrSealingNotLinked`. Nothing exported changes.
 > - Path 1, a module's `Init` writing `ModuleDeps` or the shared `*config.Config`, moved to #2146.
 >   This amendment keeps the current fact sources and does not harden them.
+>   [ADR-205](adr_205_shared_deps_write_refusal.md) closes it: such a write refuses startup, within
+>   the limits that ADR lists (a replaced func field, or an interface value that cannot be
+>   compared, such as a value-struct `MeterProvider`, is not seen).
 > - **Threat-model floor.** In-build code outside the module can still reach the internal seam with
 >   a pull `go:linkname`; the Go 1.23 linkname restriction covers the standard library only.
 >   ADR-096 already excludes linkname: the bar is ordinary exported API, so later audits should not
@@ -115,7 +118,8 @@ key are unchanged for a correctly wired service.
 - The inbox dedup tests keep their stub codec, registered and configured through the
   root-internal seam, and `inbox` still does not link `messaging/sealed`.
 - **Two re-aim paths stayed OPEN at acceptance, tracked in #2010** (amended 2026-10-17: the
-  second is closed, the first moved to #2146). This ADR closes the codec half and every
+  second is closed, the first moved to #2146 and is closed by
+  [ADR-205](adr_205_shared_deps_write_refusal.md), within the limits it lists). This ADR closes the codec half and every
   exported sealing door; it does not establish that no code outside the framework can replace
   the seal runtime facts, and it picks no mechanism for the rest:
   - **Shared `ModuleDeps` writes.** The bootstrap reads the key store and meter from the

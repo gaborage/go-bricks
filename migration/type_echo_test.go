@@ -23,7 +23,7 @@ var (
 func TestMigratorIdentityRefusalWithholdsATypeThatIsNotAPlainIdentifier(t *testing.T) {
 	cfgs := map[string]*config.DatabaseConfig{"t1": withType(pgTenant("h", 5432, "d", "s", "u"), dsnShapedType)}
 
-	res, runs := runFleetWith(t, newFlywayMigratorForTest(t), []string{"t1"}, cfgs, sharedMigrator, ActionMigrate)
+	res, runs := runFleetWith(t, newFlywayMigratorForTest(t), []string{"t1"}, cfgs, sharedMigrator, ActionMigrate, 1)
 
 	require.Len(t, res.Results, 1)
 	require.ErrorIs(t, res.Results[0].Err, ErrMigratorIdentityUndeliverable)
@@ -35,7 +35,7 @@ func TestMigratorIdentityRefusalWithholdsATypeThatIsNotAPlainIdentifier(t *testi
 func TestTypeRefusalStillNamesAPlainUnsupportedType(t *testing.T) {
 	cfgs := map[string]*config.DatabaseConfig{"t1": withType(pgTenant("h", 5432, "d", "s", "u"), "postgres")}
 
-	res, _ := runFleetWith(t, newFlywayMigratorForTest(t), []string{"t1"}, cfgs, nil, ActionMigrate)
+	res, _ := runFleetWith(t, newFlywayMigratorForTest(t), []string{"t1"}, cfgs, nil, ActionMigrate, 1)
 
 	require.Len(t, res.Results, 1)
 	assert.EqualError(t, res.Results[0].Err, `migration: database.type must be exactly a supported type: `+

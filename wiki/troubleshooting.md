@@ -100,6 +100,11 @@ Currently this is a documented developer convenience: TestMain always spins up a
 #   exactly disable/allow/require, and not disable beside a client certificate.
 #   Unset the variable, or shadow it with sslcertmode=allow in the DSN ([C74.9])
 
+# config_invalid: PGSERVICE is set in the environment
+# → pgx would take every setting the typed database fields do not state from a libpq
+#   service file. Keep the typed values, move only what they leave unset into the
+#   go-bricks config, then unset PGSERVICE; a connectionstring is refused under it too ([C77.1], [C66.3])
+
 # config_missing: database.host on a DBConfigProvider result
 # → The connect seam refuses an empty PostgreSQL host since pgx v5.11 would dial a
 #   unix socket with TLS dropped; set Host (ADR-050 amendment, [C64.8]). Host is

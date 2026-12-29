@@ -1248,7 +1248,10 @@ does not cancel on the wire, so the hold is that 30s plus their round-trips.
   outright, so a source that outlives the registry's consumers cannot restart one. A later
   `StartConsumers` re-arms the refusal AND starts a fresh observer, so a stop/start cycle leaves
   both drivers working — including for a publisher-only registry, which has no consumer
-  re-subscribe standing behind its observer.
+  re-subscribe standing behind its observer. A `StartConsumers` that fails re-arms nothing: repair
+  stays halted on a stopped registry until a start succeeds. Each start on a stopped registry
+  first re-declares the topology this service owns if the channel was replaced meanwhile, so a
+  queue lost during the stop does not fail every start.
 
 See [ADR-113](adr_113_amqp_topology_redeclare_on_reconnect.md).
 

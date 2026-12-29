@@ -211,6 +211,17 @@ Encrypting that URL is necessary but not sufficient: confirm it names the **same
 database** as the DSN, or you get an encrypted migration applied to the wrong database. Nothing
 in the framework can cross-check a DSN it does not parse.
 
+**A tenant with a `connectionstring` will be refused by `migrate`, `validate` and `info`**
+(ADR-204), a single `--tenant` included, once this CLI's go-bricks pin includes that
+change. The framework does not parse the string, so Flyway would migrate the database `flyway.conf` names and
+report success for a tenant whose own database it never reached. Configure the tenant with
+`type`, `host`, `port`, `database`, `username` and `password` and no `connectionstring`, and
+move the string's `sslmode`/`sslrootcert` to `tls.mode`/`tls.ca`, since the framework-built URL
+outranks the conf's. An Oracle conf must take its URL from `${env.ORACLE_*}`. A tenant that needs a client
+certificate cannot be migrated by this CLI then. `quiesce`
+connects with the string itself and keeps accepting it. Until then the two rules on this
+shape above and below apply.
+
 **Three config shapes keep the conf-owned URL:**
 
 | Shape | Why |
