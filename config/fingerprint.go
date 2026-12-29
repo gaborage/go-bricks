@@ -16,9 +16,9 @@ type SectionFingerprint [sha256.Size]byte
 // config key (`keystore`, `messaging`, …), so two calls tell which sections changed between
 // them, through a map entry, slice element or pointer included. It is the SHA-256 of the
 // section's JSON encoding, which sorts map keys and keeps nil apart from empty. The loaded
-// koanf tree behind the getters is not covered (no exported API writes it), nor is the
-// observability section, which lives only there. Two strings that differ only in invalid UTF-8
-// bytes share an encoding.
+// koanf tree behind the getters is not covered, nor is the observability section, which lives
+// only there: no exported API writes that tree, and SameSource tells whether it was replaced. Two
+// strings that differ only in invalid UTF-8 bytes share an encoding.
 //
 // A nil Config has no sections. The error, for a value JSON cannot encode, names the section and
 // never the value. The caller must not write the Config concurrently.
@@ -41,6 +41,16 @@ func (c *Config) SectionFingerprints() (map[string]SectionFingerprint, error) {
 		fingerprints[key] = fingerprint
 	}
 	return fingerprints, nil
+}
+
+// SameSource reports whether c and other read the same loaded configuration through their getters
+// and InjectInto. A copy of a Config shares its source; a Config built as a literal has none, so
+// assigning one over a loaded Config loses every key outside the typed sections.
+func (c *Config) SameSource(other *Config) bool {
+	if c == nil || other == nil {
+		return c == other
+	}
+	return c.src == other.src
 }
 
 // fingerprintSection drops the encoder's error, which quotes the value it refused.

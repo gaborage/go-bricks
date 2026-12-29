@@ -96,6 +96,26 @@ func TestEveryModuleDepsFieldIsComparedOrNamed(t *testing.T) {
 	}
 }
 
+// Another load carries the same sections but not the loaded tree the getters read.
+func TestRegisterRefusesAReplacedConfigSource(t *testing.T) {
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	registry := NewModuleRegistry(&ModuleDeps{Logger: &recLogger{}, Config: cfg})
+	require.NoError(t, registry.Register(&writerModule{name: "copier", write: func(d *ModuleDeps) {
+		same := *d.Config
+		*d.Config = same
+	}}))
+
+	err = registry.Register(&writerModule{name: "writer", write: func(d *ModuleDeps) {
+		other, loadErr := config.Load()
+		require.NoError(t, loadErr)
+		*d.Config = *other
+	}})
+
+	require.EqualError(t, err, `module registry: shared dependencies changed: config source, `+
+		`detected after Init of module "writer"; modules must not write to ModuleDeps or its Config`)
+}
+
 func TestRegisterExemptsItsOwnWiring(t *testing.T) {
 	deps := guardedDeps()
 	deps.KeyStore = nil

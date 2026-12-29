@@ -10,10 +10,12 @@ import (
 	"github.com/gaborage/go-bricks/config"
 )
 
-// depsBaseline is what every module was handed: the ModuleDeps fields and one fingerprint per
-// config section. Comparing it with the live values tells whether a module wrote to either.
+// depsBaseline is what every module was handed: the ModuleDeps fields, one fingerprint per
+// config section, and a shallow copy of the Config, which keeps its source. Comparing it with the
+// live values tells whether a module wrote to either.
 type depsBaseline struct {
 	deps     ModuleDeps
+	config   *config.Config
 	sections map[string]config.SectionFingerprint
 }
 
@@ -22,16 +24,24 @@ func newDepsBaseline(deps *ModuleDeps) (*depsBaseline, error) {
 	if err != nil {
 		return nil, fmt.Errorf("module registry: %w", err)
 	}
-	return &depsBaseline{deps: *deps, sections: sections}, nil
+	baseline := &depsBaseline{deps: *deps, sections: sections}
+	if deps.Config != nil {
+		handedOut := *deps.Config
+		baseline.config = &handedOut
+	}
+	return baseline, nil
 }
 
 // check refuses any difference between the baseline and deps. The error names the ModuleDeps
-// fields and config sections that differ, and the checkpoint `at` which that was seen, never a
-// value. The func fields are not compared: Go cannot tell two method values or two closures of
-// one literal apart (ADR-205).
+// fields and config sections that differ, or that the config's source was replaced, and the
+// checkpoint `at` which that was seen, never a value. The func fields are not compared: Go
+// cannot tell two method values or two closures of one literal apart (ADR-205).
 func (b *depsBaseline) check(deps *ModuleDeps, at string) error {
 	changed := changedDepsFields(&b.deps, deps)
 	if b.deps.Config == deps.Config {
+		if !deps.Config.SameSource(b.config) {
+			changed = append(changed, "config source")
+		}
 		sections, err := deps.Config.SectionFingerprints()
 		if err != nil {
 			return fmt.Errorf("module registry: %s: %w", at, err)

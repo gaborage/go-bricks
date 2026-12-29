@@ -31,7 +31,9 @@ that changed. It never carries a value.
 
 - **Config:** the `deps.Config` pointer is the same, and so is each top-level section's fingerprint,
   the SHA-256 of its canonical JSON (`config.Config.SectionFingerprints`). A type-walk test fails on
-  a config field that encoding could hide.
+  a config field that encoding could hide. The loaded koanf tree behind `InjectInto` and the config
+  getters must be the same one (`config.Config.SameSource`): `*deps.Config = config.Config{…}` keeps
+  the pointer and can carry every section over, but drops that tree.
 - **`ModuleDeps`:** the flags compare with `==`. An interface field compares by dynamic type, then by
   `==`, which is identity for a pointer. A value that cannot be compared matches on type alone, so
   the comparison never panics. Nil equals nil, so a hand-built `ModuleDeps` works.
@@ -53,8 +55,8 @@ There is no key to turn the guard off.
   implementer of an interface, and for every closure of one literal, so a replaced resolver would
   compare equal. A module can still replace one.
 - An interface value that cannot be compared, and is replaced by another of its type, is not seen.
-- The loaded koanf tree behind `InjectInto` and the config getters is not fingerprinted: no exported
-  API writes it, and its getters return copies.
+- The loaded koanf tree behind `InjectInto` and the config getters is compared by identity, not
+  content: no exported API writes it, and its getters return copies.
 - A write made after the last `Init`, from a later module callback, is not checked.
 
 ## Alternatives considered

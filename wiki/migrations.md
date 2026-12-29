@@ -19646,23 +19646,27 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C77.3] A module's `Init` that writes to `ModuleDeps` or `deps.Config` fails registration · breaking · when: match
 
-- detect: an assignment through the deps a module receives, or through a map, slice or pointer read
-  from its config:
+- detect: list every module `Init` and read each one, with the helpers it passes `deps` or
+  `deps.Config` to, for an assignment through the deps it receives, or through a map, slice or
+  pointer read from its config:
 
   ```bash
+  git grep --untracked -nE '\) Init\(' -- '*.go'
   git grep --untracked -nE '[dD]eps\.[A-Za-z.]+(\[[^]]*\])?(\.[A-Za-z.]+)? *(=|\+=|\+\+)[^=]' -- '*.go'
   git grep --untracked -nE '(delete|clear|copy|slices\.Sort[A-Za-z]*|sort\.[A-Za-z]+)\(.*(Config|cfg)\.' -- '*.go'
   ```
 
-  Neither finds a write through a local variable: read each `Init` that keeps a config map, slice or
-  pointer, or passes `deps` or `deps.Config` to a helper.
+  The last two only point at likely writes. They miss a parameter with another name
+  (`d.Config.App.Name = "service"`), a write through a local variable, and a whole-value write
+  (`*deps.Config = …`), so no hits is not a no-match.
 - gate: match = a module's `Init`, or code it calls, writes a `ModuleDeps` field, or a field, map
   entry or slice element reachable from `deps.Config`; or code outside a module writes one of them
   between two `RegisterModule` calls. no-match = modules only read them, or write to a copy of a
   section whose maps and slices they cloned.
 - scope: `ModuleRegistry.Register` and `App.RegisterModule`. Compared: every
-  `ModuleDeps` field except the four funcs (`DB`, `DBByName`, `Messaging`, `Cache`), and every
-  top-level config section. **Unchanged**: the registry's own wiring of a scheduler, outbox, inbox or
+  `ModuleDeps` field except the four funcs (`DB`, `DBByName`, `Messaging`, `Cache`), every
+  top-level config section, and whether the config still reads the loaded source it was built with.
+  **Unchanged**: the registry's own wiring of a scheduler, outbox, inbox or
   keystore module; a config changed before the first `RegisterModule`; every signature and config key.
 - before (v0.76.0): the write took effect for every later module and framework read, silently.
 - after: `RegisterModule` returns `module registry: shared dependencies changed: config section
