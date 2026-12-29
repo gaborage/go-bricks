@@ -2413,7 +2413,7 @@ messages silently in every tenant.
 
 ### [ADR-143: A Fleet Run Refuses a Tenant Whose Migration Target Another Tenant Claimed](adr_143_duplicate_migration_target_refusal.md)
 
-**Date:** 2026-10-04 | **Status:** Accepted | **Breaking:** a `MigrateAll` run in which two tenants resolve to one migration target now ends `ErrFleetSplit` instead of clean
+**Date:** 2026-10-04 (amended 2026-10-17, ADR-149; 2026-12-29, ADR-204) | **Status:** Accepted | **Breaking:** a `MigrateAll` run in which two tenants resolve to one migration target now ends `ErrFleetSplit` instead of clean
 
 Two tenants on one target both reported success: the second found the shared history at head,
 a false green. Each `MigrateAll` call now keeps a mutex-guarded claim set; a tenant whose
@@ -2524,7 +2524,7 @@ fails at `ToSQL()` instead of reaching the database.
 
 ### [ADR-149: A Type-less Tenant Runs With the Runner's Vendor, and an Undeliverable Migrator Identity Is Refused](adr_149_typeless_tenant_runs_with_runner_vendor.md)
 
-**Date:** 2026-10-17 (amended 2026-12-10, ADR-183) | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
+**Date:** 2026-10-17 (amended 2026-12-10, ADR-183; 2026-12-29, ADR-204) | **Status:** Accepted | **Breaking:** a type-less tenant now receives its `DB_*`/`ORACLE_*` variables from its own fields or the `MigratorIdentity` overlay, and `MigrateAll` refuses an overlay whose tenant vendor is neither `postgresql` nor `oracle`
 
 The Flyway run path resolved a type-less tenant's vendor from the runner for the URL, schema
 args, conf and duplicate-target key, but the environment builder switched on the tenant's raw
@@ -3538,6 +3538,22 @@ it lands during a setup.
 
 ---
 
+### [ADR-204: A Fleet Run Refuses a Tenant Configured With a Connection String](adr_204_connection_string_tenant_refused.md)
+
+**Date:** 2026-12-29 | **Status:** Accepted | **Breaking:** `MigrateAll`, and so `go-bricks-migrate`, refuses a tenant with a non-empty `database.connectionstring` before Flyway runs, where it migrated the conf's target and reported success
+
+The framework does not parse a connection string, so nothing about the database it names reaches
+Flyway: two tenants with different strings got one identical run each, both succeeded, and the
+second tenant's database was never migrated. `MigrateAll` now refuses such a tenant for migrate,
+validate and info with `migration.ErrConnectionStringTenant`, whatever its type, schema or discrete
+fields, after the undeliverable-identity and unsupported-type refusals. `MigrateFor` and the other
+single-configuration verbs, and the CLI's `quiesce`, still accept a string. Amends ADR-085, ADR-143
+and ADR-149. See [migrations.md](migrations.md) `[C77.2]`.
+
+**Key Benefits:** a clean fleet verdict no longer covers a database Flyway never reached.
+
+---
+
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
 
 **Date:** 2026-09-08 (amended 2026-10-04, #1568) | **Status:** Accepted | **Breaking:** `DeclareQueueWithDLQ` declares the primary queue AND the derived `<queue>.dlq` parking queue as QUORUM queues by default, where both used to take the broker's default queue type; the amendment is additive
@@ -3863,7 +3879,7 @@ key material is caught by shape where no name needle could match.
 
 ### [ADR-085: The Framework Owns the PostgreSQL Flyway JDBC URL](adr_085_framework_owned_flyway_url.md)
 
-**Date:** 2026-08-24 | **Status:** Accepted | **Breaking:** `flyway.url` in a conf is outranked for PG discrete-field configs; PG mTLS migrations refused
+**Date:** 2026-08-24 (amended 2026-12-29, ADR-204) | **Status:** Accepted | **Breaking:** `flyway.url` in a conf is outranked for PG discrete-field configs; PG mTLS migrations refused
 
 `database.tls` reached Flyway only as `DB_SSL*` environment variables that the operator's
 `flyway.conf` may or may not have interpolated into its own JDBC URL — so a conf naming no
@@ -4379,7 +4395,7 @@ into the client's error text through a redirect.
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-202) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-204) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

@@ -1,7 +1,7 @@
 # ADR-085: The framework owns the PostgreSQL Flyway JDBC URL
 
 - **Status**: Accepted
-- **Date**: 2026-08-24
+- **Date**: 2026-08-24 (amended 2026-12-29, [ADR-204](adr_204_connection_string_tenant_refused.md))
 - **Related**: [ADR-062](adr_062_database_tls_fail_closed.md) (`database.tls` validation, whose residual "reaching Flyway" gap this closes) · [ADR-018](adr_018_multi_tenant_migration_cli.md) (the per-tenant `*config.DatabaseConfig` this builds from) · [ADR-019](adr_019_migration_audit_delivery.md) (the audit stream that records what the migration did)
 
 ## Context
@@ -206,6 +206,9 @@ or databases gets a distinct URL per tenant, from the same source the runtime us
   URL is necessary but NOT sufficient: confirm it names the SAME host and database as the
   DSN, because an encrypted migration applied to the wrong target is still the wrong target,
   and nothing in the framework can cross-check a DSN it does not parse.
+  For the same reason `MigrateAll` refuses a `connectionstring` tenant outright since
+  [ADR-204](adr_204_connection_string_tenant_refused.md); this rule holds for
+  `Migrate`, `MigrateFor` and the other single-configuration verbs.
 - **Breaking**: a PostgreSQL config carrying both `database.connectionstring` and any
   `database.tls.*` field now fails the migration with
   `errors.Is(err, migration.ErrMigrationTLSWithConnectionString)` instead of running on the

@@ -9,6 +9,10 @@
 > below is closed. With `MigratorIdentity` set, a tenant whose vendor resolves to
 > neither no longer runs unkeyed as today: it is refused with
 > `ErrMigratorIdentityUndeliverable` before the claim.
+>
+> **Amended (2026-12-29, [ADR-204](adr_204_connection_string_tenant_refused.md)):**
+> `MigrateAll` refuses a tenant with a `connectionstring` before the claim, with
+> `ErrConnectionStringTenant`, so it no longer runs unkeyed.
 
 ## Context
 

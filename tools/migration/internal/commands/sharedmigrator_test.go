@@ -275,21 +275,14 @@ func assertTypeRefusal(t *testing.T, run *fleetRun, tenant, dbType string) {
 	}
 }
 
+// Judged at the provider: whether MigrateAll then runs the tenant is the go-bricks pin's rule.
 func TestSharedMigratorAcceptsTypeInferredFromConnectionString(t *testing.T) {
-	unsetSharedMigratorEnv(t)
-	run := runSharedFileFleet(t, `
-multitenant:
-  enabled: true
-  tenants:
-    t1:
-      database:
-        connectionstring: postgres://u@h3.db.example.com:5432/d
-        postgresql:
-          schema: `+sharedSchema+`
-`, sharedArmedFlag)
-
-	require.NoError(t, run.err, run.output)
-	assert.Equal(t, 1, run.invocations)
+	p := &sharedMigratorProvider{inner: &tlsValidatingProvider{inner: &stubProvider{
+		cfg: &config.DatabaseConfig{ConnectionString: "postgres://u@h3.db.example.com:5432/d"},
+	}}}
+	cfg, err := p.DBConfig(t.Context(), "t1")
+	require.NoError(t, err)
+	assert.Equal(t, config.PostgreSQL, cfg.Type)
 }
 
 func TestSharedMigratorRunsOracleAndSchemaTargetedTenants(t *testing.T) {
