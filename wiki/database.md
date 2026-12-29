@@ -756,9 +756,10 @@ configured it, so `disable` beside it is accepted, and pgx then sends no certifi
 Unset the variable or shadow it with `sslcertmode=allow` in the DSN. No
 `sslcertmode` value is a TLS claim, so it never trips the unix-socket rule.
 
-Two pgx quirks worth knowing when choosing a mode: `require` plus `ca` behaves as
-`verify-ca` (a documented libpq inheritance), and the sentinel `ca: system` means the OS
-trust store and forces `verify-full` regardless of the configured mode. `require` without
+Three pgx quirks worth knowing when choosing a mode: `require` plus `ca` behaves as
+`verify-ca` (a documented libpq inheritance), the sentinel `ca: system` means the OS
+trust store and forces `verify-full` regardless of the configured mode, and `verify-ca` without
+a CA uses the OS trust store and also checks the host name, as `verify-full` does. `require` without
 `ca` provides encryption without server authentication — pair it with `ca`, or use
 `verify-ca`/`verify-full`, wherever the peer's identity matters.
 
