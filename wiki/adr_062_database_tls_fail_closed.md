@@ -1,7 +1,31 @@
 # ADR-062: Fail Closed on `database.tls` Misconfiguration (Mode Allowlist + Material/Mode Coherence)
 
-**Status:** Accepted (amended 2026-08-24, 2026-09-13, 2026-11-10, 2026-11-12)
+**Status:** Accepted (amended 2026-08-24, 2026-09-13, 2026-11-10, 2026-11-12, 2026-12-29)
 **Date:** 2026-08-14
+
+## Amendment (2026-12-29, #2393): typed fields are refused under `PGSERVICE`, and `disable` keeps ignoring the default certificate pair
+
+The 2026-11-12 amendment left two sources unread. pgx v5.13.0 ranks a service section above the
+environment for every key the built DSN does not state, so with `PGSERVICE` set the typed-field
+rules judged values pgx then replaced: a section saying `sslcertmode=disable` dropped the
+configured `database.tls.cert`/`key`, one saying `sslmode=disable` beat `PGSSLMODE=verify-full`
+where `database.tls.mode` was unset, and a missing service file passed startup and failed the
+first connection.
+
+**A PostgreSQL section on typed fields is refused while `PGSERVICE` is non-empty**, as a
+`connectionstring` already is (`[C66.3]`), whatever its TLS mode and whether or not the service
+file exists. pgx ignores an empty `PGSERVICE`, and so does the rule. It runs before every other
+rule of that arm, since each judges a setting the service would outrank. The refusal is a
+`ConfigError` on the section, naming `PGSERVICE` and never its value. Oracle sections do not
+reach it. Reading the service file and judging the merge was rejected: a section can set any
+session parameter, `search_path` included, so the go-bricks config would stop being where a
+deployment's database settings are read.
+
+**`sslcertmode=disable` beside a certificate that exists only at pgx's default
+`~/.postgresql/postgresql.crt`/`postgresql.key` stays accepted, on both arms.** Nobody configured
+that pair, and `disable` is how an operator tells pgx not to send it. This is the intended
+behavior and no longer a known limit. Oracle tests pin both decisions against
+`pgconn.ParseConfig`. See `[C77.1]`.
 
 ## Amendment (2026-11-12, #2376): the typed fields' client certificate includes `PGSSLCERT`/`PGSSLKEY`
 
@@ -22,13 +46,9 @@ load nothing for, failing closed. The refusal is the existing `ConfigError` on `
 and its exit names the source that supplied the certificate (`database.tls.cert and
 database.tls.key`, or `PGSSLCERT/PGSSLKEY in the environment`), never a value. The
 connection-string arm's verdicts do not move. A shared fixture table pins the verdicts against
-`pgconn.ParseConfig`. Known limit: pgx's default `~/.postgresql/postgresql.crt`/`postgresql.key`
-pair is not counted by either arm, because reading files under `HOME` at validation is a wider
-change, tracked separately. A second limit: the typed-field arm does not read a `PGSERVICE`
-section, which pgx ranks above the environment for every key the built DSN does not state
-(`sslcertmode`, `sslcert`, `sslkey`), so the rule judges the environment's values where a
-service names others. The connection-string arm refuses a service outright; doing the same on
-the typed arm is its own breaking decision.
+`pgconn.ParseConfig`. Neither arm counts pgx's default
+`~/.postgresql/postgresql.crt`/`postgresql.key` pair, and the typed-field arm did not consider
+`PGSERVICE`; the 2026-12-29 amendment above settles both.
 
 Considered and rejected: refusing every env-supplied client certificate on the typed fields.
 It is wider than the defect and breaks deployments that mount a certificate through the

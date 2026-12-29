@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -301,6 +302,35 @@ var PostgresServiceCases = []PostgresServiceCase{
 	{Name: "pgservicefile_without_service", DSN: tcpHostUserDSN, Env: [][2]string{{"PGSERVICEFILE", "/x"}}, PgxHost: tcpHost},
 }
 
+// PostgresTypedServiceCase is a typed-field section under PGSERVICE whose service section, the
+// ini lines in Section, changes what pgx does with the settings go-bricks judged: Mode and, when
+// Cert is set, database.tls.cert/key, over Env. config refuses every row.
+type PostgresTypedServiceCase struct {
+	Name    string
+	Section string
+	Mode    string
+	Cert    bool
+	Env     [][2]string
+}
+
+// ServiceFileBody is the pg_service.conf body that defines c's section as service name.
+func (c *PostgresTypedServiceCase) ServiceFileBody(name string) string {
+	return "[" + name + "]\n" + c.Section + "\n"
+}
+
+// PostgresTypedServiceName is the service these rows name through PGSERVICE.
+const PostgresTypedServiceName = serviceName
+
+// The typed-field PGSERVICE rows the pgx oracle asserts one by one (#2393).
+var (
+	PostgresTypedServiceDropsCert = PostgresTypedServiceCase{
+		Name: "service_disables_configured_client_cert", Section: "sslcertmode=" + sslModeDisable, Mode: sslModeRequire, Cert: true,
+	}
+	PostgresTypedServiceDropsTLS = PostgresTypedServiceCase{
+		Name: "service_disables_tls_over_pgsslmode", Section: "sslmode=" + sslModeDisable, Env: [][2]string{{envPGSSLMODE, sslModeVerifyFull}},
+	}
+)
+
 // PostgresSSLEnvVars is every PGSSL* variable config's PostgreSQL validators judge; config's
 // tests pin it to the production table.
 var PostgresSSLEnvVars = []string{envPGSSLMODE, envPGSSLROOTCERT, envPGSSLCERT, envPGSSLKEY, envPGSSLNEG, EnvPGSSLCertMode}
@@ -332,5 +362,26 @@ func SetEnv(t testing.TB, env [][2]string) {
 	t.Helper()
 	for _, e := range env {
 		t.Setenv(e[0], e[1])
+	}
+}
+
+// WriteDefaultPostgresCertPair writes the client pair pgx falls back to under a temporary HOME
+// (~/.postgresql) and APPDATA (postgresql, which pgx reads on Windows). Neither file is a
+// certificate, so pgx fails to parse wherever it reads them.
+func WriteDefaultPostgresCertPair(t testing.TB) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("APPDATA", home)
+	for _, dir := range []string{".postgresql", "postgresql"} {
+		dir = filepath.Join(home, dir)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"postgresql.crt", "postgresql.key"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("not a certificate"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

@@ -728,6 +728,15 @@ env-sourced one — or shadow that variable with a non-claiming DSN key, which i
 rule reached past — or point the DSN at a TCP host, which clears them all. A DSN the
 scanner cannot tokenize passes through unjudged, same as it always has.
 
+**Typed fields are refused under `PGSERVICE` too (ADR-062 amendment 2026-12-29, `[C77.1]`).** pgx
+ranks a service section above the environment for every key the built DSN does not state, so the
+rules here would judge settings pgx then replaces. A PostgreSQL section on typed fields therefore
+fails validation while `PGSERVICE` is non-empty, whether or not the service file exists. Keep
+the typed values, which pgx already used over the service's, move only the settings they leave
+unset (such as `tls.mode`) into the go-bricks config, and unset the variable; a setting with no
+typed field goes into its own `PG*` variable (`PGAPPNAME`, `PGOPTIONS`) or into a
+`connectionstring` that replaces the fields.
+
 **`sslcertmode` is judged on both doors (ADR-062 amendments 2026-11-10 and 2026-11-12, `[C74.9]`).** The
 effective value is the `connectionstring`'s `sslcertmode` key when present, empty included,
 else `PGSSLCERTMODE` when set — set but empty counts, unlike the other `PGSSL*` variables —
@@ -740,9 +749,8 @@ socket, or `database.tls.mode` is `disable` and the effective `sslrootcert` (`da
 else `PGSSLROOTCERT`) is not `system`, which pgx answers with `verify-full` (`PGSSLMODE` is not
 read, so an unset mode counts as `prefer`); in a `connectionstring`, an effective non-empty `sslcert`/`sslkey`
 (`PGSSLCERT`/`PGSSLKEY` included). The refusal names which source supplied the certificate.
-Neither arm reads pgx's default `~/.postgresql/postgresql.crt`/`postgresql.key` pair, and
-the typed-field arm does not read a `PGSERVICE` section, which pgx ranks above the environment
-for the keys the built DSN does not state.
+Neither arm counts pgx's default `~/.postgresql/postgresql.crt`/`postgresql.key` pair: nobody
+configured it, so `disable` beside it is accepted, and pgx then sends no certificate.
 Unset the variable or shadow it with `sslcertmode=allow` in the DSN. No
 `sslcertmode` value is a TLS claim, so it never trips the unix-socket rule.
 
