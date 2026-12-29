@@ -3897,7 +3897,8 @@ connecting without the client certificate, because the framework does not forwar
 `connectionstring` configs keep the conf-owned URL; a `connectionstring` carrying
 `database.tls.*` fails on `ErrMigrationTLSWithConnectionString`, since the migrator cannot
 assume the per-tenant config passed `config.Validate`. In a `MigrateAll` run every
-`connectionstring` tenant is refused before that, on `ErrConnectionStringTenant` (ADR-204).
+`connectionstring` tenant is refused before that, on `ErrConnectionStringTenant` (ADR-204), or on
+an unsupported type or an undeliverable `MigratorIdentity`, which are checked first.
 
 **Key Benefits:** a `database.tls` setting that is a guarantee rather than an advisory, one
 source of truth for the migration target, and `ApplicationName` without a per-conf hand-edit.
