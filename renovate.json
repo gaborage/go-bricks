@@ -6,6 +6,26 @@
   "postUpdateOptions": ["gomodTidy"],
   "packageRules": [
     {
+      "description": "Update the indirect Go requirements of both modules, which Renovate disables by default, as one PR a week: without this, golang.org/x/crypto, golang.org/x/net, moby and the rest move only when a direct dependency or `make update` lifts them. Every raise is also a new minimum for each service that uses go-bricks, which is why they travel together, weekly, and are typed chore like any other indirect update (no release of their own). go.opentelemetry.io is excluded because the opentelemetry-go rules below own it, including the modules held on purpose. This rule stays first so that a later rule's group or hold wins.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "matchPackageNames": ["!go.opentelemetry.io/**"],
+      "enabled": true,
+      "groupName": "indirect go dependencies",
+      "schedule": ["* * * * 2"],
+      "prBodyNotes": [
+        "**If CI's verify-mod is red**, `go.work.sum` needs settling, which Renovate does not do: on this branch run `go mod download && go build ./...`, then commit the `go.work.sum` change. No `go.opentelemetry.io` line may move in either `go.mod`; if one does, a dependency in this PR now requires it, so check what that changes for services before merging."
+      ]
+    },
+    {
+      "description": "Never propose a major for an indirect requirement: the dependency that imports the package picks its import path, so go mod tidy would drop the new major. A separate rule because an update type is known only after the lookup, and the rule above has to enable the dependency before it.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "matchUpdateTypes": ["major"],
+      "matchPackageNames": ["!go.opentelemetry.io/**"],
+      "enabled": false
+    },
+    {
       "description": "Keep the echo/v5 engine and its OpenTelemetry companion on one PR so the engine and its instrumentation always update together.",
       "matchDatasources": ["go"],
       "matchPackageNames": [
@@ -15,7 +35,7 @@
       "groupName": "echo (engine + otel)"
     },
     {
-      "description": "Group every go.opentelemetry.io/otel and go.opentelemetry.io/contrib module into one PR. This overrides config:recommended's two monorepo groups (OpenTelemetry Go core and contrib), because their releases only work as a whole: a contrib release requires the matching core, and core moves the v0 log exporters, which MVS does not lift. otelhttp and go.opentelemetry.io/proto/otlp stay held on purpose. Both are indirect in the root and in tools/migration, and no rule here enables them (the tools/migration rule below enables only the otel modules and contrib runtime): only the test-only testcontainers path imports otelhttp's packages, but grpc-gateway, which the OTLP exporters pull in, sets its minimum version, and a requirement is a floor rather than a ceiling, so pinning otelhttp ahead of grpc-gateway would force its behavior changes on every consumer. Each moves only when a dependency requires it: otelhttp when grpc-gateway raises its requirement (v2.32.0 raised it to v0.72.0), proto/otlp when an exporter release does. go.opentelemetry.io/proto/slim/otlp, which the exporters pull in beside proto/otlp, is held the same way. Every grouped PR needs the exporter client diff in prBodyNotes, because the framework builds the OTLP/HTTP exporters' http.Client itself. Land a major slice, a release that breaks the published go-bricks under GOWORK=off, or a PR whose verify-mod is red, with the recipe there: go get every grouped module, tidy both modules around go work sync, a scope check, and both GOWORK modes. Renovate leaves a major (v0 to v1) slice untidied, and that slice always needs the recipe.",
+      "description": "Group every go.opentelemetry.io/otel and go.opentelemetry.io/contrib module into one PR. This overrides config:recommended's two monorepo groups (OpenTelemetry Go core and contrib), because their releases only work as a whole: a contrib release requires the matching core, and core moves the v0 log exporters, which MVS does not lift. otelhttp and go.opentelemetry.io/proto/otlp stay held on purpose. Both are indirect in the root and in tools/migration, and no rule here enables them (the indirect rule above excludes go.opentelemetry.io, and the tools/migration rule below enables only the otel modules and contrib runtime): only the test-only testcontainers path imports otelhttp's packages, and a requirement is a floor rather than a ceiling, so raising otelhttp ahead of the modules that need it would force its behavior changes on every consumer that uses it. Each moves only when a dependency requires it: otelhttp when testcontainers-go does (v0.45.0 asks for v0.69.0; our v0.72.0 is left from grpc-gateway v2.32.0, which stopped requiring otelhttp in v2.34.0), proto/otlp when an exporter release does. go.opentelemetry.io/proto/slim/otlp, which the exporters pull in beside proto/otlp, is held the same way. Every grouped PR needs the exporter client diff in prBodyNotes, because the framework builds the OTLP/HTTP exporters' http.Client itself. Land a major slice, a release that breaks the published go-bricks under GOWORK=off, or a PR whose verify-mod is red, with the recipe there: go get every grouped module, tidy both modules around go work sync, a scope check, and both GOWORK modes. Renovate leaves a major (v0 to v1) slice untidied, and that slice always needs the recipe.",
       "matchDatasources": ["go"],
       "matchPackageNames": [
         "go.opentelemetry.io/otel{/,}**",
@@ -28,7 +48,7 @@
       ]
     },
     {
-      "description": "Enable tools/migration's indirect OpenTelemetry requirements, so a grouped OpenTelemetry minor PR moves both go.mod files together. With this rule the PR's output matches go work sync plus a second tidy byte for byte, and go.work.sum stays unchanged. It enables only the otel modules and contrib runtime: otelhttp, go.opentelemetry.io/proto/otlp and go.opentelemetry.io/auto/sdk stay disabled like every other indirect requirement. Two cases still need the landing recipe from the opentelemetry-go rule: a major slice, which Renovate leaves untidied, and a release that breaks the published go-bricks under GOWORK=off.",
+      "description": "Enable tools/migration's indirect OpenTelemetry requirements, so a grouped OpenTelemetry minor PR moves both go.mod files together. With this rule the PR's output matches go work sync plus a second tidy byte for byte, and go.work.sum stays unchanged. It enables only the otel modules and contrib runtime: otelhttp, go.opentelemetry.io/proto/otlp and go.opentelemetry.io/auto/sdk stay disabled, because the indirect rule above excludes go.opentelemetry.io. Two cases still need the landing recipe from the opentelemetry-go rule: a major slice, which Renovate leaves untidied, and a release that breaks the published go-bricks under GOWORK=off.",
       "matchManagers": ["gomod"],
       "matchFileNames": ["tools/migration/go.mod"],
       "matchDepTypes": ["indirect"],
