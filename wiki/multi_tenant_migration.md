@@ -342,10 +342,13 @@ targeting a schema is the whole wiring — add a `postgresql` block to the secre
 }
 ```
 
-An empty schema keeps legacy behavior unchanged **by default** — the environment
-(`FLYWAY_DEFAULT_SCHEMA`, `FLYWAY_SCHEMAS`), then the conf file, then the
-connection's `search_path` decides where migrations land, and the
-[duplicate-target check](#duplicate-targets) cannot see the first two. A migrator
+An empty schema keeps legacy behavior unchanged **by default**: Flyway's own
+settings decide where migrations land. `flyway.defaultSchema` wins when set,
+otherwise the first entry of `flyway.schemas`, otherwise the connection's
+`search_path`. Each setting is resolved on its own, its environment variable
+(`FLYWAY_DEFAULT_SCHEMA`, `FLYWAY_SCHEMAS`) overriding its conf value, so a
+conf-owned `flyway.defaultSchema` still beats `FLYWAY_SCHEMAS`. The
+[duplicate-target check](#duplicate-targets) sees neither setting. A migrator
 shared across tenants has no role-level `search_path` to fall back on (see
 [Shared and out-of-band migrators](migration_roles.md#shared-and-out-of-band-migrators)),
 so build that runner with `migration.NewFlywayMigrator(cfg, log).WithSharedMigrator()`:
