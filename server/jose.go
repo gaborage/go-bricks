@@ -47,7 +47,7 @@ const (
 )
 
 // joseObservability bundles the optional logger / tracer / meter so they thread cleanly
-// through wrap() into joseDecodeRequestWithObs and joseHandleResponseWithObs without bloating
+// through wrap() into joseDecodeRequestWithObs and joseEncoder without bloating
 // those signatures or the HandlerRegistry struct.
 type joseObservability struct {
 	logger       logger.Logger
@@ -308,7 +308,7 @@ func panicJOSERegistration(d *RouteDescriptor, msg string, cause error) {
 //
 // On success: marks the context inbound-verified and stashes the verified Claims.
 // On failure: returns an IAPIError with the JOSE-specific code; the caller invokes
-// obs.recordFailure() before forwarding to the plaintext error formatter.
+// obs.recordFailure() before forwarding to the minimal plaintext answer (writeMinimalError).
 func joseDecodeRequestWithObs(c *echo.Context, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) IAPIError {
 	_, span := obs.tracerOrNoop().Start(c.Request().Context(), "jose.decode_request",
 		trace.WithSpanKind(trace.SpanKindServer),
@@ -373,145 +373,78 @@ func joseDecodeRequestInner(c *echo.Context, p *jose.Policy, r jose.KeyResolver)
 	return nil
 }
 
-// joseHandleResponseWithObs wraps joseHandleResponse with an OTEL span and records
-// failures via obs. The wrapped form is the only call site exercised at runtime —
-// joseHandleResponse remains a separate package-private method (without the trailing
-// Obs suffix on the actual implementation) for testability and so the
-// responseWriter.write-style signature is preserved for any future direct callers.
-func (w *responseWriter) joseHandleResponseWithObs(c *echo.Context, response any, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
-	_, span := obs.tracerOrNoop().Start(c.Request().Context(), "jose.encode_response",
+// joseEncoder builds the sealed bodies of a JOSE route. It refuses to seal for a request that
+// was not verified: an error then goes out in the minimal plaintext shape, to a peer whose
+// identity was never confirmed.
+type joseEncoder struct {
+	policy   *jose.Policy
+	resolver jose.KeyResolver
+	obs      *joseObservability
+}
+
+// encodeResult seals the {data, meta} envelope for a ResultEnvelopeProvider and the bare data
+// for every other result.
+func (e *joseEncoder) encodeResult(c *echo.Context, res handlerResult, log logger.Logger) (wireBody, IAPIError) {
+	if !jose.IsInboundVerified(c.Request().Context()) {
+		// Defense in depth: unreachable given the bidirectional-symmetry registration check.
+		return wireBody{}, &joseAPIError{code: "JOSE_INVARIANT_VIOLATION", message: "Outbound encryption refused: inbound not verified", status: http.StatusInternalServerError}
+	}
+	if !res.enveloped {
+		return e.seal(c, res.data)
+	}
+	return e.seal(c, resultEnvelope(c, res, log))
+}
+
+// encodeError seals the standard error envelope once the request verified: the channel is
+// trusted enough then to carry diagnostics back to the peer.
+//
+// SECURITY: details reach the wire only through devDetails, the same gate the enveloped
+// and raw encoders use (app.debug AND a development environment, ADR-084). Encryption to
+// an authenticated peer is not a license to widen the policy: the ciphertext is decrypted
+// and often logged on the peer's side, so a production envelope carries code, message and
+// meta only.
+func (e *joseEncoder) encodeError(c *echo.Context, apiErr IAPIError, cfg *config.Config) (wireBody, IAPIError) {
+	if !jose.IsInboundVerified(c.Request().Context()) {
+		return wireBody{}, apiErr
+	}
+	return e.seal(c, errorEnvelope(c, apiErr, cfg))
+}
+
+// seal marshals and seals body under an OTEL span. Only a body that cannot be marshaled or
+// sealed is recorded as a failure; a handler's own error, sealed like any body, is not. The
+// failure counter isn't a pure crypto-failure signal, though: pre-trust inbound rejections
+// (wrong content-type, oversized/missing body) also increment it, in runJOSEInbound.
+func (e *joseEncoder) seal(c *echo.Context, body any) (wireBody, IAPIError) {
+	ctx := c.Request().Context()
+	_, span := e.obs.tracerOrNoop().Start(ctx, "jose.encode_response",
 		trace.WithSpanKind(trace.SpanKindServer),
 		trace.WithAttributes(attribute.String("jose.direction", "outbound")),
 	)
 	defer span.End()
 	start := time.Now()
 
-	err := w.joseHandleResponse(c, response, apiErr, p, r, obs)
-	var unusable *unusableStatusError
-	if errors.As(err, &unusable) {
-		return w.refuseStatus(c, unusable.status, unusable.code) // nothing was sealed or written yet: the handler is at fault, not the encoder
+	compact, failure := e.marshalAndSeal(c, body)
+	if failure != nil {
+		span.SetStatus(codes.Error, failure.ErrorCode())
+		span.SetAttributes(attribute.String("jose.error.code", failure.ErrorCode()))
+		e.obs.recordFailure(ctx, c, "outbound", failure)
+		return wireBody{}, failure
 	}
+	e.obs.recordDuration(ctx, "encode_response", time.Since(start))
+	return wireBody{sealed: compact}, nil
+}
+
+func (e *joseEncoder) marshalAndSeal(c *echo.Context, body any) (string, IAPIError) {
+	payload, err := json.Marshal(body)
 	if err != nil {
-		span.SetStatus(codes.Error, errCodeJOSEOutboundFailed)
-		span.SetAttributes(attribute.String("jose.error.code", errCodeJOSEOutboundFailed))
-		return err
+		return "", &joseAPIError{code: errCodeJOSEOutboundFailed, message: "Failed to marshal response", status: http.StatusInternalServerError}
 	}
-	obs.recordDuration(c.Request().Context(), "encode_response", time.Since(start))
-	return nil
+	return e.sealPayload(c, payload)
 }
 
-// joseHandleResponse routes the post-handler success or error path through the JOSE
-// outbound encoder. Enforces the security invariant: refuses to produce an encrypted
-// response if inbound was not verified, even if the outbound policy is set.
-//
-// obs is non-nil at production call sites (joseHandleResponseWithObs); only actual JOSE
-// crypto failures (seal/encrypt errors) call obs.recordFailure here. Normal post-trust
-// handler IAPIErrors (validation/business) are encrypted successfully and DO NOT count
-// toward jose.failures.total. Note the counter isn't a pure crypto-failure signal, though
-// — pre-trust inbound rejections (wrong content-type, oversized/missing body) also
-// increment it via runJOSEInbound's recordFailure call.
-func (w *responseWriter) joseHandleResponse(c *echo.Context, response any, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
-	if !jose.IsInboundVerified(c.Request().Context()) {
-		// Defense in depth: if the wrapper somehow skipped inbound verification but
-		// still routed through joseHandleResponse, refuse to emit ciphertext to a peer
-		// whose identity we never confirmed. This should be unreachable given the
-		// bidirectional-symmetry registration check.
-		return formatJOSEPlaintextError(c,
-			&joseAPIError{code: "JOSE_INVARIANT_VIOLATION", message: "Outbound encryption refused: inbound not verified", status: http.StatusInternalServerError})
-	}
-
-	if apiErr != nil {
-		return formatJOSEPostTrustError(c, apiErr, p, r, w.cfg, obs)
-	}
-
-	status := http.StatusOK
-	var headers http.Header
-	sealBody := response
-	var envelopeMeta map[string]any
-	envelopeRequested := false
-	// Dispatch precedence mirrors readHandlerResult: ResultEnvelopeProvider first (seal a
-	// {data, meta} envelope), then ResultMetaProvider (seal bare data — historical contract),
-	// otherwise seal response as-is. Renamed the type-switch binding from `r` to `prov` so it
-	// no longer shadows the outer `r jose.KeyResolver` parameter (a future maintainer adding
-	// resolver use inside a case would silently get the wrong identity).
-	switch prov := response.(type) {
-	case ResultEnvelopeProvider:
-		var data any
-		status, headers, data, envelopeMeta = prov.ResultEnvelope()
-		if status == 0 {
-			status = http.StatusOK
-		}
-		sealBody = data
-		envelopeRequested = true
-	case ResultMetaProvider:
-		status, headers, sealBody = prov.ResultMeta()
-		if status == 0 {
-			status = http.StatusOK
-		}
-	}
-
-	// Judged before any header is written: WriteHeader panics on such a status, after the
-	// content type already says the body is sealed.
-	if !isWireStatus(status) {
-		return &unusableStatusError{status: status}
-	}
-
-	for k, vals := range headers {
-		for _, v := range vals {
-			c.Response().Header().Add(k, v)
-		}
-	}
-
-	// 204 No Content (and 304 Not Modified) MUST NOT carry a body per RFC 7230 §3.3.3.
-	// Mirror responseWriter.writeResult's behavior: write the status and no body,
-	// skipping the seal entirely. Short-circuit BEFORE mergeEnvelopeMeta so reserved-key
-	// WARNs don't fire for a body that won't ship (matches the standard envelope writer).
-	if status == http.StatusNoContent || status == http.StatusNotModified {
-		ensureTraceParentHeader(c)
-		c.Response().WriteHeader(status)
-		return nil
-	}
-
-	// Only now — once we know we'll actually seal a body — build the envelope and merge
-	// handler meta with framework keys.
-	if envelopeRequested {
-		sealBody = APIResponse{
-			Data: sealBody,
-			Meta: mergeEnvelopeMeta(c, envelopeMeta, w.log),
-		}
-	}
-
-	payload, err := json.Marshal(sealBody)
-	if err != nil {
-		marshalErr := &joseAPIError{code: errCodeJOSEOutboundFailed, message: "Failed to marshal response", status: http.StatusInternalServerError}
-		obs.recordFailure(c.Request().Context(), c, "outbound", marshalErr)
-		return formatJOSEPlaintextError(c, marshalErr)
-	}
-
-	return writeSealed(c, status, payload, p, r, obs)
-}
-
-// writeSealed seals payload and writes it under status, with the trace header every
-// post-trust response carries. When sealing fails it answers the plaintext minimal envelope
-// instead: the peer is authenticated so leakage cost is low, and the alternative is no
-// response at all, which forces a timeout-induced retry storm.
-func writeSealed(c *echo.Context, status int, payload []byte, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) error {
-	compact, sealErr := sealOutbound(c, payload, p, r, obs)
-	if sealErr != nil {
-		obs.recordFailure(c.Request().Context(), c, "outbound", sealErr)
-		return formatJOSEPlaintextError(c, sealErr)
-	}
-
-	ensureTraceParentHeader(c)
-	c.Response().Header().Set(echo.HeaderContentType, jose.ContentType)
-	c.Response().WriteHeader(status)
-	_, writeErr := c.Response().Write([]byte(compact))
-	return writeErr
-}
-
-// sealOutbound seals payload, turning a panic into a seal failure: the resolver is the
+// sealPayload seals payload, turning a panic into a seal failure: the resolver is the
 // consumer's, and the global error handler seals outside every recover middleware.
-func sealOutbound(c *echo.Context, payload []byte, p *jose.Policy, r jose.KeyResolver, obs *joseObservability) (compact string, apiErr IAPIError) {
+func (e *joseEncoder) sealPayload(c *echo.Context, payload []byte) (compact string, apiErr IAPIError) {
 	defer func() {
 		rec := recover()
 		if rec == nil {
@@ -520,78 +453,15 @@ func sealOutbound(c *echo.Context, payload []byte, p *jose.Policy, r jose.KeyRes
 		if isAbortSentinel(rec) {
 			panic(rec)
 		}
-		if obs != nil && obs.panicLogger != nil {
-			reportPanic(obs.panicLogger, c, rec, debug.Stack())
+		if e.obs != nil && e.obs.panicLogger != nil {
+			reportPanic(e.obs.panicLogger, c, rec, debug.Stack())
 		}
 		apiErr = &joseAPIError{code: errCodeJOSEOutboundFailed, message: "Failed to seal response", status: http.StatusInternalServerError}
 	}()
 
-	compact, err := jose.Seal(payload, p, r)
+	compact, err := jose.Seal(payload, e.policy, e.resolver)
 	if err != nil {
 		return "", newJOSEAPIError(err)
 	}
 	return compact, nil
-}
-
-// formatJOSEPlaintextError emits a minimal {code,message} JSON envelope WITHOUT
-// timestamp, traceId, or any framework metadata. Used for pre-trust failures (peer
-// is unauthenticated; leak nothing) and for the unrecoverable encryption-of-error
-// path (we can't seal an error if the seal itself just failed).
-//
-// The envelope is intentionally distinct from APIResponse — auditors can grep for
-// `Content-Type: application/json` plus `"code"` without `"data"` or `"error"` keys
-// to verify pre-trust failures never carry framework metadata.
-func formatJOSEPlaintextError(c *echo.Context, apiErr IAPIError) error {
-	payload := map[string]string{
-		"code":       apiErr.ErrorCode(),
-		fieldMessage: apiErr.Message(),
-	}
-	c.Response().Header().Set(echo.HeaderContentType, "application/json")
-	return c.JSON(apiErr.HTTPStatus(), payload)
-}
-
-// formatJOSEPostTrustError encrypts a standard APIResponse error envelope. Called
-// when inbound verification succeeded but the handler returned an error (validation
-// failure, business logic error, etc.) — at that point the channel is trusted enough
-// to carry detailed diagnostics back to the legitimate peer.
-//
-// If the encryption itself fails, writeSealed falls back to the plaintext minimal envelope.
-func formatJOSEPostTrustError(c *echo.Context, apiErr IAPIError, p *jose.Policy, r jose.KeyResolver, cfg *config.Config, obs *joseObservability) error {
-	status := apiErrorStatus(apiErr)
-	if !isWireStatus(status) {
-		return &unusableStatusError{status: status, code: apiErr.ErrorCode()}
-	}
-	envelope := buildErrorEnvelope(c, apiErr, cfg)
-	payload, err := json.Marshal(envelope)
-	if err != nil {
-		marshalErr := &joseAPIError{code: errCodeJOSEOutboundFailed, message: "Failed to marshal error envelope", status: http.StatusInternalServerError}
-		obs.recordFailure(c.Request().Context(), c, "outbound", marshalErr)
-		return formatJOSEPlaintextError(c, marshalErr)
-	}
-
-	return writeSealed(c, status, payload, p, r, obs)
-}
-
-// buildErrorEnvelope constructs the standard APIResponse-shaped error body. Routes through
-// buildFrameworkMeta so reserved-key evolution stays consistent with the standard envelope
-// writer; if buildFrameworkMeta ever grows new keys (requestId, region, etc.), JOSE error
-// envelopes pick them up automatically rather than silently drifting.
-//
-// SECURITY: details reach the wire only through devDetails, the same gate the enveloped
-// and raw renderers use (app.debug AND a development environment, ADR-084). Encryption to
-// an authenticated peer is not a license to widen the policy: the ciphertext is decrypted
-// and often logged on the peer's side, so a production envelope carries code, message and
-// meta only.
-func buildErrorEnvelope(c *echo.Context, apiErr IAPIError, cfg *config.Config) map[string]any {
-	errBody := map[string]any{
-		"code":       apiErr.ErrorCode(),
-		fieldMessage: apiErr.Message(),
-	}
-	if details := devDetails(apiErr, cfg); len(details) > 0 {
-		errBody["details"] = details
-	}
-	return map[string]any{
-		fieldError: errBody,
-		"meta":     buildFrameworkMeta(c),
-	}
 }

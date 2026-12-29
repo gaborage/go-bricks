@@ -1952,7 +1952,7 @@ func TestFrameworkEnvelopeWireParity(t *testing.T) {
 		c := e.NewContext(req, rec)
 		c.Response().Header().Set(echo.HeaderXRequestID, fixedTraceID)
 
-		require.NoError(t, newRouteResponseWriter(&config.Config{}, nil, false).write(c, helloResp{Message: "ok"}, nil))
+		require.NoError(t, newRouteResponseWriter(&config.Config{}, nil, false, nil).write(c, helloResp{Message: "ok"}, nil))
 		assert.Equal(t, http.StatusOK, rec.Code)
 
 		body := rec.Body.String()
@@ -3524,8 +3524,8 @@ func TestWrapHandlerNamedStringSliceHeaderReturns200(t *testing.T) {
 func TestEnsureTraceParentHeaderNeverReflectsAnInvalidInboundValue(t *testing.T) {
 	cfg := &config.Config{App: config.AppConfig{Env: "development", Debug: true}}
 
-	enveloped := newRouteResponseWriter(cfg, nil, false)
-	raw := newRouteResponseWriter(cfg, nil, true)
+	enveloped := newRouteResponseWriter(cfg, nil, false, nil)
+	raw := newRouteResponseWriter(cfg, nil, true, nil)
 	respond := map[string]func(c *echo.Context) error{
 		"enveloped_result": func(c *echo.Context) error {
 			return enveloped.write(c, helloResp{Message: "ok"}, nil)

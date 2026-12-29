@@ -185,7 +185,7 @@ func TestRawResponseDetailsGateQuadrants(t *testing.T) {
 
 			apiErr := NewBadRequestError("nope")
 			apiErr.WithDetails("error", "some detail")
-			require.NoError(t, newRouteResponseWriter(cfg, nil, true).write(c, nil, apiErr))
+			require.NoError(t, newRouteResponseWriter(cfg, nil, true, nil).write(c, nil, apiErr))
 
 			var payload APIErrorResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))

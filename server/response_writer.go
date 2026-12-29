@@ -8,14 +8,14 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/gaborage/go-bricks/config"
+	"github.com/gaborage/go-bricks/jose"
 	"github.com/gaborage/go-bricks/logger"
 )
 
-// responseWriter writes the responses of one enveloped or raw route. RegisterHandler picks it
-// once, when it wraps the route, and everything that answers for the route goes through it: the
-// handler's result, a refusal on the way to the handler, and the global error handler after a
-// panic. A JOSE route seals in joseHandleResponse and shares only refuseStatus. The rules both
-// wire shapes share live here (result precedence, status, headers, bodyless statuses,
+// responseWriter writes one route's responses. RegisterHandler picks it once, when it wraps
+// the route, and everything that answers for the route goes through it: the handler's result,
+// a refusal on the way to the handler, and the global error handler after a panic. The rules
+// every wire shape shares live here (result precedence, status, headers, bodyless statuses,
 // the committed-response guard, the trace header); a responseEncoder adds only the body.
 type responseWriter struct {
 	cfg     *config.Config
@@ -23,26 +23,39 @@ type responseWriter struct {
 	encoder responseEncoder
 }
 
-// responseEncoder builds the body of one wire shape and writes nothing.
+// responseEncoder builds the body of one wire shape and writes nothing. An IAPIError it
+// returns means the body could not be built: the responseWriter answers that error in the
+// minimal plaintext shape (writeMinimalError) instead.
 type responseEncoder interface {
-	encodeResult(c *echo.Context, res handlerResult, log logger.Logger) any
-	encodeError(c *echo.Context, apiErr IAPIError, cfg *config.Config) any
+	encodeResult(c *echo.Context, res handlerResult, log logger.Logger) (wireBody, IAPIError)
+	encodeError(c *echo.Context, apiErr IAPIError, cfg *config.Config) (wireBody, IAPIError)
+}
+
+// wireBody is an encoded body: a value to marshal as JSON, or a sealed JOSE compact, which
+// wins when set.
+type wireBody struct {
+	json   any
+	sealed string
 }
 
 // handlerResult is a handler's success, read once from whichever provider it implements.
 type handlerResult struct {
-	status  int
-	headers http.Header
-	data    any
-	meta    map[string]any
-	source  any // the handler's return value, named by type in a log line
+	status    int
+	headers   http.Header
+	data      any
+	meta      map[string]any
+	enveloped bool // came from a ResultEnvelopeProvider
+	source    any  // the handler's return value, named by type in a log line
 }
 
-// newRouteResponseWriter returns the writer for a route: raw under WithRawResponse, else the
-// standard envelope.
-func newRouteResponseWriter(cfg *config.Config, log logger.Logger, rawResponse bool) *responseWriter {
+// newRouteResponseWriter returns the writer for a route: JOSE when it has an outbound
+// policy, raw under WithRawResponse, else the standard envelope.
+func newRouteResponseWriter(cfg *config.Config, log logger.Logger, rawResponse bool, joseCfg *joseRouteConfig) *responseWriter {
 	w := &responseWriter{cfg: cfg, log: log, encoder: envelopeEncoder{}}
-	if rawResponse {
+	switch {
+	case joseCfg.outbound() != nil:
+		w.encoder = &joseEncoder{policy: joseCfg.outbound(), resolver: joseCfg.resolver(), obs: joseCfg.obs()}
+	case rawResponse:
 		w.encoder = rawEncoder{}
 	}
 	return w
@@ -62,6 +75,7 @@ func readHandlerResult(response any) handlerResult {
 	switch provider := response.(type) {
 	case ResultEnvelopeProvider:
 		res.status, res.headers, res.data, res.meta = provider.ResultEnvelope()
+		res.enveloped = true
 	case ResultMetaProvider:
 		res.status, res.headers, res.data = provider.ResultMeta()
 	default:
@@ -96,12 +110,16 @@ func (w *responseWriter) writeResult(c *echo.Context, res handlerResult) error {
 		}
 	}
 	// 204 and 304 carry no body (RFC 7230 §3.3.3). Answered before the encoder runs, so no
-	// reserved-key WARN fires for a body that will not ship.
-	ensureTraceParentHeader(c)
+	// reserved-key WARN fires and nothing is sealed for a body that will not ship.
 	if res.status == http.StatusNoContent || res.status == http.StatusNotModified {
+		ensureTraceParentHeader(c)
 		return c.NoContent(res.status)
 	}
-	return c.JSON(res.status, w.encoder.encodeResult(c, res, w.log))
+	body, failure := w.encoder.encodeResult(c, res, w.log)
+	if failure != nil {
+		return writeMinimalError(c, failure)
+	}
+	return body.send(c, res.status)
 }
 
 func (w *responseWriter) writeError(c *echo.Context, apiErr IAPIError) error {
@@ -112,8 +130,11 @@ func (w *responseWriter) writeError(c *echo.Context, apiErr IAPIError) error {
 	if isResponseCommitted(c) {
 		return nil
 	}
-	ensureTraceParentHeader(c)
-	return c.JSON(status, w.encoder.encodeError(c, apiErr, w.cfg))
+	body, failure := w.encoder.encodeError(c, apiErr, w.cfg)
+	if failure != nil {
+		return writeMinimalError(c, failure)
+	}
+	return body.send(c, status)
 }
 
 // refuseStatus reports a handler's status that no response can carry, before a header is
@@ -125,7 +146,7 @@ func (w *responseWriter) refuseStatus(c *echo.Context, status int, code string) 
 		lc.stamp(w.log.Error().Int("handler_status", status).Str("code", code)).
 			Msg("handler returned a status no response can carry")
 	}
-	return &unusableStatusError{status: status, code: code}
+	return &unusableStatusError{status: status}
 }
 
 // unusableStatusError is a handler's status that no response can carry. The global error
@@ -133,11 +154,37 @@ func (w *responseWriter) refuseStatus(c *echo.Context, status int, code string) 
 // only the type's name.
 type unusableStatusError struct {
 	status int
-	code   string // the handler's error code; empty for a success
 }
 
 func (e *unusableStatusError) Error() string {
 	return fmt.Sprintf("handler returned status %d, which a response cannot carry", e.status)
+}
+
+// send writes the body under status, with the trace header every framework response carries.
+func (b wireBody) send(c *echo.Context, status int) error {
+	ensureTraceParentHeader(c)
+	if b.sealed == "" {
+		return c.JSON(status, b.json)
+	}
+	// Set, because Blob keeps a Content-Type the handler's own headers already carry.
+	c.Response().Header().Set(echo.HeaderContentType, jose.ContentType)
+	return c.Blob(status, jose.ContentType, []byte(b.sealed))
+}
+
+// writeMinimalError emits a minimal {code,message} JSON envelope WITHOUT timestamp, traceId,
+// trace header or any framework metadata. Used for pre-trust JOSE failures (peer is
+// unauthenticated; leak nothing) and when a sealed body cannot be built: the peer is
+// authenticated then, so leakage cost is low, and the alternative is no response at all,
+// which forces a timeout-induced retry storm.
+//
+// The envelope is intentionally distinct from APIResponse — auditors can grep for
+// `Content-Type: application/json` plus `"code"` without `"data"` or `"error"` keys
+// to verify pre-trust failures never carry framework metadata.
+func writeMinimalError(c *echo.Context, apiErr IAPIError) error {
+	// SECURITY: never newErrorBody, whose details an unauthenticated peer must not see.
+	payload := APIErrorResponse{Code: apiErr.ErrorCode(), Message: apiErr.Message()}
+	c.Response().Header().Set(echo.HeaderContentType, "application/json")
+	return c.JSON(apiErr.HTTPStatus(), payload)
 }
 
 // newErrorBody is the error object every shape sends, enveloped or bare, with the details
@@ -168,19 +215,19 @@ func errorEnvelope(c *echo.Context, apiErr IAPIError, cfg *config.Config) any {
 // envelopeEncoder sends the standard envelope as is.
 type envelopeEncoder struct{}
 
-func (envelopeEncoder) encodeResult(c *echo.Context, res handlerResult, log logger.Logger) any {
-	return resultEnvelope(c, res, log)
+func (envelopeEncoder) encodeResult(c *echo.Context, res handlerResult, log logger.Logger) (wireBody, IAPIError) {
+	return wireBody{json: resultEnvelope(c, res, log)}, nil
 }
 
-func (envelopeEncoder) encodeError(c *echo.Context, apiErr IAPIError, cfg *config.Config) any {
-	return errorEnvelope(c, apiErr, cfg)
+func (envelopeEncoder) encodeError(c *echo.Context, apiErr IAPIError, cfg *config.Config) (wireBody, IAPIError) {
+	return wireBody{json: errorEnvelope(c, apiErr, cfg)}, nil
 }
 
 // rawEncoder builds the bodies of a WithRawResponse route: the bare data, and a minimal
 // {code, message} error with details in development only.
 type rawEncoder struct{}
 
-func (rawEncoder) encodeResult(c *echo.Context, res handlerResult, log logger.Logger) any {
+func (rawEncoder) encodeResult(c *echo.Context, res handlerResult, log logger.Logger) (wireBody, IAPIError) {
 	if len(res.meta) > 0 && log != nil {
 		// SAFETY: tolerate a nil c.Request() (SetRequest(nil), a hand-built echo.Context).
 		ctx := context.Background()
@@ -193,9 +240,9 @@ func (rawEncoder) encodeResult(c *echo.Context, res handlerResult, log logger.Lo
 			Int("dropped_meta_keys", len(res.meta)).
 			Msg("raw response mode dropped envelope meta from ResultEnvelopeProvider")
 	}
-	return res.data
+	return wireBody{json: res.data}, nil
 }
 
-func (rawEncoder) encodeError(_ *echo.Context, apiErr IAPIError, cfg *config.Config) any {
-	return newErrorBody(apiErr, cfg)
+func (rawEncoder) encodeError(_ *echo.Context, apiErr IAPIError, cfg *config.Config) (wireBody, IAPIError) {
+	return wireBody{json: newErrorBody(apiErr, cfg)}, nil
 }

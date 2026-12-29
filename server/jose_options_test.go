@@ -48,7 +48,7 @@ func TestJOSEAPIErrorContract(t *testing.T) {
 }
 
 // joseRouteConfig accessors must be nil-safe — wrap() relies on it for non-JOSE routes
-// that still flow through the JOSE-aware code paths (e.g., the error formatter switch).
+// that still flow through the JOSE-aware code paths (e.g., newRouteResponseWriter).
 func TestJOSERouteConfigNilSafe(t *testing.T) {
 	var j *joseRouteConfig
 	assert.Nil(t, j.inbound())
@@ -99,20 +99,20 @@ func TestIsJOSEContentTypeVariants(t *testing.T) {
 	}
 }
 
-// joseHandleResponse without inbound-verified context is a security-invariant violation
+// Sealing a result without inbound-verified context is a security-invariant violation
 // path. Even though scanRouteJOSE prevents this combination at registration, the
 // runtime check is defense-in-depth and must be exercised.
-func TestJOSEHandleResponseRefusesWithoutInboundVerification(t *testing.T) {
+func TestJOSEEncoderRefusesWithoutInboundVerification(t *testing.T) {
 	e := newEngine()
 	cfg := &config.Config{App: config.AppConfig{Env: "development"}}
-	w := newRouteResponseWriter(cfg, nil, false)
+	w := newRouteResponseWriter(cfg, nil, false, &joseRouteConfig{Outbound: &jose.Policy{}})
 
 	// Build a request without WithInboundVerified — simulates the invariant violation.
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/x", http.NoBody)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	err := w.joseHandleResponse(c, "anything", nil, nil, nil, nil)
+	err := w.write(c, "anything", nil)
 	require.NoError(t, err)
 	// Response is plaintext error envelope, NOT JOSE — exact invariant we want.
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)

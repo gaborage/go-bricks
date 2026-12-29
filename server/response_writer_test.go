@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gaborage/go-bricks/jose"
 	"github.com/gaborage/go-bricks/logger"
 	gobrickstrace "github.com/gaborage/go-bricks/trace"
 )
@@ -38,6 +39,7 @@ type wireShape struct {
 
 func wireShapes(t *testing.T) []wireShape {
 	t.Helper()
+	f := newJOSEFixture(t)
 	servePlain := func(opts ...RouteOption) func(*testing.T, shapeOutcome) *httptest.ResponseRecorder {
 		return func(_ *testing.T, outcome shapeOutcome) *httptest.ResponseRecorder {
 			srv := New(newTestConfig("", "", ""), &testLogger{})
@@ -80,10 +82,28 @@ func wireShapes(t *testing.T) []wireShape {
 				return body, nil
 			},
 		},
+		{
+			name: "jose", contentType: jose.ContentType,
+			serve: func(t *testing.T, outcome shapeOutcome) *httptest.ResponseRecorder {
+				srv := newJOSEServer(f.resolver, &testLogger{}, func(taggedReq, HandlerContext) (joseStatusResp, IAPIError) {
+					status, apiErr := outcome()
+					return joseStatusResp{Token: "tok", status: status}, apiErr
+				})
+				return postTokens(srv, jose.ContentType, f.sealedRequest(t))
+			},
+			read: func(t *testing.T, rec *httptest.ResponseRecorder) (data, errorObject map[string]any) {
+				body := f.openResponse(t, rec)
+				if _, failed := body["error"]; failed {
+					require.Contains(t, body, "meta")
+					return nil, object(body, "error")
+				}
+				return body, nil
+			},
+		},
 	}
 }
 
-// TestEveryWireShapeAnswersTheSameOutcomes drives the rules the enveloped and raw shapes share: status 0 on
+// TestEveryWireShapeAnswersTheSameOutcomes drives the rules the three shapes share: status 0 on
 // a success means 200, 204 and 304 carry no body, a status no response can carry and a panic
 // answer the shape's own 500, and every answer carries the trace header.
 func TestEveryWireShapeAnswersTheSameOutcomes(t *testing.T) {
@@ -152,7 +172,7 @@ func TestResponseWriterNeverReplacesACommittedResponse(t *testing.T) {
 			c := newEngine().NewContext(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody), rec)
 			require.NoError(t, c.String(http.StatusAccepted, "written by the handler"))
 
-			err := newRouteResponseWriter(newTestConfig("", "", ""), nil, raw).write(c, NewResult(http.StatusOK, "tok"), apiErr)
+			err := newRouteResponseWriter(newTestConfig("", "", ""), nil, raw, nil).write(c, NewResult(http.StatusOK, "tok"), apiErr)
 
 			require.NoError(t, err, name)
 			assert.Equal(t, http.StatusAccepted, rec.Code, name)
@@ -167,7 +187,7 @@ func TestResponseWriterLogsTheHandlersUnusableStatus(t *testing.T) {
 	log := &testLogger{}
 	c := newEngine().NewContext(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
 
-	err := newRouteResponseWriter(newTestConfig("", "", ""), log, false).write(c, nil, NewBaseAPIError("CARD_BLOCKED", "Card is blocked", 1000))
+	err := newRouteResponseWriter(newTestConfig("", "", ""), log, false, nil).write(c, nil, NewBaseAPIError("CARD_BLOCKED", "Card is blocked", 1000))
 
 	require.EqualError(t, err, "handler returned status 1000, which a response cannot carry")
 	entries := log.logEntries()
@@ -204,7 +224,7 @@ func TestRawEncoderLogsDroppedMeta(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 			c := newEngine().NewContext(req, httptest.NewRecorder())
 
-			err := newRouteResponseWriter(newTestConfig("", "", ""), log, true).write(c, NewResultWithMeta(http.StatusOK, "tok", tt.meta), nil)
+			err := newRouteResponseWriter(newTestConfig("", "", ""), log, true, nil).write(c, NewResultWithMeta(http.StatusOK, "tok", tt.meta), nil)
 
 			require.NoError(t, err)
 			assert.Len(t, log.logEntries(), tt.wantLines)
