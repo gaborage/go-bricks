@@ -19999,8 +19999,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
   An indented hit counts only when the key is at the root of the configuration `config.Load` reads, not
   nested in another section such as `custom`. Also read what the repository does not show: the runtime
-  environment (`env | grep '^WEBSOCKET_'`), and any `config.yaml`, `config.yml` or
-  `config.<APP_ENV>.yaml`/`.yml` the deployment puts in the working directory.
+  environment (`env | grep '^WEBSOCKET_'`), and any `config.yaml`, `config.yml`,
+  `config.*.yaml` or `config.*.yml` the deployment puts in the working directory.
 - gate: match = the service keeps settings of its own under a top-level `websocket` key, or reads
   one. no-match = it has none, or only the keys `websocket.Handle` documents.
 - scope: `config.Load`, whether or not the service serves WebSocket routes. The framework's keys are
