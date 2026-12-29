@@ -93,6 +93,7 @@ func TestTopologyRepairArmRefusesAnOutdatedEpoch(t *testing.T) {
 
 			overtake(repair)
 
+			assert.Greater(t, repair.epoch(), epoch, "an epoch that can move back can return to an old one")
 			assert.False(t, repair.arm(context.Background(), epoch))
 			assert.True(t, repair.halted())
 			assert.Equal(t, observer, repair.observerDone, "a refused arm started an observer")
