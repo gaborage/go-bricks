@@ -19841,8 +19841,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   that refuses a response header it does not list.
 - gate: match = a service with a `jose:`-tagged route. no-match = none; `httpclient`'s JOSE transport
   and code that calls `jose.Seal` itself are not affected.
-- scope: responses sent after the request was decrypted and verified. **Unchanged**: every pre-trust
-  failure, still plaintext `{code,message}` with no trace header; a refusal by a middleware before the
+- scope: responses the framework writes after the request was decrypted and verified. **Unchanged**: a
+  response the handler already wrote itself, which nothing replaces; every pre-trust failure, still
+  plaintext `{code,message}`, to which the framework adds no trace header; a refusal by a middleware before the
   request is decrypted, still the standard plaintext envelope (ADR-152); a tenant, binding or
   validation refusal after it, already sealed; a panic before verification; the
   plaintext `{code,message}` answer when a response cannot be sealed; the `error.details` gate
