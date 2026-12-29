@@ -533,7 +533,8 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 // generation without finishing, so an owed repair restores whatever the ledger says.
 //
 // It declares nothing more once a stop lands. It returns the declaration that failed, which
-// is why the start behind it may find its channel closed.
+// is why the start behind it may find its channel closed. When the client has already opened
+// another, the start goes on, because the re-armed observer still owes that channel a pass.
 func (r *Registry) restoreOwnedTopology(ctx context.Context, stops uint64) error {
 	r.mu.RLock()
 	halted := r.redeclareHalted()
@@ -567,11 +568,11 @@ func (r *Registry) subscribeConsumers(ctx context.Context, stops uint64) (subscr
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.consumersActive {
-		return false, nil // Already started
-	}
 	if r.stops != stops {
 		return false, errStoppedWhileStarting
+	}
+	if r.consumersActive {
+		return false, nil // Already started
 	}
 
 	if r.client == nil || !r.client.IsReady() {
@@ -696,10 +697,10 @@ func (r *Registry) rearmRedeclaring(ctx context.Context, stops uint64, subscribe
 	// pass holds that mutex across broker RPCs no context cancels, so queueing
 	// here would hold up a start that has nothing to re-arm.
 	r.mu.RLock()
-	needsRearm := r.consumersActive && r.redeclareHalted()
+	halted := r.redeclareHalted()
 	err := r.joinedConsumersLocked(stops)
 	r.mu.RUnlock()
-	if !needsRearm {
+	if err != nil || !halted {
 		return err
 	}
 
@@ -715,8 +716,8 @@ func (r *Registry) rearmRedeclaring(ctx context.Context, stops uint64, subscribe
 		r.consumersActive = false
 		return fmt.Errorf("consumer start canceled: %w", ctx.Err())
 	}
-	if !r.consumersActive || !r.redeclareHalted() {
-		return r.joinedConsumersLocked(stops)
+	if err := r.joinedConsumersLocked(stops); err != nil || !r.redeclareHalted() {
+		return err
 	}
 	// Repair lives as long as the registry and serves no caller, so it keeps
 	// nothing of the call that armed it (ADR-198).
@@ -751,13 +752,14 @@ func (r *Registry) rearmRedeclaring(ctx context.Context, stops uint64, subscribe
 }
 
 // joinedConsumersLocked fails when the consumers a start found or subscribed are gone: a stop
-// took them, or the start that subscribed them was canceled. The caller holds mu.
+// took them, even if a later start has subscribed others since, or the start that subscribed
+// them was canceled. The caller holds mu.
 func (r *Registry) joinedConsumersLocked(stops uint64) error {
 	switch {
-	case r.consumersActive:
-		return nil
 	case r.stops != stops:
 		return errStoppedWhileStarting
+	case r.consumersActive:
+		return nil
 	default:
 		return errors.New("the start that subscribed the consumers was canceled")
 	}

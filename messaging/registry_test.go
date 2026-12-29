@@ -5386,6 +5386,24 @@ func TestRegistryRearmLeavesAStoppedRegistryHalted(t *testing.T) {
 	assert.True(t, registry.redeclareHalted(), "a re-arm behind a stop left repair running")
 }
 
+// TestRegistryStartOvertakenByAStopFailsBesideALaterStart pins the start that a stop overtook
+// and a second start then outran: the consumers it finds active are not the ones it asked for.
+func TestRegistryStartOvertakenByAStopFailsBesideALaterStart(t *testing.T) {
+	registry := startRedeclareRegistry(context.Background(), t, newReconnectingMockClient(), &stubLogger{}, &countingTestHandler{})
+	defer registry.StopConsumers(context.Background())
+	overtaken := registry.stops
+	registry.StopConsumers(context.Background())
+	require.NoError(t, registry.StartConsumers(context.Background()))
+
+	subscribed, err := registry.subscribeConsumers(context.Background(), overtaken)
+	require.ErrorIs(t, err, errStoppedWhileStarting)
+	assert.False(t, subscribed)
+	require.ErrorIs(t, registry.rearmRedeclaring(context.Background(), overtaken, false), errStoppedWhileStarting)
+	assert.True(t, registry.consumersActive, "the failed start took down the later one")
+	assert.False(t, registry.redeclareHalted())
+	require.NoError(t, registry.StartConsumers(context.Background()), "a start no stop overtook still joins")
+}
+
 // TestRegistryStopDuringTheRestoreFailsTheStart pins the stop that lands while a start
 // still restores the topology: it finds no consumer to cancel, so the start must notice it.
 func TestRegistryStopDuringTheRestoreFailsTheStart(t *testing.T) {
