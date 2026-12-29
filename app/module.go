@@ -288,6 +288,11 @@ type JobProvider interface {
 
 // ModuleDeps contains the dependencies that are injected into each module.
 // It provides access to core services like database, logging, messaging, caching, observability, and job scheduling.
+//
+// Every module receives the same ModuleDeps and the same Config, and must only read them: a
+// module that changes a field, or anything reachable from Config, in Init or in a later startup
+// callback fails startup (ADR-205). The func fields are not checked, but the same rule holds for
+// them.
 type ModuleDeps struct {
 	Logger logger.Logger
 	Config *config.Config

@@ -33,15 +33,12 @@ func (a *App) prepareRuntime(ctx context.Context) error {
 		return err
 	}
 
-	if err := a.requireJudge(); err != nil {
+	// Before the first framework read of the shared deps since the last registration.
+	if err := a.registry.checkSharedDeps("at the start of runtime preparation"); err != nil {
 		return err
 	}
 
-	if err := a.requireProbeSeam(); err != nil {
-		return err
-	}
-
-	if err := a.requireSysSeam(); err != nil {
+	if err := a.requireSeams(); err != nil {
 		return err
 	}
 
@@ -75,7 +72,9 @@ func (a *App) prepareRuntime(ctx context.Context) error {
 	}
 
 	lister, _ := a.server.(tenantFamilyLister)
-	a.registry.registerRoutes(a.server.ModuleGroup(), a.sysModuleRegistrar(), lister)
+	if err := a.registry.registerRoutes(a.server.ModuleGroup(), a.sysModuleRegistrar(), lister); err != nil {
+		return err
+	}
 	if err := a.checkRouteConflicts(); err != nil {
 		return err
 	}
@@ -91,12 +90,28 @@ func (a *App) prepareRuntime(ctx context.Context) error {
 		return err
 	}
 
+	// The listeners read the shared config next, and the hook has run since the last check.
+	if err := a.registry.checkSharedDeps("at the end of runtime preparation"); err != nil {
+		return err
+	}
+
 	// Last, and nowhere earlier: after the start walk, the first point at which the streams
 	// manager is written, and after every fallible step, because Run returns a prepareRuntime
 	// failure without a Shutdown — a callback registered before one of them failed would keep
 	// observing slots that never serve.
 	a.startRuntimeGauges()
 	return nil
+}
+
+// requireSeams runs prepareRuntime's preconditions on what App assembly must have installed.
+func (a *App) requireSeams() error {
+	if err := a.requireJudge(); err != nil {
+		return err
+	}
+	if err := a.requireProbeSeam(); err != nil {
+		return err
+	}
+	return a.requireSysSeam()
 }
 
 // runPostRegisterRoutes hands the consumer's hook this App's route table once every
@@ -211,7 +226,10 @@ func (a *App) checkRouteConflicts() error {
 // gate (canonically auth) would be silently absent, so startup aborts rather than serving
 // unguarded traffic.
 func (a *App) applyGlobalMiddleware() error {
-	mws := a.registry.CollectGlobalMiddleware()
+	mws, err := a.registry.collectGlobalMiddleware()
+	if err != nil {
+		return err
+	}
 	if len(mws) == 0 {
 		return nil
 	}
