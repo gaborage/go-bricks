@@ -189,25 +189,34 @@ type MigratorIdentity struct {
 // a re-run collides again. The message names both tenant IDs and never the host, username or
 // password.
 //
-// The target is read from the effective config, after the MigratorIdentity overlay. A
-// PostgreSQL tenant with a framework-built URL is keyed by host, port, database and
+// The key is computed from the tenant's effective database section alone, after the MigratorIdentity
+// overlay, and equals Flyway's target exactly when Flyway takes every target part from that section.
+// A PostgreSQL tenant with a framework-built URL is keyed by host, port, database and
 // postgresql.schema, or by host, port, database and username when the schema is empty, since
 // the connecting role's search_path then picks the schema. An Oracle tenant is keyed by host,
 // port, PDB and username. The host is compared lowercased and without IPv6 brackets, and a
 // PostgreSQL port of 0 equals 5432; database, schema and username compare byte-exact.
 //
-// Blind spots: a conf-owned target (no host or database) or a tenant whose
-// vendor resolves to neither, even when its ID is listed twice (the claim is per target), DNS
-// aliases (a CNAME, or an IP against a name), an Oracle port of 0 against 1521, Oracle's
-// case-insensitive unquoted user and service names (app against APP), distinct PostgreSQL roles
-// with no role-level search_path (all land in public), and two separate MigrateAll calls, which
-// rely on Flyway's own lock. A type-less tenant under a postgresql or oracle runner runs typed with
-// the runner's vendor (ADR-149) and is keyed as a typed tenant is. An Oracle target is conf-owned:
-// the key reads only database.*, so tenants keyed apart still share one target when the conf fixes
-// flyway.url or flyway.user or interpolates only some ORACLE_* variables, when an inherited
-// FLYWAY_URL or FLYWAY_USER overrides the conf, or when the conf or the environment sets
-// flyway.schemas or flyway.defaultSchema; tenants that share a key always share the target, so the
-// miss only admits. Being unkeyed exempts a tenant from this check only:
+// Tenants keyed apart still share one target, unrefused, when the conf or the inherited environment
+// supplies a part of it:
+//   - PostgreSQL with an empty postgresql.schema: the conf or the environment sets flyway.schemas or
+//     flyway.defaultSchema (FLYWAY_SCHEMAS, FLYWAY_DEFAULT_SCHEMA), or fixes flyway.user (FLYWAY_USER,
+//     observed only with FLYWAY_PASSWORD set too). An explicit postgresql.schema reaches Flyway's
+//     argv, which outranks both, so set it on every tenant sharing a host, port and database (in its
+//     config or a DBConfigProvider decorator), or arm WithSharedMigrator to refuse one without it.
+//   - Oracle: the conf fixes flyway.url or flyway.user or interpolates only some ORACLE_* variables,
+//     an inherited FLYWAY_URL or FLYWAY_USER overrides the conf, or either sets one of those two
+//     schema settings.
+//
+// Tenants that share a key share the target in every Oracle case, so there the miss only admits.
+//
+// Other blind spots: a conf-owned target (no host or database) or a tenant whose vendor resolves to
+// neither, even when its ID is listed twice (the claim is per target), DNS aliases (a CNAME, or an IP
+// against a name), an Oracle port of 0 against 1521, Oracle's case-insensitive unquoted user and
+// service names (app against APP), distinct PostgreSQL roles with no role-level search_path (all land
+// in public), and two separate MigrateAll calls, which rely on Flyway's own lock. A type-less tenant
+// under a postgresql or oracle runner runs typed with the runner's vendor (ADR-149) and is keyed as a
+// typed tenant is. Being unkeyed exempts a tenant from this check only:
 // ErrMigratorIdentityUndeliverable and ErrUnsupportedDatabaseType still apply to it (ADR-149,
 // ADR-183). A tenant that claims a target and then fails its own run still holds the claim.
 var ErrDuplicateMigrationTarget = errors.New("migration: tenant resolves to a migration target another tenant of this run claimed")
