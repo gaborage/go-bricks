@@ -19947,7 +19947,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   ```
 
   Also read `PGSSLMODE` and `PGSSLROOTCERT` in each runtime environment, look for
-  `~/.postgresql/root.crt` there, and read each server's version with `SHOW server_version`.
+  `~/.postgresql/root.crt` there, and read each server's version with `SHOW server_version`. Where a
+  `DBConfigProvider` resolves tenant databases from an external store, or a `connectionstring` comes
+  from a secret or a variable, read those values too, for `verify-ca` and for
+  `default_query_exec_mode=simple_protocol`: the repository does not show them.
 - gate: match = any of: (a) a PostgreSQL connection whose effective sslmode is `verify-ca` has no CA
   from `database.tls.ca`, `sslrootcert`, `PGSSLROOTCERT` or `~/.postgresql/root.crt`; (b) a
   `connectionstring` sets `default_query_exec_mode=simple_protocol`; (c) your own code imports pgx;
@@ -19975,11 +19978,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
     positions is refused; an `interval` that overflows `time.Duration` returns an error; `LoadTypes`
     reads names as SQL type names and refuses an unknown one; `pgxpool.NewWithConfig` refuses a
     `HealthCheckPeriod` of zero or less.
-- apply: under (a), set `database.tls.ca` (`sslrootcert` in a `connectionstring`) to the CA that
-  signed the server's certificate, or connect by a name the certificate carries. Under (b), drop the
-  simple protocol unless a pooler needs it. Under (c), read the pgx changelog for the calls you make.
-  Under (d), plan the server upgrade.
-- verify: under (a), boot against the real server and confirm the connection is acquired.
+- apply: under (a), connect by a name the server's certificate carries. When the CA is private, also
+  set `database.tls.ca` (`sslrootcert` in a `connectionstring`) to it, with `verify-full` to keep the
+  host-name check: with a CA, `verify-ca` checks the chain alone, so a certificate that CA issued for
+  another host passes. Under (b), drop the simple protocol unless a pooler needs it. Under (c), read
+  the pgx changelog for the calls you make. Under (d), plan the server upgrade.
+- verify: under (a), boot against the real server and confirm the connection is acquired. A tenant
+  database connects on first use, not at boot, so acquire one connection for each affected tenant.
 - ref: gaborage/go-bricks#2618 · pgx CHANGELOG v5.14.0 and v5.14.1 · GHSA-w722-7wvf-5whx ·
   GHSA-xj8m-whmx-jxhc · GHSA-m6r9-8553-h4xj · GHSA-6h54-xp68-7vc5 · [database.md](database.md)
 
@@ -19988,8 +19993,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - detect:
 
   ```bash
-  # the section in YAML, its environment variables, and code that reads its keys
-  git grep --untracked --no-exclude-standard -nE '^websocket:|WEBSOCKET_[A-Z]|["`]websocket\.' -- '*.yaml' '*.yml' '*.tmpl' '*.env*' '*.go' '*Dockerfile*'
+  # the section in YAML (quoted or not), its environment variables, and code that reads it or its keys
+  git grep --untracked --no-exclude-standard -nE '^.?websocket.? *:|WEBSOCKET_[A-Z]|["`]websocket["`.]' -- '*.yaml' '*.yml' '*.tmpl' '*.env*' '*.go' '*Dockerfile*'
   ```
 
   Also read the runtime environment (`env | grep '^WEBSOCKET_'`), which the repository does not show.
