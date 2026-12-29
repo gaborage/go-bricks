@@ -412,6 +412,23 @@ func TestRegistryValidatePublisherSimple(t *testing.T) {
 	assert.False(t, registry.ValidatePublisher(testExchangeName, "unknown.key"))
 }
 
+func TestRegistryStartConsumersLogsHowManyHaveHandlers(t *testing.T) {
+	deliveries := make(chan amqp.Delivery)
+	close(deliveries)
+	log := newRecordingLogger()
+	registry := NewRegistry(&simpleMockAMQPClient{isReady: true, deliveryChan: deliveries}, log)
+	defer registry.StopConsumers(context.Background())
+	registry.RegisterConsumer(&ConsumerDeclaration{Queue: "handled", EventType: testEventType, Handler: &testHandler{}})
+	registry.RegisterConsumer(&ConsumerDeclaration{Queue: "handled-too", EventType: testEventType, Handler: &testHandler{}})
+	registry.RegisterConsumer(&ConsumerDeclaration{Queue: "documented", EventType: testEventType})
+
+	require.NoError(t, registry.StartConsumers(context.Background()))
+
+	line := log.Line(t, "Starting message consumers")
+	assert.Equal(t, []string{"3"}, line.Values("total_consumers"))
+	assert.Equal(t, []string{"2"}, line.Values("consumers_with_handlers"))
+}
+
 func TestRegistryValidateConsumerSimple(t *testing.T) {
 	registry := NewRegistry(&simpleMockAMQPClient{}, &stubLogger{})
 
@@ -3029,6 +3046,9 @@ var (
 	_ channelReadyNotifier = (*reconnectingMockClient)(nil)
 )
 
+// maxGenerationReads is far above what any test reads from one client.
+const maxGenerationReads = 10_000
+
 func newReconnectingMockClient() *reconnectingMockClient {
 	return &reconnectingMockClient{
 		simpleMockAMQPClient: &simpleMockAMQPClient{isReady: true},
@@ -3049,6 +3069,11 @@ func (m *reconnectingMockClient) channelGeneration() (generation uint64, ready b
 	m.callMu.Lock()
 	defer m.callMu.Unlock()
 	m.generationReads++
+	// Every replay reads once, so a pass that never meets its generation guard ends here
+	// instead of recording declares until memory runs out.
+	if m.generationReads > maxGenerationReads {
+		panic("a redeclare pass never met its generation guard")
+	}
 	return m.generation, !m.notReady
 }
 
@@ -3059,10 +3084,10 @@ func (m *reconnectingMockClient) channelGeneration() (generation uint64, ready b
 // (then once per replay, whether or not the last one completed). Before the
 // first StopConsumers only DeclareInfrastructure's seed and the startup
 // observer's first pass read it — the first subscribe calls ConsumeFromQueue
-// directly and only a re-subscribe runs redeclareTopology — so >= 2 means that
+// directly and only a re-subscribe runs beforeSubscribe — so >= 2 means that
 // pass met the guard and returned; a new read before the stop would satisfy the
 // wait early and reopen the race. Unordered, the halt can land first and the
-// refused pass take redeclareMu ahead of StartConsumers' re-arm, owing a repair
+// refused pass take passMu ahead of StartConsumers' re-arm, owing a repair
 // that clears the ledger, so the re-armed observer replays the generation the
 // startup declared.
 func awaitGenerationReads(t *testing.T, client *reconnectingMockClient, n int) {
@@ -3326,7 +3351,7 @@ func TestRegistryRedeclareRepeatsThePassiveStep(t *testing.T) {
 // passive declare — its passive path is lookup-or-404 — so the criterion "an
 // external exchange never enters the skip set" is satisfied by the protocol, not
 // by code. Were a broker ever to answer 406, exempting the step would be worse
-// than skipping it: replayTopology ends a pass at the first failure and
+// than skipping it: replay ends a pass at the first failure and
 // an external exchange runs before the bindings to it, so a never-skipped step
 // would keep them out of every later pass. Skipping degrades instead — the pass
 // reaches the binding, whose own 404 still surfaces a genuinely absent exchange.
@@ -3437,7 +3462,7 @@ func TestRegistryRedeclareRestoresOwnedTopologyWhileAnExternalExchangeIsMissing(
 	token := tokenFor(source)
 	for pass := 1; pass <= passes; pass++ {
 		source.generation++
-		registry.redeclareTopologyFrom(context.Background(), token)
+		registry.repair.pass(context.Background(), token)
 
 		for _, key := range []string{"exchange:" + testExchangeName, "queue:" + testQueueName, fakeBindingKey(ownedBinding)} {
 			require.Len(t, client.declaresOf(key), 1+pass, "pass %d did not restore %s", pass, key)
@@ -3742,9 +3767,9 @@ func newPublisherOnlyRegistry(t *testing.T, client AMQPClient) *Registry {
 // redeclareSourceCount reports how many sources the registry still records a
 // channel generation for, read under the lock that guards the ledger.
 func redeclareSourceCount(r *Registry) int {
-	r.redeclareMu.Lock()
-	defer r.redeclareMu.Unlock()
-	return len(r.handledGenerations)
+	r.repair.passMu.Lock()
+	defer r.repair.passMu.Unlock()
+	return len(r.repair.handled)
 }
 
 // awaitDeclares waits for key to have been declared as many times as want, then
@@ -3840,7 +3865,7 @@ func TestRegistryRedeclareObserverStopsWhenTheClientCloses(t *testing.T) {
 
 	require.NoError(t, client.Close())
 
-	awaitObserverExit(t, registry.redeclareObserverDone)
+	awaitObserverExit(t, registry.repair.observerDone)
 }
 
 // TestRegistryStartsNoRedeclareObserverWithoutTheAnnouncement verifies a client
@@ -3854,7 +3879,7 @@ func TestRegistryStartsNoRedeclareObserverWithoutTheAnnouncement(t *testing.T) {
 	registry := newPublisherOnlyRegistry(t, client)
 	defer registry.StopConsumers(context.Background())
 
-	assert.Nil(t, registry.redeclareObserverDone)
+	assert.Nil(t, registry.repair.observerDone)
 }
 
 // TestRegistryRedeclareObserverStopsOnStopConsumers pins the other half: a
@@ -3866,11 +3891,11 @@ func TestRegistryRedeclareObserverStopsOnStopConsumers(t *testing.T) {
 
 	registry.StopConsumers(context.Background())
 
-	awaitObserverExit(t, registry.redeclareObserverDone)
+	awaitObserverExit(t, registry.repair.observerDone)
 }
 
 // TestRegistryStopsARedeclarePassAlreadyInFlight pins that halting the registry
-// reaches a pass already inside replayTopology, not only the next one: the
+// reaches a pass already inside replay, not only the next one: the
 // observer runs on a context StopConsumers cancels, so the declarations after
 // the one it was parked in are never issued onto a connection shutdown is about
 // to close.
@@ -3888,7 +3913,7 @@ func TestRegistryStopsARedeclarePassAlreadyInFlight(t *testing.T) {
 
 	registry.StopConsumers(context.Background())
 	gate.Release()
-	awaitObserverExit(t, registry.redeclareObserverDone)
+	awaitObserverExit(t, registry.repair.observerDone)
 
 	assert.Equal(t, []string{"1"}, client.declaresOf("queue:"+testQueueName),
 		"the halted pass declared nothing past the declaration it was parked in")
@@ -4170,6 +4195,8 @@ type recordingLogger struct {
 	lastDebug *recordingEvent
 }
 
+const maxRecordedLines = 10_000
+
 func newRecordingLogger() *recordingLogger {
 	return &recordingLogger{mu: &sync.Mutex{}, lines: &[]recordedLine{}}
 }
@@ -4280,6 +4307,10 @@ func (e *recordingEvent) Err(err error) gobrickslogger.LogEvent {
 func (e *recordingEvent) Msg(msg string) {
 	e.l.mu.Lock()
 	defer e.l.mu.Unlock()
+	// A loop that never ends fails here instead of recording until memory runs out.
+	if len(*e.l.lines) >= maxRecordedLines {
+		panic("a recording logger got more lines than any test writes")
+	}
 	*e.l.lines = append(*e.l.lines, recordedLine{Level: e.level, Msg: msg, Pairs: e.pairs})
 }
 
@@ -5170,11 +5201,11 @@ func TestRegistryRedeclareGuardIsPerSource(t *testing.T) {
 
 	ctx := context.Background()
 	publisher, peer := tokenFor(&staticRedeclareSource{generation: 2}), tokenFor(&staticRedeclareSource{generation: 2})
-	registry.redeclareTopologyFrom(ctx, publisher)
-	registry.redeclareTopologyFrom(ctx, peer)
+	registry.repair.pass(ctx, publisher)
+	registry.repair.pass(ctx, peer)
 	assert.Equal(t, []string{"1", "1", "1"}, client.declaresOf(key), "two sources on the same generation are two channels")
 
-	registry.redeclareTopologyFrom(ctx, publisher)
+	registry.repair.pass(ctx, publisher)
 	assert.Equal(t, []string{"1", "1", "1"}, client.declaresOf(key), "one source twice on one generation is one pass")
 }
 
@@ -5186,7 +5217,7 @@ func TestRegistryRefusesARedeclarePassOnceStopped(t *testing.T) {
 	registry := newPublisherOnlyRegistry(t, client)
 
 	registry.StopConsumers(context.Background())
-	registry.redeclareTopologyFrom(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
+	registry.repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
 
 	assert.Equal(t, []string{"1"}, client.declaresOf("exchange:"+testExchangeName))
 }
@@ -5204,7 +5235,7 @@ func TestRegistryRedeclaresOnTheFirstGenerationASourceIsSeenAt(t *testing.T) {
 	key := "exchange:" + testExchangeName
 	require.Equal(t, []string{"1"}, client.declaresOf(key), "DeclareInfrastructure declares once")
 
-	registry.redeclareTopologyFrom(context.Background(), tokenFor(&staticRedeclareSource{generation: 1}))
+	registry.repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 1}))
 
 	assert.Equal(t, []string{"1", "1"}, client.declaresOf(key),
 		"an unseen source's generation 1 is a channel this registry has never declared on")
@@ -5222,7 +5253,7 @@ func TestRegistryRunsNoRedeclarePassBeforeDeclareInfrastructure(t *testing.T) {
 	defer registry.StopConsumers(context.Background())
 	key := "exchange:" + testExchangeName
 
-	registry.redeclareTopologyFrom(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
+	registry.repair.pass(context.Background(), tokenFor(&staticRedeclareSource{generation: 2}))
 
 	assert.Empty(t, client.declaresOf(key), "an unlatched registry declares nothing")
 	require.NoError(t, registry.DeclareInfrastructure(context.Background()))
@@ -5329,10 +5360,10 @@ func TestRegistryFailedStartLeavesRepairHalted(t *testing.T) {
 			tt.fail(client, cancel)
 			require.Error(t, registry.StartConsumers(ctx))
 			require.False(t, registry.consumersActive)
-			awaitObserverExit(t, registry.redeclareObserverDone)
+			awaitObserverExit(t, registry.repair.observerDone)
 
 			client.newChannel()
-			registry.redeclareTopology(context.Background())
+			registry.repair.beforeSubscribe(context.Background())
 			assert.Equal(t, []string{"1"}, client.declaresOf(key), "a failed start left repair armed")
 
 			client.SetReady(true)
@@ -5397,9 +5428,9 @@ func TestRegistryRearmLeavesAStoppedRegistryHalted(t *testing.T) {
 	registry.StopConsumers(context.Background())
 
 	require.Equal(t, uint64(1), registry.stops)
-	require.ErrorIs(t, registry.rearmRedeclaring(context.Background(), 0, true), errStoppedWhileStarting)
+	require.ErrorIs(t, registry.rearmRepair(context.Background(), 0, true), errStoppedWhileStarting)
 
-	assert.True(t, registry.redeclareHalted(), "a re-arm behind a stop left repair running")
+	assert.True(t, registry.repair.halted(), "a re-arm behind a stop left repair running")
 }
 
 // TestRegistryStartOvertakenByAStopFailsBesideALaterStart pins the start that a stop overtook
@@ -5411,12 +5442,12 @@ func TestRegistryStartOvertakenByAStopFailsBesideALaterStart(t *testing.T) {
 	registry.StopConsumers(context.Background())
 	require.NoError(t, registry.StartConsumers(context.Background()))
 
-	subscribed, err := registry.subscribeConsumers(context.Background(), overtaken)
+	subscribed, err := registry.subscribeConsumers(context.Background(), overtaken, registry.repair.epoch())
 	require.ErrorIs(t, err, errStoppedWhileStarting)
 	assert.False(t, subscribed)
-	require.ErrorIs(t, registry.rearmRedeclaring(context.Background(), overtaken, false), errStoppedWhileStarting)
+	require.ErrorIs(t, registry.rearmRepair(context.Background(), overtaken, false), errStoppedWhileStarting)
 	assert.True(t, registry.consumersActive, "the failed start took down the later one")
-	assert.False(t, registry.redeclareHalted())
+	assert.False(t, registry.repair.halted())
 	require.NoError(t, registry.StartConsumers(context.Background()), "a start no stop overtook still joins")
 }
 
@@ -5440,7 +5471,7 @@ func TestRegistryStopDuringTheRestoreFailsTheStart(t *testing.T) {
 	require.ErrorContains(t, <-started, "stopped while starting")
 	assert.Equal(t, []string{"1"}, client.declaresOf("queue:"+testQueueName), "declared after the stop")
 	assert.False(t, registry.consumersActive)
-	assert.True(t, registry.redeclareHalted())
+	assert.True(t, registry.repair.halted())
 	require.NoError(t, registry.StartConsumers(context.Background()))
 }
 
@@ -5449,7 +5480,7 @@ func TestRegistryStopDuringTheRestoreFailsTheStart(t *testing.T) {
 func TestRegistryJoinedStartFailsOnceItsConsumersAreCanceled(t *testing.T) {
 	registry := newPublisherOnlyRegistry(t, newReconnectingMockClient())
 	defer registry.StopConsumers(context.Background())
-	require.ErrorContains(t, registry.rearmRedeclaring(context.Background(), registry.stops, false), "was canceled")
+	require.ErrorContains(t, registry.rearmRepair(context.Background(), registry.stops, false), "was canceled")
 }
 
 // TestRegistryFailedStartNamesTheRefusedRestore pins the cause of a start whose restore the
@@ -5479,11 +5510,12 @@ func TestRegistryRestoreLeavesAnotherStartsConsumersAlone(t *testing.T) {
 	defer registry.StopConsumers(context.Background())
 	registry.StopConsumers(context.Background())
 	client.newChannel()
-	subscribed, err := registry.subscribeConsumers(context.Background(), registry.stops)
+	waiting := registry.repair.epoch()
+	subscribed, err := registry.subscribeConsumers(context.Background(), registry.stops, waiting)
 	require.NoError(t, err)
 	require.True(t, subscribed)
 
-	require.NoError(t, registry.restoreOwnedTopology(context.Background(), registry.stops))
+	require.NoError(t, registry.repair.restoreOwned(context.Background(), waiting))
 
 	assert.NotContains(t, client.declaresOf("queue:"+testQueueName), "2")
 }
@@ -5499,18 +5531,18 @@ func TestRegistryContextEndingDuringTheRearmFailsTheStart(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	subscribed, err := registry.subscribeConsumers(ctx, registry.stops)
+	subscribed, err := registry.subscribeConsumers(ctx, registry.stops, registry.repair.epoch())
 	require.NoError(t, err)
 	require.True(t, subscribed)
 	cancel()
 
-	require.ErrorIs(t, registry.rearmRedeclaring(ctx, registry.stops, subscribed), context.Canceled)
+	require.ErrorIs(t, registry.rearmRepair(ctx, registry.stops, subscribed), context.Canceled)
 	assert.False(t, registry.consumersActive)
-	assert.True(t, registry.redeclareHalted(), "a failed start armed repair")
+	assert.True(t, registry.repair.halted(), "a failed start armed repair")
 
 	require.NoError(t, registry.StartConsumers(context.Background()))
 	assert.NotNil(t, client.subscription(2), "the retry did not subscribe")
-	assert.False(t, registry.redeclareHalted())
+	assert.False(t, registry.repair.halted())
 }
 
 // TestRegistryRestartRecoversAQueueLostWhileStopped pins why a restart re-declares what
@@ -5548,7 +5580,7 @@ func TestRegistryRestartRecoversAQueueLostWhileStopped(t *testing.T) {
 		defer registry.StopConsumers(context.Background())
 		awaitGenerationReads(t, client, 2) // seed + the startup observer's pass
 		registry.StopConsumers(context.Background())
-		registry.redeclareTopology(context.Background()) // refused by the halt, so owed
+		registry.repair.beforeSubscribe(context.Background()) // refused by the halt, so owed
 
 		client.locked(func() { loseQueue(client) })
 		require.NoError(t, registry.StartConsumers(context.Background()))
@@ -5609,75 +5641,20 @@ func TestObserveChannelReadyTakesTheBroadcastBeforeThePass(t *testing.T) {
 
 // TestRegistryStartsOneRedeclareObserverAcrossRepeatedDeclares pins the second
 // job of DeclareInfrastructure's already-declared guard: it is what makes
-// startRedeclaring run once. A second trip through it would start a second
-// observer and overwrite cancelRedeclare, leaving the first goroutine with
+// the repair lifetime open once. A second trip through it would start a second
+// observer and overwrite its cancel, leaving the first goroutine with
 // nothing left that can ever stop it.
 func TestRegistryStartsOneRedeclareObserverAcrossRepeatedDeclares(t *testing.T) {
 	client := newReconnectingMockClient()
 	registry := newPublisherOnlyRegistry(t, client)
-	first := registry.redeclareObserverDone
+	first := registry.repair.observerDone
 	require.NotNil(t, first)
 
 	require.NoError(t, registry.DeclareInfrastructure(context.Background()))
 
-	assert.Equal(t, first, registry.redeclareObserverDone, "a second DeclareInfrastructure started a second observer")
+	assert.Equal(t, first, registry.repair.observerDone, "a second DeclareInfrastructure started a second observer")
 	registry.StopConsumers(context.Background())
 	awaitObserverExit(t, first)
-}
-
-// gatedRedeclareSource parks a pass inside channelGeneration — after it has taken
-// redeclareMu and released mu, and before the replay that needs mu again — so a
-// test can hold redeclareMu across a concurrent DeclareInfrastructure. Arrive
-// blocks on EVERY call, so the loop's second reading returns only because
-// Release already ran: moving Release after the pass completes would deadlock.
-type gatedRedeclareSource struct {
-	generation uint64
-	gate       *testutil.BlockedCreate
-}
-
-func (s *gatedRedeclareSource) channelGeneration() (generation uint64, ready bool) {
-	s.gate.Arrive()
-	return s.generation, true
-}
-
-// TestDeclareInfrastructureTakesRedeclareMuBeforeMu pins the documented lock
-// order. POSITIVE CONTROL: swapping the two Lock calls in DeclareInfrastructure
-// deadlocks this test — the parked pass holds redeclareMu and then needs mu for
-// its replay, while DeclareInfrastructure would be holding mu and waiting on
-// redeclareMu, and both waits below time out. The one bounded wait is the sleep:
-// a goroutine blocking on a mutex emits no signal to observe, and without it the
-// released pass races DeclareInfrastructure to mu and the inverted order can
-// finish before it deadlocks.
-func TestDeclareInfrastructureTakesRedeclareMuBeforeMu(t *testing.T) {
-	client := newReconnectingMockClient()
-	registry := newPublisherOnlyRegistry(t, client)
-
-	gate := testutil.NewBlockedCreate(t)
-	passDone := make(chan struct{})
-	go func() {
-		defer close(passDone)
-		registry.redeclareTopologyFrom(context.Background(), tokenFor(&gatedRedeclareSource{generation: 2, gate: gate}))
-	}()
-	<-gate.Started
-
-	declareDone := make(chan error, 1)
-	go func() { declareDone <- registry.DeclareInfrastructure(context.Background()) }()
-	time.Sleep(50 * time.Millisecond)
-
-	gate.Release()
-
-	select {
-	case <-passDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the parked pass never reached mu: DeclareInfrastructure holds it while waiting for redeclareMu")
-	}
-	select {
-	case err := <-declareDone:
-		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("DeclareInfrastructure never returned")
-	}
-	registry.StopConsumers(context.Background())
 }
 
 // TestRegistryRestartsItsObserverAfterAStopStartCycle pins the residual 2a left
@@ -5694,7 +5671,7 @@ func TestRegistryRestartsItsObserverAfterAStopStartCycle(t *testing.T) {
 	awaitGenerationReads(t, client, 2) // seed + the startup observer's pass
 
 	registry.StopConsumers(context.Background())
-	awaitObserverExit(t, registry.redeclareObserverDone)
+	awaitObserverExit(t, registry.repair.observerDone)
 
 	require.NoError(t, registry.StartConsumers(context.Background()))
 
@@ -5704,15 +5681,15 @@ func TestRegistryRestartsItsObserverAfterAStopStartCycle(t *testing.T) {
 }
 
 // TestRegistryRearmsWhileThePreviousObserverIsParkedMidPass pins the one thing
-// re-arming under redeclareMu and mu must never do: WAIT for the observer the
+// arming under passMu must never do: WAIT for the observer the
 // halt ended. That goroutine may be inside a pass, so waiting for its done signal
 // would be a cycle. Re-arm spawns without waiting, and the halted observer stays
 // inert on its own — its context is canceled, so every pass it drives is refused
 // — which is what makes "at most one ACTIVE observer" hold by construction.
 //
-// Re-arm DOES take redeclareMu, so it queues behind a pass already in flight for
-// as long as that pass runs. That is 2a's shape, not this change's: rearm has
-// taken redeclareMu as its first statement since it existed. The property under
+// Re-arm DOES take passMu, so it queues behind a pass already in flight for
+// as long as that pass runs. That is 2a's shape, not this change's: arming has
+// taken it as its first statement since it existed. The property under
 // test is therefore that the cycle completes once the pass does, and that the
 // rotation after it runs exactly one pass — not that StartConsumers returns while
 // a pass is parked, which was never true.
@@ -5770,7 +5747,7 @@ func TestRegistryRearmsWhileThePreviousObserverIsParkedMidPass(t *testing.T) {
 // TestRegistryRepairsATopologyRotatedWhileHalted pins the hole a re-arm would
 // otherwise leave. A pooled publisher's observer outlives StopConsumers — it runs
 // on a background context, not the registry's — so a rotation during the halt
-// reaches redeclareTopologyFrom, which refuses it at the halt guard WITHOUT
+// reaches topologyRepair.pass, which refuses it at the halt guard WITHOUT
 // recording that generation, and the observer then parks on the broadcast it had
 // already taken. The registry's own client did not rotate (the 404 landed on the
 // publisher's channel), so a re-arm that trusted generation equality would skip
@@ -5784,7 +5761,7 @@ func TestRegistryRepairsATopologyRotatedWhileHalted(t *testing.T) {
 	// A pooled publisher, driven the way Manager.observePublisherChannels drives one.
 	pooled := newReconnectingMockClient()
 	pooledToken := &redeclareToken{source: pooled}
-	registry.redeclareTopologyFrom(context.Background(), pooledToken)
+	registry.repair.pass(context.Background(), pooledToken)
 	awaitDeclares(t, registryClient, key, "1", "1")
 
 	registry.StopConsumers(context.Background())
@@ -5792,7 +5769,7 @@ func TestRegistryRepairsATopologyRotatedWhileHalted(t *testing.T) {
 	// The operator's exchange delete: only the pooled publisher's channel takes the
 	// 404, and it rotates while repair is halted.
 	pooled.newChannel()
-	registry.redeclareTopologyFrom(context.Background(), pooledToken)
+	registry.repair.pass(context.Background(), pooledToken)
 	assert.Equal(t, []string{"1", "1"}, registryClient.declaresOf(key),
 		"a halted pass must declare nothing")
 
@@ -5804,7 +5781,7 @@ func TestRegistryRepairsATopologyRotatedWhileHalted(t *testing.T) {
 
 // TestRegistryRepairsATopologyPassCutShortByHalt covers the sibling of the
 // refused-pass case: a pass that was IN FLIGHT when StopConsumers halted repair.
-// redeclareTopologyFrom records the generation BEFORE replayTopology, so the
+// topologyRepair.pass records the generation BEFORE replay, so the
 // interrupted pass counts as handled even though it declared nothing past the
 // declaration it was parked in — and no channel rotated, so no later generation
 // carries the retry that a FAILED declare would get. The re-arm therefore owes
@@ -5829,7 +5806,7 @@ func TestRegistryRepairsATopologyPassCutShortByHalt(t *testing.T) {
 	registry.StopConsumers(context.Background())
 	client.locked(func() { client.parkOn, client.parkGate = "", nil })
 	gate.Release()
-	awaitObserverExit(t, registry.redeclareObserverDone)
+	awaitObserverExit(t, registry.repair.observerDone)
 
 	require.Equal(t, []string{"1"}, client.declaresOf("queue:"+testQueueName),
 		"the halted pass must not have reached the queue")

@@ -222,7 +222,7 @@ func TestManagerStopConsumersDuringSetupLeavesTheKeyStopped(t *testing.T) {
 			registry := b.manager.registryFor(tenant1ID)
 			require.NotNil(t, registry, "the stop dropped the key")
 			assert.Zero(t, registry.runningSupervisors.Load())
-			assert.True(t, registry.redeclareHalted(), "topology repair outlived the stop")
+			assert.True(t, registry.repair.halted(), "topology repair outlived the stop")
 			assert.True(t, b.client.IsReady(), "a stop must not close the client")
 			require.NoError(t, b.ensure())
 			assert.Equal(t, int32(1), b.dials.Load(), "a stopped key was dialed again")
@@ -238,7 +238,7 @@ func assertInstalledStopped(t *testing.T, m *Manager, client *stubAMQPClient, ke
 	require.NotNil(t, registry, "the key was not installed")
 	assert.Zero(t, client.consumerCount(), "a consumer was subscribed after the stop")
 	assert.Zero(t, registry.runningSupervisors.Load())
-	assert.True(t, registry.redeclareHalted(), "topology repair runs after the stop")
+	assert.True(t, registry.repair.halted(), "topology repair runs after the stop")
 	assert.Equal(t, []string{testQueue}, client.declaredQueueNames(), "the key's topology was not declared once")
 	assert.True(t, client.IsReady(), "the stopped key's client was closed")
 }

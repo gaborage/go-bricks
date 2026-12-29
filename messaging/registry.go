@@ -75,7 +75,7 @@ type Registry struct {
 	queues     map[string]*QueueDeclaration
 	bindings   []*BindingDeclaration
 	publishers []*PublisherDeclaration
-	// Mutex protects: exchanges, queues, bindings, publishers, consumerIndex, consumerOrder, consumerStates, consumersActive, supervisors, declared, redeclareObserverDone
+	// Mutex protects: exchanges, queues, bindings, publishers, consumerIndex, consumerOrder, consumerStates, consumersActive, supervisors, declared
 	// NOTE: GoBricks startup is single-threaded, but multi-tenant scenarios
 	// may have concurrent registry access during tenant initialization.
 	mu              sync.RWMutex
@@ -85,11 +85,12 @@ type Registry struct {
 	declared        bool
 	consumersActive bool
 	cancelConsumers context.CancelFunc
-	// stops counts the stops, so a start can tell that one landed while it held no lock, and
-	// cancelRestore ends the last topology restore a start ran, nil before the first. Guarded
-	// by mu.
-	stops         uint64
-	cancelRestore context.CancelFunc
+	// repair declares the topology and keeps it declared. It never takes mu, so it may be
+	// called with mu held, except where a method says it waits for a pass.
+	repair *topologyRepair
+	// stops counts the stops, so a start can tell that one landed while it held no lock.
+	// Guarded by mu.
+	stops uint64
 	// supervisors joins the supervisor goroutines of the latest StartConsumers. Each
 	// start allocates a fresh group, so a stop that gave up waiting never races a later
 	// start's Add; a stop leaves it in place, so a second stop still sees what the
@@ -114,72 +115,6 @@ type Registry struct {
 	// after a delivery-channel close. Defaults to defaultConsumerResubscribeDelay;
 	// tests lower it for fast iteration.
 	resubscribeDelay time.Duration
-	// handledGenerations is an event de-dup ledger, not a record of where the
-	// topology lives: the topology is never declared on a source's channel —
-	// every pass declares through r.client — so what this map answers is which
-	// rotation of which source the registry has already reacted to, at most one
-	// repair per observed rotation. It is keyed per source and not once for the
-	// registry (through the per-source token below) because sources number their
-	// channels independently — each starts at generation 1 — so a rotation only
-	// one of them saw would otherwise be swallowed by a number another source
-	// already used. While the registry
-	// observes only its own client the source and the declare target are one
-	// client and the two readings coincide; they part as soon as a second source
-	// drives the pass. Guarded by redeclareMu.
-	handledGenerations map[*redeclareToken]uint64
-	// clientToken is the ledger identity of the registry's own client, built once
-	// by NewRegistry and nil for a client that does not number its channels. BOTH
-	// drivers — the observer and a consumer re-subscribe — pass this one token, or
-	// they would dedup against different keys and each declare every rotation.
-	clientToken *redeclareToken
-	// redeclareMu serializes redeclare passes, so two sources never declare the
-	// same generation twice and neither handledGenerations nor redeclareSkip is
-	// written concurrently. Lock order is redeclareMu before mu, including in
-	// DeclareInfrastructure, which seeds handledGenerations.
-	redeclareMu sync.Mutex
-	// repairOwed records a pass the halt refused or cut short, so the next re-arm
-	// replays it. Guarded by redeclareMu.
-	repairOwed bool
-	// steps is the topology DeclareInfrastructure recorded: it declares them in this order,
-	// and every later pass and restore replays them. Guarded by redeclareMu.
-	steps []topologyStep
-	// redeclareSkip holds declarations refused with PRECONDITION_FAILED. Guarded by redeclareMu.
-	redeclareSkip map[string]struct{}
-	// redeclareDone is the Done channel of this registry's topology-repair
-	// lifetime: opened by
-	// startRedeclaring with DeclareInfrastructure's values but neither its
-	// deadline nor its cancellation, canceled by stopRedeclaring and replaced by
-	// rearmRedeclaring on a later StartConsumers. While canceled it ends
-	// every driver — the observer parks on Done, a pass already inside
-	// replayTopology aborts on it, and redeclareHalted refuses a later one. It is
-	// opened for every registry that declares, announcing client or not, because
-	// a source the registry does not own has no other way to learn the registry
-	// is done. Nil before DeclareInfrastructure declares, which the two helpers
-	// below tolerate the way the manager's zero-value guards do. Written under
-	// redeclareMu AND mu, so either lock alone is enough to read it.
-	// The context itself is not held: only the observer needs it, and it has it
-	// in its closure. Storing the channel keeps the lifetime readable here
-	// without parking a context in a struct.
-	redeclareDone   <-chan struct{}
-	cancelRedeclare context.CancelFunc
-	// redeclareObserverDone is closed when the observer this registry runs on its
-	// own client returns, as the client's reconnectDone is, so a test can confirm
-	// the exit instead of waiting on a leak. Nil until DeclareInfrastructure starts
-	// the first observer. A re-arm after StopConsumers starts another and REPLACES
-	// this field, so it always names the ACTIVE observer; each goroutine closes the
-	// channel it captured at spawn, so one still winding down never closes a
-	// later one's.
-	redeclareObserverDone chan struct{}
-}
-
-// stopRedeclaring ends every redeclare driver, idempotently: the observer wakes
-// and returns, a pass in flight aborts on its next declare, and every later pass
-// is refused. context.CancelFunc is a no-op after the first call, so the
-// nil-guard is the whole of what idempotence needs.
-func (r *Registry) stopRedeclaring() {
-	if r.cancelRedeclare != nil {
-		r.cancelRedeclare()
-	}
 }
 
 // setTenantStamps records whether this registry's consumers read a tenant stamp.
@@ -267,25 +202,20 @@ type ConsumerDeclaration struct {
 
 // NewRegistry creates a new messaging registry
 func NewRegistry(client AMQPClient, log logger.Logger) *Registry {
-	registry := &Registry{
-		client:             client,
-		logger:             log,
-		exchanges:          make(map[string]*ExchangeDeclaration),
-		queues:             make(map[string]*QueueDeclaration),
-		bindings:           make([]*BindingDeclaration, 0),
-		publishers:         make([]*PublisherDeclaration, 0),
-		consumerIndex:      make(map[consumerKey]*ConsumerDeclaration),
-		consumerOrder:      make([]consumerKey, 0),
-		consumerStates:     make(map[consumerKey]*consumerState),
-		resubscribeDelay:   defaultConsumerResubscribeDelay,
-		stopBudget:         consumerStopBudget,
-		redeclareSkip:      make(map[string]struct{}),
-		handledGenerations: make(map[*redeclareToken]uint64),
+	return &Registry{
+		repair:           newTopologyRepair(client, log),
+		client:           client,
+		logger:           log,
+		exchanges:        make(map[string]*ExchangeDeclaration),
+		queues:           make(map[string]*QueueDeclaration),
+		bindings:         make([]*BindingDeclaration, 0),
+		publishers:       make([]*PublisherDeclaration, 0),
+		consumerIndex:    make(map[consumerKey]*ConsumerDeclaration),
+		consumerOrder:    make([]consumerKey, 0),
+		consumerStates:   make(map[consumerKey]*consumerState),
+		resubscribeDelay: defaultConsumerResubscribeDelay,
+		stopBudget:       consumerStopBudget,
 	}
-	if source, ok := client.(channelGenerationer); ok {
-		registry.clientToken = &redeclareToken{source: source}
-	}
-	return registry
 }
 
 // RegisterExchange registers an exchange for declaration
@@ -396,15 +326,6 @@ func (r *Registry) RegisterConsumer(declaration *ConsumerDeclaration) {
 // problems reports the same one at every start. Owned and external exchanges
 // share the one order here; a redeclare pass keeps its own (ADR-201).
 func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
-	// The first declare IS a topology pass: it seeds handledGenerations and must
-	// not interleave with one a redeclare source drives. redeclareMu before mu is
-	// the documented order: a pass holds redeclareMu when it reads declared. A
-	// source that wakes during startup therefore queues behind this whole body,
-	// readiness wait included — bounded by readyTimeoutDuration (30s,
-	// constants.go), never by reconnect.readytimeout. ADR-113 carries the
-	// distinction and what "bounded" does not cover.
-	r.redeclareMu.Lock()
-	defer r.redeclareMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -416,51 +337,19 @@ func (r *Registry) DeclareInfrastructure(ctx context.Context) error {
 		return errors.New("AMQP client is not available")
 	}
 
-	// Wait for AMQP client to be ready with timeout. Shares its poll loop with
-	// AMQPClientImpl.waitForReady via pollUntilReady (see amqp_client.go); this
-	// call site has no shutdown channel (done is nil, so readyWaitDone never
-	// fires) and — unlike waitForReady — does not pre-check IsReady() before the
-	// first tick, preserving this method's historical behavior of always waiting
-	// at least one readinessCheckInterval before its first readiness check.
-	switch pollUntilReady(ctx, readyTimeoutDuration, readinessCheckInterval, r.client.IsReady, nil, func() {
-		r.logger.Debug().Msg("Waiting for AMQP client to be ready...")
-	}) {
-	case readyWaitBecameReady:
-		r.logger.Info().Msg("AMQP client is ready, proceeding with infrastructure declaration")
-	case readyWaitCanceled:
-		return fmt.Errorf("context canceled while waiting for AMQP client: %w", ctx.Err())
-	default: // readyWaitTimedOut (readyWaitDone is unreachable: done is nil)
-		return errors.New("timeout waiting for AMQP client to be ready")
+	// Under mu, so a registration made meanwhile waits: it is refused once the topology is
+	// declared, and kept when the declare fails.
+	if err := r.repair.declare(ctx, r.exchanges, r.queues, r.bindings); err != nil {
+		return err
 	}
-
-	if r.clientToken != nil {
-		generation, _ := r.clientToken.source.channelGeneration()
-		r.handledGenerations[r.clientToken] = generation
-	}
-
-	r.logger.Info().
-		Int("exchanges", len(r.exchanges)).
-		Int("queues", len(r.queues)).
-		Int("bindings", len(r.bindings)).
-		Msg("Declaring messaging infrastructure")
-
-	r.steps = topologySteps(r.client, r.exchanges, r.queues, r.bindings)
-	for i := range r.steps {
-		step := &r.steps[i]
-		if err := step.declare(ctx); err != nil {
-			return fmt.Errorf("%s: %w", step.failure, err)
-		}
-		step.logDeclared(r.logger)
-	}
-
 	r.declared = true
-	r.startRedeclaring()
-	r.logger.Info().Msg("All messaging infrastructure declared successfully")
-
 	return nil
 }
 
 var errStoppedWhileStarting = errors.New("consumers were stopped while starting")
+
+// errRestoreOutdated sends a start back to restore the topology. It never leaves StartConsumers.
+var errRestoreOutdated = errors.New("another start came and went since the topology was restored")
 
 // StartConsumers starts all registered consumers with handlers.
 // This should be called after DeclareInfrastructure and before starting the main application.
@@ -486,59 +375,41 @@ func (r *Registry) StartConsumers(ctx context.Context) error {
 	stops := r.stops
 	r.mu.RUnlock()
 
-	restoreErr := r.restoreOwnedTopology(ctx, stops)
-	subscribed, err := r.subscribeConsumers(ctx, stops)
-	if err != nil {
-		if restoreErr != nil {
+	for {
+		epoch, restoreErr := r.restoreTopology(ctx)
+		subscribed, err := r.subscribeConsumers(ctx, stops, epoch)
+		switch {
+		case errors.Is(err, errRestoreOutdated):
+			continue
+		case err != nil && restoreErr != nil:
 			return fmt.Errorf("%w (restoring the topology first: %w)", err, restoreErr)
+		case err != nil:
+			return err
 		}
-		return err
+		return r.rearmRepair(ctx, stops, subscribed)
 	}
-	return r.rearmRedeclaring(ctx, stops, subscribed)
 }
 
-// restoreOwnedTopology re-declares what this service owns on a stopped registry whose
-// channel was replaced since the last pass. Repair is halted until the start succeeds,
-// so without this a queue the broker lost would fail every later start with a 404.
-//
-// External exchanges are left out, because a missing one costs the channel the start is
-// about to subscribe on. The generation stays unrecorded for the same reason: the full
-// pass is still due, and the re-armed observer runs it. A pass a stop cut short recorded its
-// generation without finishing, so an owed repair restores whatever the ledger says.
-//
-// It declares nothing more once a stop lands. It returns the declaration that failed, which
-// is why the start behind it may find its channel closed. When the client has already opened
-// another, the start goes on, because the re-armed observer still owes that channel a pass.
-func (r *Registry) restoreOwnedTopology(ctx context.Context, stops uint64) error {
+// restoreTopology restores what this service owns when no consumer is active: another start's
+// consumers would share the channel a refused declaration closes. It returns the epoch it
+// decided at.
+func (r *Registry) restoreTopology(ctx context.Context) (epoch uint64, err error) {
 	r.mu.RLock()
-	halted := r.redeclareHalted()
+	active := r.consumersActive
+	epoch = r.repair.epoch()
 	r.mu.RUnlock()
-	if !halted || r.clientToken == nil {
-		return nil
+	if active {
+		return epoch, nil
 	}
-
-	r.redeclareMu.Lock()
-	defer r.redeclareMu.Unlock()
-	generation, ready := r.clientToken.source.channelGeneration()
-	if !ready || (generation == r.handledGenerations[r.clientToken] && !r.repairOwed) {
-		return nil
-	}
-	restoreCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	r.mu.Lock()
-	r.cancelRestore = cancel
-	if r.stops != stops || r.consumersActive { // another start's consumers share the channel
-		cancel()
-	}
-	r.mu.Unlock()
-	owned, _ := splitSteps(r.steps)
-	return r.replayTopology(restoreCtx, generation, owned)
+	return epoch, r.repair.restoreOwned(ctx, epoch)
 }
 
 // subscribeConsumers subscribes every consumer with a handler and marks the consumers
 // active, or cancels those it subscribed and returns why it could not. It reports false
-// when another start already had, and fails when a stop landed since stops was read.
-func (r *Registry) subscribeConsumers(ctx context.Context, stops uint64) (subscribed bool, err error) {
+// when another start already had, and fails when a stop landed since stops was read. When
+// another start subscribed since epoch and its consumers are gone, it subscribes nothing and
+// returns errRestoreOutdated: that start may have been what kept this one from restoring.
+func (r *Registry) subscribeConsumers(ctx context.Context, stops, epoch uint64) (subscribed bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -548,25 +419,19 @@ func (r *Registry) subscribeConsumers(ctx context.Context, stops uint64) (subscr
 	if r.consumersActive {
 		return false, nil // Already started
 	}
+	if r.repair.epoch() != epoch {
+		return false, errRestoreOutdated
+	}
 
 	if r.client == nil || !r.client.IsReady() {
 		return false, errors.New("AMQP client is not ready")
 	}
 
-	consumersWithHandlers := 0
-	for _, key := range r.consumerOrder {
-		consumer := r.consumerIndex[key]
-		if consumer.Handler != nil {
-			consumersWithHandlers++
-		}
-	}
+	r.logStartingLocked()
 
-	r.logger.Info().
-		Int("total_consumers", len(r.consumerIndex)).
-		Int("consumers_with_handlers", consumersWithHandlers).
-		Msg("Starting message consumers")
-
-	r.warnSharedQueuesLocked()
+	// Before the first subscription: a restore still running or waiting for its turn must not
+	// close the channel under it.
+	r.repair.advance()
 
 	// The consumers keep the starting context's tenant and its cancellation, and
 	// nothing else of it (see lifetimeContext).
@@ -621,6 +486,24 @@ func (r *Registry) subscribeConsumers(ctx context.Context, stops uint64) (subscr
 	return true, nil
 }
 
+// logStartingLocked logs what a start is about to subscribe. The caller holds mu.
+func (r *Registry) logStartingLocked() {
+	consumersWithHandlers := 0
+	for _, key := range r.consumerOrder {
+		consumer := r.consumerIndex[key]
+		if consumer.Handler != nil {
+			consumersWithHandlers++
+		}
+	}
+
+	r.logger.Info().
+		Int("total_consumers", len(r.consumerIndex)).
+		Int("consumers_with_handlers", consumersWithHandlers).
+		Msg("Starting message consumers")
+
+	r.warnSharedQueuesLocked()
+}
+
 // warnSharedQueuesLocked warns of each queue more than one consumer is registered on, which
 // may be a duplicate declaration. It blocks nothing. The caller holds mu.
 func (r *Registry) warnSharedQueuesLocked() {
@@ -638,91 +521,45 @@ func (r *Registry) warnSharedQueuesLocked() {
 	}
 }
 
-// rearmRedeclaring reopens topology repair on a registry that declared and was
-// then halted by StopConsumers, and starts a fresh observer on the reopened
-// repair lifetime, so a stop/start cycle leaves BOTH drivers working instead of
-// refused for the registry's lifetime. For a publisher-only registry the observer
-// is the only driver the registry owns, so without the respawn the cycle would
-// retire repair for the rest of the process — #1761 one lifecycle event later.
+// rearmRepair reopens topology repair on a registry StopConsumers halted, so a stop/start
+// cycle leaves both of its drivers working. For a publisher-only registry the observer is the
+// only one it owns, so without this the cycle would retire repair for the rest of the process
+// (#1761).
 //
-// It runs once the consumers are active, so a start that fails re-arms nothing, and
-// after StartConsumers released mu, because writing redeclareDone needs redeclareMu
-// first. A re-subscribe in between has its pass refused, which the re-arm then owes. A
-// stop in between leaves no active consumer, so the start fails and re-arms nothing.
+// It runs once the consumers are active, so a start that fails re-arms nothing, and without
+// mu, because arming waits for a pass in flight. What it decided under mu may be out of date
+// by then: a stop, or a canceled start that unwound the consumers, moves the epoch, arm
+// refuses, and the loop decides again.
 //
-// It never WAITS for the observer the halt ended, which is the one thing these
-// locks cannot survive: that goroutine may be inside a pass holding redeclareMu,
-// so waiting for its done signal while holding redeclareMu is the cycle. It does
-// not need to. The old observer drives its passes on the context it captured at
-// spawn, which the halt canceled, and redeclareTopologyFrom's loop guard checks
-// THAT context — not redeclareHalted, which reads the registry's field and is
-// false again the moment this function replaces it. It also closes only the done
-// channel it captured, never the field. At most one observer is ACTIVE even while
-// an old one is still winding down.
-//
-// The wait for a pass can outlast ctx, which cancels the consumers this start subscribed.
-// Such a start fails: it unwinds them, unless a stop already did, and leaves repair halted.
-// A concurrent start that joined them fails too, unless it took the locks first: it then
-// re-armed repair and returned, and repair stays armed.
-func (r *Registry) rearmRedeclaring(ctx context.Context, stops uint64, subscribed bool) error {
-	// Pre-checked under mu ALONE, which is legal because redeclareDone is written
-	// under redeclareMu and mu both, so either lock reads it. The point is to keep
-	// the common case — a start with nothing halted — off redeclareMu entirely: a
-	// pass holds that mutex across broker RPCs no context cancels, so queueing
-	// here would hold up a start that has nothing to re-arm.
-	r.mu.RLock()
-	halted := r.redeclareHalted()
-	err := r.joinedConsumersLocked(stops)
-	r.mu.RUnlock()
-	if err != nil || !halted {
-		return err
+// The wait can outlast ctx, which cancels the consumers this start subscribed. Such a start
+// fails: it unwinds them, unless a stop already did, and leaves repair halted. A concurrent
+// start that joined them fails too, unless it armed repair first: repair then stays armed.
+func (r *Registry) rearmRepair(ctx context.Context, stops uint64, subscribed bool) error {
+	armCtx := ctx
+	if !subscribed {
+		// The consumers this start joined live on another start's context.
+		armCtx = context.WithoutCancel(ctx)
 	}
+	for {
+		epoch, err := r.confirmConsumers(armCtx, stops)
+		if err != nil || r.repair.arm(armCtx, epoch) {
+			return err
+		}
+	}
+}
 
-	r.redeclareMu.Lock()
-	defer r.redeclareMu.Unlock()
+// confirmConsumers returns the epoch at which the consumers a start found or subscribed are
+// active, or why they are not. A start whose ctx ended unwinds them.
+func (r *Registry) confirmConsumers(ctx context.Context, stops uint64) (epoch uint64, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	// Re-checked under both locks: the pre-check is advisory, and a StartConsumers
-	// racing another one must not re-arm twice, nor undo a stop.
-	if subscribed && ctx.Err() != nil && r.stops == stops {
+	if ctx.Err() != nil && r.stops == stops {
 		r.cancelConsumers()
 		r.consumersActive = false
-		return fmt.Errorf("consumer start canceled: %w", ctx.Err())
+		r.repair.advance()
+		return 0, fmt.Errorf("consumer start canceled: %w", ctx.Err())
 	}
-	if err := r.joinedConsumersLocked(stops); err != nil || !r.redeclareHalted() {
-		return err
-	}
-	// Repair lives as long as the registry and serves no caller, so it keeps
-	// nothing of the call that armed it (ADR-198).
-	redeclareCtx, cancel := context.WithCancel(context.Background()) // NOSONAR S8239: deliberate, see the comment above
-	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
-
-	// A pass the halt refused, or cut short once it was already replaying, owes one
-	// now — and the ledger cannot be trusted either way. A refusal returns before
-	// the ledger write, so nothing records it; an interrupted pass DID record its
-	// generation yet declared only as far as it got, which is why this empties the
-	// ledger rather than seeding it. Neither earns the retry a FAILED declare gets,
-	// because that one closes the channel and the next generation carries it, while
-	// a halt rotates nothing — and a pooled publisher's observer, which survives the
-	// halt on its background context, has already parked on the broadcast it took.
-	//
-	// Emptying drops POOLED entries too, which costs nothing: observeChannelReady
-	// parks on the NEXT broadcast, so a parked observer's following pass already
-	// carries a new generation and would pass the guard either way.
-	//
-	// Narrowed to the owed case deliberately: a stop/start that neither refused nor
-	// interrupted a pass leaves the guard alone, so a re-subscribe still runs at
-	// most one pass per generation. Every pass declares the same broker-global
-	// topology through the registry's own client, and declares are idempotent, so a
-	// redundant one costs round-trips.
-	if r.repairOwed {
-		clear(r.handledGenerations)
-		r.repairOwed = false
-	}
-
-	r.spawnRedeclareObserverLocked(redeclareCtx)
-	return nil
+	return r.repair.epoch(), r.joinedConsumersLocked(stops)
 }
 
 // joinedConsumersLocked fails when the consumers a start found or subscribed are gone: a stop
@@ -764,16 +601,13 @@ func stopWindow(ctx context.Context, budget time.Duration) (context.Context, con
 }
 
 // cancelConsumersAndRepair cancels every consumer and halts topology repair, and
-// returns the supervisors to join. It does not wait: a re-subscribe in flight takes
-// r.mu's read lock on its redeclare pass, so waiting while holding mu would deadlock
-// against the very supervisor being joined.
+// returns the supervisors to join. It does not wait: a handler still running may call an
+// accessor that takes mu, so waiting while holding mu would deadlock against the very
+// supervisor being joined.
 func (r *Registry) cancelConsumersAndRepair() *supervisorGroup {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stops++
-	if r.cancelRestore != nil {
-		r.cancelRestore()
-	}
 
 	if r.consumersActive {
 		r.logger.Info().Msg("Stopping all consumers")
@@ -790,7 +624,7 @@ func (r *Registry) cancelConsumersAndRepair() *supervisorGroup {
 	// no consumer to stop, so it halts unconditionally rather than behind the
 	// guard above — and AFTER the consumers, or a re-subscribe could still attach
 	// on repair that is already dead.
-	r.stopRedeclaring()
+	r.repair.halt()
 	return r.supervisors
 }
 
@@ -1294,7 +1128,7 @@ func (r *Registry) resubscribe(ctx context.Context, consumer *ConsumerDeclaratio
 			return nil, false
 		}
 
-		r.redeclareTopology(ctx)
+		r.repair.beforeSubscribe(ctx)
 		deliveries, err := r.client.ConsumeFromQueue(ctx, opts)
 		if err == nil {
 			state.markResubscribed(time.Now())
@@ -1341,232 +1175,6 @@ func withAMQPReply(event logger.LogEvent, err error) logger.LogEvent {
 // messaging log line uses for them.
 func withBrokerReply(event logger.LogEvent, code int, text string) logger.LogEvent {
 	return event.Int("amqp_reply_code", code).Str("amqp_reply_text", text)
-}
-
-// channelGenerationer is the optional client capability the reconnect
-// redeclare pass keys on. AMQPClientImpl implements it; a client without it (a
-// custom ClientFactory wrapper, an external AMQPClient) never redeclares.
-type channelGenerationer interface {
-	channelGeneration() (generation uint64, ready bool)
-}
-
-// channelReadyNotifier is the optional client capability that announces a new
-// channel. It is what turns a client into a redeclare DRIVER: without it only a
-// consumer re-subscribe runs a pass, so a registry that declares but consumes
-// nothing would never recover topology the broker lost. AMQPClientImpl
-// implements it; a client without it (a custom ClientFactory wrapper, an
-// external AMQPClient) is never observed.
-type channelReadyNotifier interface {
-	channelReadyNotify() (ready <-chan struct{}, open bool)
-}
-
-// redeclareSource is a client whose channel rotations drive a registry's
-// redeclare pass. The registry observes its own client; the pass itself takes
-// any source, because the generation guard is keyed per source rather than per
-// registry.
-type redeclareSource interface {
-	channelGenerationer
-	channelReadyNotifier
-}
-
-var _ redeclareSource = (*AMQPClientImpl)(nil)
-
-// redeclareMarker is the optional client capability that paces the re-open of a
-// channel the registry's own declares can close. Only the registry's own client
-// is ever marked, never a source that merely drives a pass.
-type redeclareMarker interface {
-	markRedeclares()
-}
-
-var _ redeclareMarker = (*AMQPClientImpl)(nil)
-
-// redeclareToken is one driver's identity in the generation ledger, allocated
-// per source and keyed by its POINTER. Keying on the source value instead would
-// hash whatever a custom MessagingClientFactory returned, and the wrapper shape
-// the wiki blesses — a value struct embedding *AMQPClientImpl, which promotes
-// both seams — is uncomparable as soon as it carries a map, slice or func field:
-// the ledger write would panic. The field is what keeps the struct non-empty,
-// since two zero-size allocations may share an address.
-type redeclareToken struct {
-	source channelGenerationer
-}
-
-// startRedeclaring marks the registry's own client as the one that redeclares,
-// opens the registry's topology-repair lifetime and, for a client that announces
-// its channels, starts the one goroutine that redeclares on every new channel
-// generation of that client — for as long as the registry lives, consumers or
-// not. The context is opened even when the client does not announce, because it
-// is also the halt signal: a source the registry does not own is refused through
-// that signal alone. Called from DeclareInfrastructure with the pass locks held,
-// and only there, so a registry never runs two.
-func (r *Registry) startRedeclaring() {
-	if client, ok := r.client.(redeclareMarker); ok {
-		client.markRedeclares()
-	}
-	// Repair lives as long as the registry and serves no caller, so it keeps
-	// nothing of the call that armed it (ADR-198).
-	redeclareCtx, cancel := context.WithCancel(context.Background()) // NOSONAR S8239: deliberate, see the comment above
-	r.redeclareDone, r.cancelRedeclare = redeclareCtx.Done(), cancel
-	r.spawnRedeclareObserverLocked(redeclareCtx)
-}
-
-// spawnRedeclareObserverLocked starts the goroutine that redeclares on every new
-// channel generation of the registry's OWN client, on redeclareCtx. A client that
-// does not announce its channels gets none — the consumer re-subscribe is then
-// the registry's only driver, and the halt signal still refuses passes.
-//
-// The caller holds redeclareMu AND mu: both spawn sites (DeclareInfrastructure's
-// first declare, and a re-arm after StopConsumers) already hold them, and a
-// goroutine that blocks on a mutex its spawner is about to release is not a
-// lock-order problem. Waiting for a previous observer here WOULD be — see
-// rearmRedeclaring.
-//
-// Each goroutine closes the done channel it captured, never the field, so an
-// observer still winding down cannot close a later one's channel.
-func (r *Registry) spawnRedeclareObserverLocked(redeclareCtx context.Context) {
-	source, ok := r.client.(redeclareSource)
-	if !ok {
-		return
-	}
-	token := r.clientToken // non-nil: redeclareSource embeds channelGenerationer
-	done := make(chan struct{})
-	r.redeclareObserverDone = done
-	go func() {
-		defer close(done)
-		observeChannelReady(source, redeclareCtx.Done(), func() {
-			r.redeclareTopologyFrom(redeclareCtx, token)
-		})
-	}()
-}
-
-// observeChannelReady calls redeclare every time source becomes ready on a fresh
-// channel. It takes the broadcast BEFORE running the pass, so a generation that
-// rotates while that pass runs is caught by the pass that follows the wait
-// instead of being lost. It returns when stop fires or source closes, whichever
-// comes first: a failed StartConsumers closes the client and drops the registry
-// without ever calling StopConsumers, so the client's own end has to be an exit
-// too.
-func observeChannelReady(source channelReadyNotifier, stop <-chan struct{}, redeclare func()) {
-	for {
-		ready, open := source.channelReadyNotify()
-		if !open {
-			return
-		}
-		redeclare()
-		select {
-		case <-ready:
-		case <-stop:
-			return
-		}
-	}
-}
-
-// redeclareTopology runs a pass driven by the registry's own client, which is
-// what a consumer re-subscribe has in hand. It is a no-op for a client without
-// channelGeneration.
-func (r *Registry) redeclareTopology(ctx context.Context) {
-	if r.clientToken == nil {
-		return
-	}
-	r.redeclareTopologyFrom(ctx, r.clientToken)
-}
-
-// redeclareTopologyFrom re-runs the recorded declarations once per channel
-// generation of the token's source. It is a no-op for a source not ready or on a
-// generation already declared. A pass the channel was replaced during is repeated on the
-// new generation, so a restart mid-pass cannot leave the consumer on topology
-// the pass never saw. The first failure ends a pass; the next channel retries. A
-// declaration refused with PRECONDITION_FAILED is skipped by every later pass
-// until the process restarts: the operator fixes the server-side definition and
-// restarts.
-//
-// The source only says WHEN to declare. Declaring always goes through r.client:
-// topology is broker-global, so repairing it over the registry's own connection
-// is both correct and the only connection the registry owns — a borrowed channel
-// belongs to whoever is publishing on it.
-func (r *Registry) redeclareTopologyFrom(ctx context.Context, token *redeclareToken) {
-	r.redeclareMu.Lock()
-	defer r.redeclareMu.Unlock()
-
-	// DeclareInfrastructure is the latch: before it, a "redeclare" would be the
-	// FIRST declare, running the startup topology off a background sighting and
-	// outside the error path that makes a failed startup fatal. Recording
-	// nothing here matters as much as declaring nothing — an adopted generation
-	// would never earn its pass once the latch does open.
-	r.mu.RLock()
-	declared := r.declared
-	r.mu.RUnlock()
-	if !declared {
-		return
-	}
-
-	for !r.redeclareHalted() && ctx.Err() == nil {
-		generation, ready := token.source.channelGeneration()
-		if !ready || generation == r.handledGenerations[token] {
-			return
-		}
-		r.handledGenerations[token] = generation
-		_ = r.replayTopology(ctx, generation, ownedFirst(r.steps)) // logged; the next channel retries
-	}
-	// Falling out of the loop means the halt (or this driver's own context) ended
-	// the pass rather than the generation guard, which returns above.
-	if r.redeclareHalted() {
-		// Refused before the ledger write, or cut short after it: either way the
-		// next re-arm owes this pass, because no channel rotated to carry a retry.
-		//
-		// A pass that declared EVERYTHING and was halted only between the last
-		// declare and this check is owed too, which is imprecise on purpose: the
-		// alternative is carrying "did it finish" out of replayTopology, and the
-		// cost of the imprecision is one idempotent replay at the next re-arm.
-		r.repairOwed = true
-	}
-}
-
-// redeclareHalted reports whether StopConsumers has ended this registry's
-// topology repair and no StartConsumers has re-armed it since. A source that
-// outlives the registry's consumers has no other way to learn the registry is
-// done, so the pass refuses rather than relying on every driver having stopped.
-// A registry that never declared has no repair to halt, and the latch above
-// already refuses its passes.
-func (r *Registry) redeclareHalted() bool {
-	// A nil channel is never ready, so a registry that has not declared yet takes
-	// the default arm and reports not-halted without a guard of its own.
-	select {
-	case <-r.redeclareDone:
-		return true
-	default:
-		return false
-	}
-}
-
-// replayTopology runs one pass of steps on generation and returns the failure that ended it,
-// already logged, or nil when ctx did. The caller holds redeclareMu.
-func (r *Registry) replayTopology(ctx context.Context, generation uint64, steps []topologyStep) error {
-	for i := range steps {
-		step := &steps[i]
-		if _, skipped := r.redeclareSkip[step.key]; skipped {
-			continue
-		}
-		err := step.declare(ctx)
-		if err == nil {
-			continue
-		}
-		if ctx.Err() != nil {
-			return nil //nolint:nilerr // the pass was ended, not refused
-		}
-		msg := "Messaging topology redeclare failed, the next channel retries"
-		var amqpErr *amqp.Error
-		if errors.As(err, &amqpErr) && amqpErr.Code == amqp.PreconditionFailed {
-			r.redeclareSkip[step.key] = struct{}{}
-			msg = "Messaging declaration rejected with PRECONDITION_FAILED, skipped until restart: " +
-				"fix the server-side definition and restart the process"
-		}
-		withAMQPReply(r.logger.Warn(), err).Err(err).Str("declaration", step.key).
-			Uint64("channel_generation", generation).Msg(msg)
-		return fmt.Errorf("declare %s: %w", step.key, err)
-	}
-	r.logger.Info().Uint64("channel_generation", generation).Msg("Messaging topology redeclared on new channel")
-	return nil
 }
 
 // handleMessages runs a single consumer session: it spawns a worker pool
@@ -1916,15 +1524,4 @@ func (r *Registry) Bindings() []*BindingDeclaration {
 	bindings := make([]*BindingDeclaration, len(r.bindings))
 	copy(bindings, r.bindings)
 	return bindings
-}
-
-// forgetRedeclareSource drops a source's entry from the generation ledger, which
-// its driver calls as it stops. The ledger is de-dup state, not a record of who
-// may declare: a source that comes back gets a fresh token and re-earns its first
-// pass, which is one redundant declare, while never forgetting would hold a dead
-// client pointer per retired publisher for the registry's lifetime.
-func (r *Registry) forgetRedeclareSource(token *redeclareToken) {
-	r.redeclareMu.Lock()
-	defer r.redeclareMu.Unlock()
-	delete(r.handledGenerations, token)
 }

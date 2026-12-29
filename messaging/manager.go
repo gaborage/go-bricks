@@ -596,7 +596,7 @@ func (m *Manager) observePublisherChannels(key string, client AMQPClient, pooled
 			// installs: skipping it would lose this rotation's repair.
 			m.awaitSetup(observerCtx, key)
 			if registry := m.registryFor(key); registry != nil {
-				registry.redeclareTopologyFrom(observerCtx, token)
+				registry.repair.pass(observerCtx, token)
 			}
 		})
 	}()
@@ -608,7 +608,7 @@ func (m *Manager) observePublisherChannels(key string, client AMQPClient, pooled
 // per eviction for the process lifetime.
 func (m *Manager) forgetPublisher(key string, token *redeclareToken) {
 	if registry := m.registryFor(key); registry != nil {
-		registry.forgetRedeclareSource(token)
+		registry.repair.forget(token)
 	}
 }
 

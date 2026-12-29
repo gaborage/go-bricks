@@ -120,7 +120,7 @@ func (s *stubAMQPClient) IsReady() bool {
 func TestManagerStopConsumersStopsRegistriesWithoutClosing(t *testing.T) {
 	log := logger.New("error", false)
 	canceled := false
-	reg := &Registry{logger: log, consumersActive: true, cancelConsumers: func() { canceled = true }}
+	reg := &Registry{logger: log, repair: newTopologyRepair(nil, log), consumersActive: true, cancelConsumers: func() { canceled = true }}
 	client := &stubAMQPClient{}
 	m := &Manager{
 		logger:    log,
