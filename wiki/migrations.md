@@ -19678,7 +19678,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C77.6] A blank `f.Raw`, `jf.Raw` or string `Having` condition fails `ToSQL()` · breaking · when: match
 
-- detect: `git grep -nE '\.(Raw|Having)([^A-Za-z0-9_]|$)' -- '*.go'`. Keep each call whose condition
+- detect: `git grep -nE '(^|[^A-Za-z0-9_])(Raw|Having)([^A-Za-z0-9_]|$)' -- '*.go'`, which also
+  lists a call whose dot ends the line above. Keep each call whose condition
   is a blank literal or constant, or a variable, a helper's result or a concatenation that some path
   leaves empty or only whitespace. Trace a method value (`raw := f.Raw`) to its calls. Set
   `database.Raw(...)` aside: it takes a whole statement and is unchanged.
