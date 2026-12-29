@@ -215,8 +215,9 @@ or databases gets a distinct URL per tenant, from the same source the runtime us
   `errors.Is(err, migration.ErrMigrationTLSWithConnectionString)` instead of running on the
   DSN with the TLS settings dropped. Only reachable for configs bypassing `config.Validate`
   — a per-tenant config handed to `MigrateFor`. A fleet tenant, from a dynamic
-  `DBConfigProvider` or the CLI's `tenants.yaml`, meets `ErrConnectionStringTenant` first
-  (ADR-204). `[C61.4]`.
+  `DBConfigProvider` or the CLI's `tenants.yaml`, never reaches it: it is refused before that, on
+  `ErrConnectionStringTenant` (ADR-204), or on an unsupported type or an undeliverable
+  `MigratorIdentity`, which are checked first. `[C61.4]`.
 - **A `database:` block naming no URL-target field keeps the conf-owned URL** (`type` alone is
   still an ADR-047 identity marker — what is missing is a target to build a URL from). Nothing to build a
   URL from, so no guarantee is offered — and with TLS set it fails rather than deferring.
