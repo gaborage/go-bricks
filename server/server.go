@@ -973,8 +973,9 @@ func (s *Server) readyCheck(c *echo.Context) error {
 
 // customErrorHandler is a centralized error handler that formats errors
 // into standardized APIResponse envelopes based on error type and server configuration.
-// When the request context carries the raw response flag (set by handlerWrapper.wrap),
-// it uses formatRawErrorResponse which writes minimal JSON without the envelope.
+// handlerWrapper.wrap leaves on the request context what the route needs here: the raw
+// response flag, under which formatRawErrorResponse writes minimal JSON without the
+// envelope, or a JOSE route's formatter, which seals the envelope once the request verified.
 func customErrorHandler(c *echo.Context, err error, cfg *config.Config, log logger.Logger) {
 	// SAFETY: Prevent double-writes if error handler is invoked multiple times.
 	// This happens when a handler writes a response and then returns an error, or when a
@@ -984,10 +985,13 @@ func customErrorHandler(c *echo.Context, err error, cfg *config.Config, log logg
 		return
 	}
 
-	// Select formatter based on raw response mode (set early in handlerWrapper.wrap)
-	formatter := formatErrorResponse
+	// Select formatter based on the route's wire shape (set early in handlerWrapper.wrap).
+	// Before a JOSE request is verified its peer is unknown, so the standard envelope stands.
+	formatter := errorFormatter(formatErrorResponse)
 	if raw, ok := c.Get(rawResponseContextKey).(bool); ok && raw {
 		formatter = formatRawErrorResponse
+	} else if sealed, ok := c.Get(joseErrorFormatterContextKey).(errorFormatter); ok {
+		formatter = sealed
 	}
 
 	apiErr := classifyError(err, c, cfg, log)
@@ -1015,7 +1019,7 @@ func internalErrorMessage(cfg *config.Config) string {
 // errorClass is the one classification of a handler error: the status the error handler
 // answers with, which the access line logs too (#2213), and what builds the response.
 type errorClass struct {
-	status int       // always a status the wire can carry (isWireErrorStatus)
+	status int       // always a status the wire can carry (isWireStatus)
 	apiErr IAPIError // set by the IAPIError arm: the response as-is
 	msg    string    // the echo and fallback arms' message
 	arm    errorArm  // the arms whose response classifyError builds itself
@@ -1045,7 +1049,7 @@ func classifyErrorClass(err error) errorClass {
 		return errorClass{status: http.StatusServiceUnavailable, arm: armDeadline}
 	}
 	if apiErr, ok := goerrors.AsType[apiErrorInChain](err); ok {
-		if status := apiErrorStatus(apiErr); isWireErrorStatus(status) {
+		if status := apiErrorStatus(apiErr); isWireStatus(status) {
 			return errorClass{status: status, apiErr: apiErr}
 		}
 		return internalErrorClass
@@ -1060,7 +1064,7 @@ func classifyErrorClass(err error) errorClass {
 	} else if he == nil && status != 0 {
 		class.msg = http.StatusText(status) // an httpError sentinel (ErrNotFound, ErrMethodNotAllowed, ...)
 	}
-	if !isWireErrorStatus(status) {
+	if !isWireStatus(status) {
 		class.status = http.StatusInternalServerError
 	}
 	return class
@@ -1079,10 +1083,10 @@ func statusForError(err error) int {
 	return classifyErrorClass(err).status
 }
 
-// isWireErrorStatus reports whether the error handler can answer with status as written. A
-// 1xx is informational, so net/http follows it with an implicit 200; 0 becomes echo's default
-// 200; outside 100-999 net/http panics.
-func isWireErrorStatus(status int) bool {
+// isWireStatus reports whether the error handler, or a JOSE response, can answer with status
+// as written. A 1xx is informational, so net/http follows it with an implicit 200; 0 becomes
+// echo's default 200; outside 100-999 net/http panics.
+func isWireStatus(status int) bool {
 	return status >= http.StatusOK && status <= 599
 }
 

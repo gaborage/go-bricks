@@ -20,17 +20,23 @@ import (
 // value is discarded rather than reported, since reporting it needs the same
 // logger that just failed.
 //
+// stack, when the caller has one, is logged too: it renders frames, never the value.
+//
 // The message matches the HTTPErrorHandler's own panic line, so an alert keyed
 // on it catches the panics from BOTH sides of Recover. The line is correlated
 // (correlateLine); when the request-id middleware — which runs inside this guard —
 // had not set the response's X-Request-ID yet, its request_id and correlation_id
 // hold the inbound X-Request-ID if valid, and are empty otherwise.
-func reportPanic(log logger.Logger, c *echo.Context, r any) {
+func reportPanic(log logger.Logger, c *echo.Context, r any, stack []byte) {
 	defer func() { _ = recover() }()
 
 	req := c.Request()
 	lc := correlateLine(c)
-	lc.stamp(log.Error().
+	ev := log.Error()
+	if stack != nil {
+		ev = ev.Bytes("stack", stack)
+	}
+	lc.stamp(ev.
 		Str("panic_type", fmt.Sprintf("%T", r)).
 		Str("method", semconvMethod(req.Method)).
 		Str("path", maskedPath(c))).
@@ -85,7 +91,7 @@ func outermostRecoverEcho(log logger.Logger, cfg *config.Config) echo.Middleware
 				// consumer-chosen, so the logger's SensitiveDataFilter cannot
 				// help — it matches field NAMES, and a bare panic("secret") has
 				// none.
-				reportPanic(log, c, r)
+				reportPanic(log, c, r, nil)
 
 				// The same message classifyError would have produced for this
 				// status, so a caller cannot tell which recovery layer caught the

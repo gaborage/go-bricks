@@ -81,11 +81,13 @@ for _, m := range []app.Module{
 | Outer `alg` is not the declared `Policy.SigAlg` (`SealModeJWSofJWE` and `SealModeJWSofJWEMinimal` only) | 400 | `JOSE_ALGORITHM_DISALLOWED` |
 | JWS signature invalid | 401 | `JOSE_SIGNATURE_INVALID` |
 | Inner JWS `cty` disagrees with policy | 400 | `JOSE_CTY_REJECTED` |
-| Outbound seal failed (server-side) | 500 | `JOSE_OUTBOUND_FAILED` |
+| Outbound seal failed or panicked (server-side) | 500 | `JOSE_OUTBOUND_FAILED` |
 
 `JOSE_ALGORITHM_DISALLOWED` is raised at registration time (an invalid `jose:` struct tag or `Policy.Validate()` failure) on every mode, and additionally at request time in the two JWS-of-JWE modes alone (`SealModeJWSofJWE`, `SealModeJWSofJWEMinimal`), where `Open` refuses an outer `alg` other than the declared `Policy.SigAlg` with a 400 before any key is touched. A disallowed `alg`/`enc` on the wire fails go-jose's compact parse instead, which surfaces as `JOSE_MALFORMED` (or `JOSE_INNER_NOT_JWS` for the inner-JWS layer) above.
 
 **Security invariant** (asserted by tests): a response is JOSE-encrypted iff inbound was successfully verified AND the route has an outbound policy. Tampered-byte negative tests must produce *plaintext* error responses; observing `Content-Type: application/jose` on the failure path is a security regression.
+
+The invariant covers every way a verified request can end. A handler panic, and a success or an error whose status no response can carry (anything outside 200 to 599; a success with status 0 still means 200), answer a sealed 500 `INTERNAL_ERROR` in the standard error envelope. The handler's fault is logged as any unhandled error and does not count in `jose.failures.total`. Every response sent after verification carries `traceparent`, 204 and 304 included; a pre-trust failure never does. The one plaintext answer a verified peer can get is the minimal `{code,message}` one, labelled `application/json` and without `traceparent`, when the response cannot be sealed: a payload that does not marshal, or a seal that returns an error or panics. A panic before verification keeps the standard plaintext envelope.
 
 **Sealed body shape** depends on the handler's return type:
 

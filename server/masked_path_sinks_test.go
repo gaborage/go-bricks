@@ -62,7 +62,7 @@ func TestFrameworkLinesRenderTheMaskedPath(t *testing.T) {
 		{name: "tenant_family_refusal", level: "error", emit: func(l logger.Logger, c *echo.Context) {
 			logTenantRefusal(newHandlerContext(c, nil), l, reasonDenyError)
 		}},
-		{name: "panic_guard", level: "error", emit: func(l logger.Logger, c *echo.Context) { reportPanic(l, c, "boom") }},
+		{name: "panic_guard", level: "error", emit: func(l logger.Logger, c *echo.Context) { reportPanic(l, c, "boom", nil) }},
 	}
 	for _, sink := range sinks {
 		for _, tc := range maskedPathTargets {
