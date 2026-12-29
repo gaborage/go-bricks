@@ -87,8 +87,7 @@ type jobContextImpl struct {
 // from the embedded context (e.g., using tenant ID from context values).
 func newJobContext(
 	ctx context.Context,
-	jobID string,
-	triggerType string,
+	jobID, triggerType string,
 	log logger.Logger,
 	getDB func() types.Interface,
 	getMessaging func() messaging.AMQPClient,

@@ -174,29 +174,24 @@ func betweenPredicate[T squirrel.Sqlizer](
 }
 
 // nullPredicate is the shared body of Filter.Null/NotNull and
-// JoinFilter.Null/NotNull: quote the column and render whichever squirrel
-// wrapper against a nil value — squirrel.Eq with a nil value renders IS
-// NULL, squirrel.NotEq renders IS NOT NULL, exactly as the compare doors
-// already render a nil operand, so a NULL check and a nil-operand comparison
-// mean one thing rendered one way.
+// JoinFilter.Null/NotNull: quote the column and render an equality against
+// nil through comparison, the renderer the compare doors use for a nil
+// operand, so a NULL check and a nil-operand comparison mean one thing
+// rendered one way (IS NULL / IS NOT NULL).
 //
-// negate selects IS NOT NULL over IS NULL.
+// op is opEqual for IS NULL and opNotEqual for IS NOT NULL.
 //
 // On a resolution failure, errorSqlizer (filter.go) is lifted through the
 // same wrap used for real predicates — its ToSql defers the error to the
 // parent query's build.
 func nullPredicate[T squirrel.Sqlizer](
 	qb *QueryBuilder,
-	column string,
-	negate bool,
+	column, op string,
 	wrap func(squirrel.Sqlizer) T,
 ) T {
 	quotedColumn, err := qb.quoteColumnForQuery(column)
 	if err != nil {
 		return wrap(errorSqlizer{err: err})
 	}
-	if negate {
-		return wrap(squirrel.NotEq{quotedColumn: nil})
-	}
-	return wrap(squirrel.Eq{quotedColumn: nil})
+	return wrap(comparison(quotedColumn, op, nil))
 }
