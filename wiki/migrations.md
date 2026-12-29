@@ -19651,9 +19651,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 - detect: list every startup callback of a module and read each one, with the helpers it passes `deps` or
   `deps.Config` to, for an assignment through the deps it receives, or through a map, slice or
-  pointer read from its config:
+  pointer read from its config. Read the code outside modules that runs between the first
+  `RegisterModule` and the end of startup in the same way, the `PostRegisterRoutes` hook included:
 
   ```bash
+  git grep --untracked -nE 'RegisterModule\(|PostRegisterRoutes' -- '*.go'
   git grep --untracked -nE '\) (Init|DeclareMessaging|DeclareStreams|RegisterJobs|GlobalMiddleware|RegisterRoutes)\(' -- '*.go'
   git grep --untracked -nE '[dD]eps\.[A-Za-z.]+(\[[^]]*\])?(\.[A-Za-z.]+)? *(=|\+=|\+\+)[^=]' -- '*.go'
   git grep --untracked -nE '(delete|clear|copy|slices\.Sort[A-Za-z]*|sort\.[A-Za-z]+)\(.*(Config|cfg)\.' -- '*.go'
@@ -19669,7 +19671,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   write to a copy of a section whose maps and slices they cloned.
 - scope: `App.RegisterModule` and `App.Run` return the refusal. On a `ModuleRegistry` driven
   without an App, `Register`, `DeclareMessaging` and `RegisterJobs` return it, and
-  `CollectGlobalMiddleware` and `RegisterRoutes` panic with it. Compared: every `ModuleDeps` field
+  `CollectGlobalMiddleware` and `RegisterRoutes` panic with its message, a string. Compared: every `ModuleDeps` field
   except the four funcs (`DB`, `DBByName`, `Messaging`, `Cache`), every top-level config section, and
   whether the config still reads the loaded source it was built with.
   **Unchanged**: the registry's own wiring of a scheduler, outbox, inbox or keystore module; a config

@@ -34,8 +34,8 @@ config key) that changed. It never carries a value.
   the start and once at the end of runtime preparation. Those three name no module: a write made
   after the last registration, or by the `PostRegisterRoutes` hook, has no known author.
 - **How it is returned:** `App.RegisterModule` and `App.Run` return it. A registry driven without an
-  App returns it from `Register`, `DeclareMessaging` and `RegisterJobs`, and panics with it from
-  `CollectGlobalMiddleware` and `RegisterRoutes`, which have no error result.
+  App returns it from `Register`, `DeclareMessaging` and `RegisterJobs`, and panics with its
+  message, a string, from `CollectGlobalMiddleware` and `RegisterRoutes`, which have no error result.
 - **Config:** the `deps.Config` pointer is the same, and so is each top-level section's fingerprint,
   the SHA-256 of its canonical JSON (`config.Config.SectionFingerprints`). A type-walk test fails on
   a config field that encoding could hide. The loaded koanf tree behind `InjectInto` and the config
