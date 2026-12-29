@@ -19836,11 +19836,13 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
 ### [C77.5] A verified JOSE request gets a sealed 500 after a panic or an unusable status, and sealed responses carry `traceparent` · silent-behavior · when: match
 
-- detect: `git grep -nE 'jose:"' -- '*.go'` for the routes, then the peers, tests and gateways that
-  read their responses: code that expects a plaintext 500 from one, and a proxy or contract test
-  that refuses a response header it does not list.
-- gate: match = a service with a `jose:`-tagged route. no-match = none; `httpclient`'s JOSE transport
-  and code that calls `jose.Seal` itself are not affected.
+- detect: `git grep -nE 'jose:\\?"' -- '*.go'` for the routes, a quoted (not backquoted) tag included,
+  then the peers, tests and gateways that read their responses: code that expects a plaintext 500
+  from one, an `httpclient.JOSETransport` with `Outbound` set and `Inbound` nil that calls one, and a
+  proxy or contract test that refuses a response header it does not list.
+- gate: match = a service with a `jose:`-tagged route, or a client of one that does not open its
+  responses. no-match = none; `httpclient`'s JOSE transport itself and code that calls `jose.Seal`
+  itself do not change.
 - scope: responses the framework writes after the request was decrypted and verified. **Unchanged**: a
   response the handler already wrote itself, which nothing replaces; every pre-trust failure, still
   plaintext `{code,message}`, to which the framework adds no trace header; a refusal by a middleware before the
@@ -19857,9 +19859,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - after: a panic, and any status outside 200 to 599, answer a sealed 500 whose body is the standard
   error envelope with code `INTERNAL_ERROR`. A success with status 0 still means 200. Sealed
   responses, 204 and 304 carry `traceparent`. A panic while sealing answers the plaintext
-  `{code,message}` 500 with code `JOSE_OUTBOUND_FAILED` and counts in `jose.failures.total`.
+  `{code,message}` 500 with code `JOSE_OUTBOUND_FAILED` and counts in `jose.failures.total`. A key
+  resolver's `*jose.Error` with a status outside 200 to 599 answers 500 under its own code.
 - apply: tell the peers that decode by status that a 500 after verification is now sealed, unless
-  the response could not be sealed: decide by `Content-Type`, as for every other response. Allow
+  the response could not be sealed: decide by `Content-Type`, as for every other response. Give an
+  outbound-only client an `Inbound` policy, or it reads ciphertext where it read a plaintext error. Allow
   `traceparent` where response headers are listed. Return a status from 200 to 599 from every
   handler.
 - verify: drive a verified request into a handler that panics; the 500 has

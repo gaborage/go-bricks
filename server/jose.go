@@ -224,13 +224,15 @@ func (e *joseAPIError) WithDetails(string, any) IAPIError {
 	return e
 }
 
+// newJOSEAPIError keeps a *jose.Error's status when a response can carry it, and answers 500
+// otherwise: the resolver is the consumer's, and it may set any status or none.
 func newJOSEAPIError(err error) IAPIError {
 	var jerr *jose.Error
 	if !errors.As(err, &jerr) {
 		return NewInternalServerError("JOSE processing failed")
 	}
 	status := jerr.Status
-	if status == 0 {
+	if !isWireStatus(status) {
 		status = http.StatusInternalServerError
 	}
 	return &joseAPIError{code: jerr.Code, message: jerr.Message, status: status}

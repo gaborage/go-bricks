@@ -146,6 +146,10 @@ func (r *failingSignResolver) PrivateKey(kid string) (*rsa.PrivateKey, error) {
 	return r.KeyResolver.PrivateKey(kid)
 }
 
+func resolverError(status int) *jose.Error {
+	return &jose.Error{Code: "HSM_DOWN", Message: "key store unavailable", Status: status}
+}
+
 // TestJOSEFailedSealAnswersMinimalPlaintext pins the one plaintext answer a verified peer can
 // get: sealing itself failed, by an error or a panic, and nothing says the body is sealed.
 func TestJOSEFailedSealAnswersMinimalPlaintext(t *testing.T) {
@@ -166,6 +170,8 @@ func TestJOSEFailedSealAnswersMinimalPlaintext(t *testing.T) {
 	}{
 		{name: "seal_error", fail: func() (*rsa.PrivateKey, error) { return nil, errors.New("signing key gone") }, wantCode: errCodeInternalError},
 		{name: "seal_panic", fail: func() (*rsa.PrivateKey, error) { panic("seal-panic-value") }, wantCode: errCodeJOSEOutboundFailed},
+		{name: "resolver_status_net_http_refuses", fail: func() (*rsa.PrivateKey, error) { return nil, resolverError(1000) }, wantCode: "HSM_DOWN"},
+		{name: "resolver_status_above_599", fail: func() (*rsa.PrivateKey, error) { return nil, resolverError(700) }, wantCode: "HSM_DOWN"},
 	}
 	f := newJOSEFixture(t)
 	for _, o := range outcomes {
