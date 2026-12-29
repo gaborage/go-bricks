@@ -222,12 +222,20 @@ func (t *topologyRepair) epoch() uint64 {
 	return t.changes
 }
 
-// advance moves the epoch without touching the lifetime. The registry calls it whenever a start
-// is about to subscribe or has unwound its consumers.
+// advance moves the epoch without touching the lifetime, and ends a restore in flight before its
+// next declare. The registry calls it whenever a start is about to subscribe or has unwound its
+// consumers.
 func (t *topologyRepair) advance() {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()
+	t.advanceLocked()
+}
+
+func (t *topologyRepair) advanceLocked() {
 	t.changes++
+	if t.cancelRestore != nil {
+		t.cancelRestore()
+	}
 }
 
 // halt moves the epoch and ends every driver until a later arm: the observer returns, a pass
@@ -236,10 +244,7 @@ func (t *topologyRepair) advance() {
 func (t *topologyRepair) halt() {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()
-	t.changes++
-	if t.cancelRestore != nil {
-		t.cancelRestore()
-	}
+	t.advanceLocked()
 	if t.cancel != nil {
 		t.cancel()
 	}
@@ -311,10 +316,10 @@ func (t *topologyRepair) arm(ctx context.Context, epoch uint64) bool {
 // pass is still due, and the re-armed observer runs it. A pass a halt cut short recorded its
 // generation without finishing, so an owed one restores whatever the ledger says.
 //
-// It declares nothing once the epoch moved, and nothing more once halt lands. It returns the
-// declaration that failed, which is why the start behind it may find its channel closed. When
-// the client has already opened another, the start goes on, because the re-armed observer
-// still owes that channel a pass.
+// It declares nothing when the epoch has already moved, and ends before its next declare when the
+// epoch moves meanwhile. It returns the declaration that failed, which is why the start behind it
+// may find its channel closed. When the client has already opened another, the start goes on,
+// because the re-armed observer still owes that channel a pass.
 func (t *topologyRepair) restoreOwned(ctx context.Context, epoch uint64) error {
 	if t.own == nil || !t.halted() {
 		return nil
@@ -335,7 +340,7 @@ func (t *topologyRepair) restoreOwned(ctx context.Context, epoch uint64) error {
 	return t.replay(restoreCtx, generation, owned)
 }
 
-// beginRestore puts a restore within halt's reach, or reports that the epoch moved.
+// beginRestore lets the next epoch move end a restore, or reports that the epoch already moved.
 func (t *topologyRepair) beginRestore(epoch uint64, cancel context.CancelFunc) bool {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()

@@ -189,6 +189,30 @@ func TestRegistrySubscribingRefusesAWaitingRestore(t *testing.T) {
 	assert.NotContains(t, client.declaresOf("queue:"+testQueueName), "2")
 }
 
+// TestRegistrySubscribingEndsARunningRestore pins the restore that began before another start
+// subscribed: it must declare nothing more on the channel the consumers now share.
+func TestRegistrySubscribingEndsARunningRestore(t *testing.T) {
+	client := newReconnectingMockClient()
+	registry := startRedeclareRegistry(context.Background(), t, client, &stubLogger{}, &countingTestHandler{})
+	defer registry.StopConsumers(context.Background())
+	registry.StopConsumers(context.Background())
+	client.newChannel()
+	epoch := registry.repair.epoch()
+	gate := testutil.NewBlockedCreate(t)
+	client.locked(func() { client.parkOn, client.parkGate = "exchange:"+testExchangeName, gate })
+	restored := make(chan error, 1)
+	go func() { restored <- registry.repair.restoreOwned(context.Background(), epoch) }()
+	awaitSignal(t, gate.Started, "no restore reached the gate")
+
+	subscribed, err := registry.subscribeConsumers(context.Background(), registry.stops, epoch)
+	gate.Release()
+
+	require.NoError(t, err)
+	require.True(t, subscribed)
+	require.NoError(t, <-restored)
+	assert.Equal(t, []string{"1"}, client.declaresOf("queue:"+testQueueName), "declared under the consumers")
+}
+
 // TestRegistryStartRestoresAfterAnotherStartUnwound pins the start that restored nothing because
 // another's consumers were active, and then found them gone: it must restore before it
 // subscribes, or a queue the broker lost fails it.

@@ -429,8 +429,8 @@ func (r *Registry) subscribeConsumers(ctx context.Context, stops, epoch uint64) 
 
 	r.logStartingLocked()
 
-	// Before the first subscription: a restore still waiting for its turn must not close the
-	// channel under it.
+	// Before the first subscription: a restore still running or waiting for its turn must not
+	// close the channel under it.
 	r.repair.advance()
 
 	// The consumers keep the starting context's tenant and its cancellation, and
