@@ -20047,8 +20047,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   ```
 
   Keep each typed handler whose wrapper payload is one of the tagged types, then read its request
-  type. The first search does not reach a payload type declared in another module: open that type's
-  source, in the directory `go list -m -f '{{.Dir}}' <module>` prints, and read its tags.
+  type. Neither search reaches a type declared in another module. For a payload type or a handler's
+  response type that comes from one, open its source, in the directory
+  `go list -m -f '{{.Dir}}' <module>` prints: read the payload type's tags, and check whether the
+  response type embeds `server.Result` or `server.ResultWithMeta` around a tagged type.
 - gate: match = a kept handler's request type carries no `jose:` tag, or its payload type carries a
   request's. no-match = neither holds, or no handler wraps a tagged type.
 - scope: routes registered with the typed doors (`server.POST`, …) whose response type is
@@ -20065,7 +20067,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   cannot be combined with a policy. To keep the route plaintext, with `WithRawResponse()` or
   without it, or when the payload reuses a request type, return a payload type with no tag.
 - verify: boot the service, then assert in a test that the route's response has
-  `Content-Type: application/jose`, or that it does not, as you chose.
+  `Content-Type: application/jose`, or that it does not, as you chose. A route that answers 204 or 304 has
+  no body to seal: assert on an error it returns after the request is verified instead.
 - ref: [ADR-207](adr_207_jose_tag_inside_result_wrappers.md) · [jose.md](jose.md) ·
   `server/jose.go` (`scanResponseJOSE`) · related to [C75.14]
 
