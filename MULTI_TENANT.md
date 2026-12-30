@@ -37,7 +37,7 @@ multitenant:
         username: "tenant1_user"
         password: "secure_pass_1"
       messaging:
-        url: "amqp://tenant1:pass@tenant1-rabbitmq.example.com:5672/"
+        url: "amqps://tenant1:pass@tenant1-rabbitmq.example.com:5671/"
     tenant2:
       database:
         type: "postgresql"
@@ -47,7 +47,7 @@ multitenant:
         username: "tenant2_user"
         password: "secure_pass_2"
       messaging:
-        url: "amqp://tenant2:pass@tenant2-rabbitmq.example.com:5672/"
+        url: "amqps://tenant2:pass@tenant2-rabbitmq.example.com:5671/"
 ```
 
 ## Custom Tenant Store Implementation

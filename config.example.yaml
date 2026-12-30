@@ -326,7 +326,7 @@ multitenant:
 #       username: app_user
 #       password: secure_password
 #     messaging:
-#       url: amqp://rabbitmq.example.com:5672/tenant-a  # Optional - omit if tenant doesn't use messaging
+#       url: amqps://rabbitmq.example.com:5671/tenant-a  # Optional - omit if tenant doesn't use messaging
 
 # Custom configurations - add your application-specific settings here
 custom:
