@@ -23,7 +23,8 @@ second row is the silent plaintext the symmetry rule exists to prevent.
 
 1. **When the return type declares no tag, the scan reads the payload type of the wrapper.** That
    covers `Result[R]`, `ResultWithMeta[R]`, a pointer to either, and a struct embedding either. When
-   a struct embeds several, the scan reads the one whose data the response path serializes.
+   a struct embeds several, the scan reads the one whose data the response path serializes, unless
+   the struct declares its own `ResultEnvelope` or `ResultMeta` (see Consequences).
 2. **A tag on the outer type wins.** A consumer's own result type that carries the sentinel keeps
    the policy it had.
 3. **Every registration check then applies unchanged**: symmetry, the `WithRawResponse` exclusion,
@@ -52,6 +53,11 @@ second row is the silent plaintext the symmetry rule exists to prevent.
   interface, and a result type of the consumer's own that embeds neither wrapper. Beside an untagged
   request such a route still starts and answers plaintext. Put the tag on a struct that the handler
   returns or wraps.
+
+- **A result type that declares its own `ResultEnvelope` or `ResultMeta` must carry the tag itself.**
+  Those methods return `any`, so registration cannot know which type they answer with, and the scan
+  reads an embedded wrapper's payload or nothing. Refusing such a type would also stop services that
+  use no JOSE.
 
 ## References
 
