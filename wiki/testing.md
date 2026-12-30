@@ -676,6 +676,7 @@ Knobs (all `?=`, so the environment overrides):
 | `MUTATE_COOLDOWN` | 30s | Pause after each mutated package so the machine sheds heat. Any `time.ParseDuration` string; `0` disables. Skipped after a skipped package and after the last one. |
 | `MUTATE_BASELINE_WORKERS` | 2 | Same as `MUTATE_WORKERS`, for the nightly baseline; also bounds peak memory. Unbudgeted — CI runs at full speed. |
 | `MUTATE_BASELINE_PRUNE` | `$(GITHUB_ACTIONS)` | After each package's gremlins run in the nightly baseline, deletes the `GOCACHE` files that run added. A one-time warm-up before the loop builds the engine and the repo's test dependency closure (`go test -count=1 -run '^$' ./...`), so those objects predate every snapshot and survive the prune; only what each engine run adds is removed. A failed warm-up only WARNs, and each package then rebuilds its dependencies cold. On in GitHub Actions, off elsewhere: a shared `GOCACHE` also receives concurrent builds' files, which the prune would delete. Only `1`, `true`, `yes` or `on` enable it; any other value, including `false` and `0`, disables it. A failed or empty snapshot skips that package's prune with a WARN. |
+| `MUTATE_BASELINE_ONLY`, `MUTATE_BASELINE_SKIP` | *(empty)* | Limit `make mutate-baseline` to, or leave out, the packages whose directory matches the extended regular expression in full, such as `app\|config`. A package under a named one is not matched unless the pattern covers it. |
 | `MUTATE_CEILING_FLOOR` | 30s | Raises the per-mutant ceiling floor, passed to the engine as `--timeout-min` by both make targets (a `time.ParseDuration` string with a unit). It cannot lower it: a value below 30s, or one without a unit, stops the run. |
 | `MUTATE_NO_CACHE` | *(empty)* | Any non-empty value bypasses the result cache below and re-mutates every package in the diff. |
 | `MUTATE_GOCACHE_CAP` | 4096 | Cap, in MiB, on the gate's dedicated build cache (below). Env-only — read by `mutatediff`, not declared in the Makefile. `0` removes the cap; unset or unparsable falls back to the default. |
@@ -883,9 +884,9 @@ and `remove-self-assignments` (on since v0.9.0) would widen the gate, so no `&&`
 or `||` is mutated. The nightly `Mutation Baseline`
 workflow runs every package except `scripts/`, for which the job has no time
 budget left (the gate still judges it), in advisory mode (one engine process
-per package, so a crashed engine process only loses that package's shard; the artifact
-carries the raw per-package shards alongside the merged report, so even a
-failed merge keeps the run's data) and publishes overall efficacy
+per package, so a crashed engine process only loses that package's shard; the raw per-package
+shards are uploaded as `gremlins-shards-heavy` and `gremlins-shards-rest`, apart from
+the merged `gremlins-report`, so even a failed merge keeps the run's data) and publishes overall efficacy
 plus a table of files with LIVED / NOT COVERED findings (first 50 rows) to the
 job summary; the JSON artifact is the complete record. The merge tallies undecided mutants
 from the per-mutant statuses, with the gate's own classes: the merged report adds `mutants_timed_out`,
@@ -905,6 +906,14 @@ next package, and make fails, reporting that status in its error line
 engine's exit status, so a `GREMLINS_CMD` overridden with `go run …`, which
 flattens the status to 1, is not detected. An interrupted baseline does not
 merge the shards already written; they stay in `.gremlins-reports/`.
+
+The nightly workflow splits the baseline into two jobs, because one job took up to
+the 350-minute limit on a slow runner. Its `HEAVY_PACKAGES` pattern goes to
+`MUTATE_BASELINE_ONLY` in one job and to `MUTATE_BASELINE_SKIP` in the other, so
+every package, new ones included, runs in exactly one. A third job merges both
+jobs' shards into the report and publishes it, marked as partial when a job did
+not finish. When one part grows much longer
+than the other, move a package across by editing that pattern.
 
 The nightly workflow runs the baseline under `ulimit -v 6291456` (6 GiB of
 address space per process). A mutant can turn a loop into one that allocates

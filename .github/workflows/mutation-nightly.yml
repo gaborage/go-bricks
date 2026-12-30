@@ -12,11 +12,22 @@ concurrency:
   group: mutation-baseline
   cancel-in-progress: false
 
+env:
+  # About half of the full run's time. One job mutates these packages and the
+  # other every package but these, so a new package always lands in one of them.
+  HEAVY_PACKAGES: app|config|server
+
 jobs:
   mutation-baseline:
+    name: mutation-baseline (${{ matrix.part }})
     runs-on: ubuntu-26.04
-    # A bridge under the 360-minute hosted-job cap; past it the run must get shorter.
+    # Just under the 360-minute hosted-job cap. A full run in one job reached it
+    # on a slow runner, so rebalance the parts if one gets near it.
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [heavy, rest]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,23 +39,69 @@ jobs:
           # GOCACHE grows to 9-12 GB here; saving it evicts CI's entries from the 10 GB cache.
           cache: false
 
-      - name: Run full-repo mutation baseline
+      - name: Run this part of the mutation baseline
         # 26.04's /tmp is a quota-capped tmpfs; the engine's overlay dirs and go
         # build dirs follow TMPDIR to the work disk instead. Step-level because
         # the runner context is unavailable in a job-level env.
         env:
           TMPDIR: ${{ runner.temp }}
+          PART: ${{ matrix.part }}
+          MUTATE_BASELINE_ONLY: ${{ matrix.part == 'heavy' && env.HEAVY_PACKAGES || '' }}
+          MUTATE_BASELINE_SKIP: ${{ matrix.part == 'rest' && env.HEAVY_PACKAGES || '' }}
         # A mutant can turn a loop into one that allocates without end. The limit
         # (KiB of address space per process) ends that test binary before the 16 GB
         # runner runs out of memory and takes the whole report with it.
         run: |
           ulimit -v 6291456
-          make mutate-baseline || echo "::warning::gremlins exited non-zero (advisory job)"
+          if make mutate-baseline; then
+            # The report job reads this marker: without it the score is partial.
+            touch ".gremlins-reports/complete-$PART"
+          else
+            echo "::warning::gremlins exited non-zero (advisory job)"
+          fi
 
       - name: Disk headroom after the baseline
         if: always()
         run: |
           { echo '```'; df -h / "$RUNNER_TEMP" /tmp; du -sh "$(go env GOCACHE)" 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload shard reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gremlins-shards-${{ matrix.part }}
+          path: .gremlins-reports/
+          # dot-dirs are excluded by default since upload-artifact v4 — without
+          # this the shard reports silently vanish from the artifact
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 30
+
+  report:
+    name: mutation-report
+    needs: mutation-baseline
+    # A part that failed still leaves the other part's score to publish.
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gremlins-shards-*
+          path: .gremlins-reports
+          merge-multiple: true
+
+      - name: Merge the parts
+        run: go run ./scripts/mutatediff -merge .gremlins-reports -out gremlins-report.json
 
       - name: Publish score summary
         if: always()
@@ -55,6 +112,12 @@ jobs:
           fi
           {
             echo "## Mutation baseline"
+            for part in heavy rest; do
+              if [ ! -e ".gremlins-reports/complete-$part" ]; then
+                echo "**Partial score:** the $part part did not finish, so packages are missing."
+                echo ""
+              fi
+            done
             jq -r '"efficacy: \(.test_efficacy)% · mutant coverage: \(.mutations_coverage)%",
               "",
               "timed out: \(.mutants_timed_out) · errored: \(.mutants_errored) · not viable: \(.mutants_not_viable) · packages without a verdict: \(.shards_without_verdict) · skipped reports: \(.shards_skipped)"' gremlins-report.json
@@ -77,11 +140,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: gremlins-report
-          path: |
-            gremlins-report.json
-            .gremlins-reports/
-          # dot-dirs are excluded by default since upload-artifact v4 — without
-          # this the shard reports silently vanish from the artifact
-          include-hidden-files: true
+          path: gremlins-report.json
           if-no-files-found: warn
           retention-days: 30
