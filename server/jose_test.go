@@ -470,6 +470,19 @@ type embeddedResult struct{ Result[taggedResp] }
 // embeddedNilResult embeds the wrapper by pointer, so its zero value holds a nil one.
 type embeddedNilResult struct{ *Result[taggedResp] }
 
+// innerResult and nestedNilResult put the wrapper behind an embedded pointer to a struct, which is
+// nil in the zero value.
+type innerResult[R any] struct{ Result[R] }
+
+type nestedNilResult[R any] struct{ *innerResult[R] }
+
+// shallowestResult embeds two wrappers. Go promotes the methods of the shallower one, though the
+// deeper one is declared first.
+type shallowestResult struct {
+	*innerResult[taggedResponseUnknownKid]
+	ResultWithMeta[taggedResp]
+}
+
 // taggedWrapper declares the policy itself, over a payload whose own tag names an unknown kid.
 type taggedWrapper struct {
 	_ struct{} `jose:"sign=our-key,encrypt=peer-key"`
@@ -488,6 +501,8 @@ func TestJOSERegistrationReadsTheTagInsideAResultWrapper(t *testing.T) {
 		{name: "result_with_meta", register: registerJOSE[taggedReq, ResultWithMeta[taggedResp]](f.resolver)},
 		{name: "embedded_result", register: registerJOSE[taggedReq, embeddedResult](f.resolver)},
 		{name: "embedded_result_pointer", register: registerJOSE[taggedReq, embeddedNilResult](f.resolver)},
+		{name: "nested_result_behind_a_pointer", register: registerJOSE[taggedReq, nestedNilResult[taggedResp]](f.resolver)},
+		{name: "shallowest_result_wins", register: registerJOSE[taggedReq, shallowestResult](f.resolver)},
 		{name: "tag_on_the_wrapper_wins", register: registerJOSE[taggedReq, taggedWrapper](f.resolver)},
 	}
 	for _, tt := range tests {
@@ -527,6 +542,7 @@ func TestJOSERegistrationKeepsAPlainRouteWithAWrapperPlain(t *testing.T) {
 	DefaultRouteRegistry.Clear()
 	t.Cleanup(DefaultRouteRegistry.Clear)
 	require.NotPanics(t, registerJOSE[plainRequest, Result[plainResponse]](nil))
+	require.NotPanics(t, registerJOSE[plainRequest, nestedNilResult[plainResponse]](nil))
 	require.NotPanics(t, registerJOSE[plainRequest, any](nil))
 }
 

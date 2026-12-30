@@ -1622,7 +1622,7 @@ func (r Result[R]) ResultMeta() (status int, headers http.Header, data any) {
 	return r.Status, r.Headers, r.Data
 }
 
-// payloadType reports R. The pointer receiver keeps it callable through a nil embedded *Result.
+// payloadType reports R, for resultPayloadType.
 func (*Result[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
 
 // NewResult is a convenience constructor for Result.
@@ -1690,19 +1690,52 @@ func (r ResultWithMeta[R]) ResultMeta() (status int, headers http.Header, data a
 // payloadType reports R, as Result's does.
 func (*ResultWithMeta[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
 
+// payloadTyper is the Result and ResultWithMeta wrappers, and any type that embeds one.
+type payloadTyper interface{ payloadType() reflect.Type }
+
 // resultPayloadType returns the payload type of the Result or ResultWithMeta that t is, points to
 // or embeds, and nil for any other type.
 func resultPayloadType(t reflect.Type) reflect.Type {
-	if t == nil {
+	if !isPayloadTyper(t) {
 		return nil
 	}
+	// A promoted payloadType panics when the wrapper sits behind a nil embedded pointer, so it is
+	// called on the wrapper itself: the shallowest one, which is the one Go promotes.
+	level := []reflect.Type{t}
+	for {
+		var next []reflect.Type
+		for _, typ := range level {
+			embedded := embeddedPayloadTypers(typ)
+			if wrapper, ok := reflect.New(pointee(typ)).Interface().(payloadTyper); ok && len(embedded) == 0 {
+				return wrapper.payloadType()
+			}
+			next = append(next, embedded...)
+		}
+		level = next
+	}
+}
+
+// embeddedPayloadTypers returns the types of t's embedded fields that are or embed a wrapper.
+func embeddedPayloadTypers(t reflect.Type) []reflect.Type {
+	var found []reflect.Type
+	for field := range pointee(t).Fields() {
+		if field.Anonymous && isPayloadTyper(field.Type) {
+			found = append(found, field.Type)
+		}
+	}
+	return found
+}
+
+func isPayloadTyper(t reflect.Type) bool {
+	return t != nil && reflect.PointerTo(pointee(t)).Implements(reflect.TypeFor[payloadTyper]())
+}
+
+// pointee returns the type t points to, or t itself when it is not a pointer.
+func pointee(t reflect.Type) reflect.Type {
 	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
+		return t.Elem()
 	}
-	if wrapper, ok := reflect.New(t).Interface().(interface{ payloadType() reflect.Type }); ok {
-		return wrapper.payloadType()
-	}
-	return nil
+	return t
 }
 
 // NewResultWithMeta is a convenience constructor for ResultWithMeta.
