@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -212,6 +213,37 @@ func TestControlPlaneDSNRoundTripsThroughPgx(t *testing.T) {
 			assert.NotNil(t, connCfg.TLSConfig.VerifyPeerCertificate, "verify-ca must install a chain check")
 		})
 	}
+}
+
+func TestControlPlaneDSNAcceptsAnIPv6Host(t *testing.T) {
+	for _, host := range []string{"fd00::7", "[fd00::7]"} {
+		t.Run(host, func(t *testing.T) {
+			dsn := controlPlaneDSN(&config.DatabaseConfig{
+				Host: host, Port: 5432, Database: "ctl", Username: "migrator", Password: "pw",
+			})
+
+			connCfg, err := pgx.ParseConfig(dsn)
+			require.NoError(t, err)
+			assert.Equal(t, "fd00::7", connCfg.Host)
+			assert.Equal(t, uint16(5432), connCfg.Port)
+		})
+	}
+}
+
+func TestControlPlaneDSNKeepsAHostList(t *testing.T) {
+	dsn := controlPlaneDSN(&config.DatabaseConfig{
+		Host: "a:5433,[fd00::7]:5434,b", Port: 5432, Database: "ctl", Username: "migrator", Password: "pw",
+	})
+
+	connCfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	got := []string{net.JoinHostPort(connCfg.Host, strconv.Itoa(int(connCfg.Port)))}
+	for _, fb := range connCfg.Fallbacks {
+		if hp := net.JoinHostPort(fb.Host, strconv.Itoa(int(fb.Port))); hp != got[len(got)-1] {
+			got = append(got, hp)
+		}
+	}
+	assert.Equal(t, []string{"a:5433", "[fd00::7]:5434", "b:5432"}, got)
 }
 
 func TestOpenControlPlaneDBRequiresTenant(t *testing.T) {
