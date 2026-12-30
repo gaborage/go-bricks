@@ -20049,7 +20049,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   Keep each typed handler whose wrapper payload is one of the tagged types, then read its request
   type. Neither search reaches a type declared in another module. For a payload type or a handler's
   response type that comes from one, open its source, in the directory
-  `go list -m -f '{{.Dir}}' <module>` prints: read the payload type's tags, and check whether the
+  `go list -f '{{.Dir}}' <package>` prints: read the payload type's tags, and check whether the
   response type embeds `server.Result` or `server.ResultWithMeta` around a tagged type.
 - gate: match = a kept handler's request type carries no `jose:` tag, or its payload type carries a
   request's. no-match = neither holds, or no handler wraps a tagged type.
