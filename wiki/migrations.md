@@ -20040,8 +20040,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - detect:
 
   ```bash
-  # types that declare a policy, for either direction
-  git grep -nE 'jose:"' -- '*.go'
+  # types that declare a policy, for either direction, in a raw or an interpreted tag
+  git grep -nE 'jose:\\?"' -- '*.go'
   # handlers that return a wrapper
   git grep -nE '(^|[^A-Za-z0-9_])(Result|ResultWithMeta)\[' -- '*.go'
   ```
@@ -20062,13 +20062,19 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - after: startup panics with `server: jose registration failed for POST /tokens: asymmetric jose
   policy: request and response must both declare jose tags or neither`. A payload that carries a
   request's tag (`decrypt=`, `verify=`) panics with `outbound jose tag invalid` instead.
-- apply: tag the request type, which makes the route accept `application/jose` only, so agree the
-  change with its callers first. On a route with `WithRawResponse()`, remove that option too: it
-  cannot be combined with a policy. To keep the route plaintext, with `WithRawResponse()` or
-  without it, or when the payload reuses a request type, return a payload type with no tag.
-- verify: boot the service, then assert in a test that the route's response has
-  `Content-Type: application/jose`, or that it does not, as you chose. A route that answers 204 or 304 has
-  no body to seal: assert on an error it returns after the request is verified instead.
+- apply: choose per route.
+  - Protected: tag both sides. The request type declares `decrypt=` and `verify=`, and the payload
+    type `sign=` and `encrypt=`; a payload that reuses a request type needs its own type. The route
+    then accepts `application/jose` only, so agree the change with its callers first. Remove
+    `WithRawResponse()` if the route has it: it cannot be combined with a policy.
+  - Plaintext: tag neither side. Return a payload type with no tag, and if the request type carries
+    one, take a request type with no tag too. `WithRawResponse()` can stay.
+- verify: boot the service, then assert in a test, per route:
+  - Protected: a sealed request gets a response with `Content-Type: application/jose`. A route that
+    answers 204 or 304 has no body to seal: assert on an error it returns after the request is
+    verified instead.
+  - Plaintext: an ordinary request gets a response whose `Content-Type` is not `application/jose`.
+    If the route answers 204 or 304, assert on an error it returns to an ordinary request instead.
 - ref: [ADR-207](adr_207_jose_tag_inside_result_wrappers.md) · [jose.md](jose.md) ·
   `server/jose.go` (`scanResponseJOSE`) · related to [C75.14]
 
