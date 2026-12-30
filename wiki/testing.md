@@ -906,6 +906,13 @@ engine's exit status, so a `GREMLINS_CMD` overridden with `go run …`, which
 flattens the status to 1, is not detected. An interrupted baseline does not
 merge the shards already written; they stay in `.gremlins-reports/`.
 
+The nightly workflow runs the baseline under `ulimit -v 6291456` (6 GiB of
+address space per process). A mutant can turn a loop into one that allocates
+without end, such as `i++` into `i--` on a loop that starts a goroutine per
+pass, and a hosted runner that runs out of memory dies with the whole report.
+Under the limit only that mutant's test binary fails: the mutant is `KILLED`, or
+`RUN TIMED OUT` when it reaches its time limit first.
+
 Operational notes: a real `make mutate` run may leave `go.work.sum` modified
 (gremlins' own module graph); if the file was clean before the run, restore it
 (`git checkout -- go.work.sum`) rather than committing the churn — if it already
