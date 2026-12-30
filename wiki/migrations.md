@@ -20056,8 +20056,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   version, boot the service, or run a test that registers its routes, once per configuration that
   registers different routes. Registration panics at the first affected route and names it, so fix
   that route and repeat until none panics.
-- gate: match = registration panics on the new version. no-match = registration completes there in
-  every configuration.
+- gate: match = registration panics on the new version with a JOSE error (an asymmetric policy or an
+  invalid tag) at a route that the old version registers in the same configuration: only the payload
+  scan differs between them. no-match = registration completes on the new version in every
+  configuration. A panic at a route that the old version refuses too has another cause.
 - scope: routes registered with the typed doors (`server.POST`, …) whose response type is
   `Result[R]` or `ResultWithMeta[R]`, a pointer to either, or a struct embedding either.
   **Unchanged**: a handler that returns the tagged type itself, a result type whose own field
