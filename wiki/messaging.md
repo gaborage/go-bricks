@@ -1000,6 +1000,9 @@ the timeout-path ceiling, not a mixed-mode estimate. A warm client skips the rea
 pre-flight (~0), so `5 × 30s = 150s`; a cold or mid-reconnect client can also burn the
 full 5s `readytimeout`. A client that loses its channel again during the call can add up to
 one more `readytimeout` to each attempt that finds it not ready, `5 × 5s = 25s` at most.
+These figures leave out time queued for the client's publish slot and time in the socket
+write itself; only the caller's deadline or `messaging.publishtimeout` bounds the wait for
+the slot, and neither interrupts the write.
 
 A publish-error retry waits `reconnect.resenddelay` (default 5s) between attempts —
 up to `maxpublishattempts - 1` waits. At defaults that is 20s and does not outrun the

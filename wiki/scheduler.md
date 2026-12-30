@@ -280,8 +280,8 @@ cancel.
 Apply your own deadline if a job step has a known SLO. When that step
 publishes, size the deadline against the real AMQP call bound —
 `readytimeout + maxpublishattempts × (readytimeout + connectiontimeout)` (**150s warm /
-180s ceiling** at default backoffs) — not the 30s per-attempt confirmation
-wait. A raised `reconnect.resenddelay` can stretch the publish-error path;
+180s ceiling** at default backoffs, waiting for the publish slot excluded) — not
+the 30s per-attempt confirmation wait. A raised `reconnect.resenddelay` can stretch the publish-error path;
 see [context_deadlines.md](context_deadlines.md) and
 [messaging.md](messaging.md#bounded-publish-retries-reconnectmaxpublishattempts).
 
