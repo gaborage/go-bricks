@@ -587,12 +587,23 @@ func TestConfigValidate(t *testing.T) {
 
 // TestConfigAddress tests the Address method of the Config struct.
 func TestConfigAddress(t *testing.T) {
-	cfg := &Config{
-		Host: "redis.example.com",
-		Port: 6379,
+	tests := []struct {
+		name string
+		host string
+		want string
+	}{
+		{name: "host_name", host: "redis.example.com", want: "redis.example.com:6379"},
+		{name: "ipv4", host: "10.0.0.7", want: "10.0.0.7:6379"},
+		{name: "ipv6", host: "fd00::7", want: "[fd00::7]:6379"},
+		{name: "bracketed_ipv6", host: "[fd00::7]", want: "[fd00::7]:6379"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &Config{Host: tt.host, Port: 6379}
 
-	assert.Equal(t, "redis.example.com:6379", cfg.Address())
+			assert.Equal(t, tt.want, cfg.Address())
+		})
+	}
 }
 
 // TestDistributedLockRaceCondition tests lock acquisition under concurrent load.

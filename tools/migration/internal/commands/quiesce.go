@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -329,6 +332,16 @@ func resolveControlPlaneConfig(ctx context.Context, provider database.DBConfigPr
 	return dbCfg, nil
 }
 
+// dsnHostPort joins host and port for a postgres:// URL, bracketing a bare IPv6
+// literal. Any other host is left as written: pgx also reads a comma-separated
+// list here, whose entries may carry their own ports.
+func dsnHostPort(host string, port int) string {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return host + ":" + strconv.Itoa(port)
+}
+
 // controlPlaneDSN builds a pgx DSN, mirroring the framework's database/postgresql
 // connector: an explicit ConnectionString wins verbatim; otherwise the URL is
 // assembled from the discrete fields with credentials URL-encoded (so special
@@ -346,7 +359,7 @@ func controlPlaneDSN(c *config.DatabaseConfig) string {
 	u := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(c.Username, c.Password),
-		Host:   fmt.Sprintf("%s:%d", c.Host, c.Port),
+		Host:   dsnHostPort(c.Host, c.Port),
 		Path:   c.Database,
 	}
 	q := url.Values{}

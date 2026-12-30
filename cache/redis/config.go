@@ -2,7 +2,8 @@ package redis
 
 import (
 	"cmp"
-	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -201,7 +202,8 @@ func (c *Config) effectiveMode() string {
 	return cmp.Or(c.Mode, ModeStandalone)
 }
 
-// Address returns the Redis server address in "host:port" format.
+// Address returns the Redis server address in "host:port" format. An IPv6 literal
+// comes back bracketed, whether or not Host spells it with brackets.
 func (c *Config) Address() string {
-	return fmt.Sprintf("%s:%d", c.Host, c.Port)
+	return net.JoinHostPort(strings.Trim(c.Host, "[]"), strconv.Itoa(c.Port))
 }
