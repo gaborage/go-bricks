@@ -44,8 +44,13 @@ second row is the silent plaintext the symmetry rule exists to prevent.
 - A JOSE route can set a status, headers or envelope `meta`, as documented.
 - **Breaking:** the second row of the table fails startup. Tag the request type to protect the
   route, or return an untagged payload type to keep it plaintext.
-- A result type of the consumer's own that embeds neither wrapper is read as before: a tag on the
-  payload it carries is not seen.
+- A payload that carries a request's tag, such as an echo of the request type, is refused too, as an
+  invalid outbound tag.
+- **Other shapes are read as before, so a tag inside them is not seen**: a list or map of a tagged
+  type, a defined type over a wrapper (`type T server.Result[R]`), a handler declared to return an
+  interface, and a result type of the consumer's own that embeds neither wrapper. Beside an untagged
+  request such a route still starts and answers plaintext. Put the tag on a struct that the handler
+  returns or wraps.
 
 ## References
 

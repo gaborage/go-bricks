@@ -3592,8 +3592,8 @@ the payload of `Result[R]` or `ResultWithMeta[R]` went unseen: a properly tagged
 asymmetric, and one with an untagged request started and answered plaintext. The scan now reads the
 payload type when the return type declares no tag. See [migrations.md](migrations.md) `[C78.1]`.
 
-**Key Benefits:** a JOSE route can set a status, headers or envelope `meta`, and a payload type that
-declares it must be sealed never goes out in plaintext.
+**Key Benefits:** a JOSE route can set a status, headers or envelope `meta`, and a tagged payload
+inside either wrapper no longer goes out in plaintext.
 
 ---
 

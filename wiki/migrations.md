@@ -20040,16 +20040,16 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - detect:
 
   ```bash
-  # response types that declare a policy
-  git grep -nE '`jose:"[^"]*(sign|encrypt)=' -- '*.go'
+  # types that declare a policy, for either direction
+  git grep -nE '`jose:"' -- '*.go'
   # handlers that return a wrapper
-  git grep -nE '\b(Result|ResultWithMeta)\[' -- '*.go'
+  git grep -nE '(^|[^A-Za-z0-9_])(Result|ResultWithMeta)\[' -- '*.go'
   ```
 
   Keep each typed handler whose wrapper payload is one of the tagged types, then read its request
   type.
-- gate: match = a kept handler's request type carries no `jose:` tag. no-match = none does, or no
-  handler wraps a tagged type.
+- gate: match = a kept handler's request type carries no `jose:` tag, or its payload type carries a
+  request's. no-match = neither holds, or no handler wraps a tagged type.
 - scope: routes registered with the typed doors (`server.POST`, …) whose response type is
   `Result[R]` or `ResultWithMeta[R]`, a pointer to either, or a struct embedding either.
   **Unchanged**: a handler that returns the tagged type itself, a result type whose own field
@@ -20057,9 +20057,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - before (v0.77.0): the route started, took a plaintext request and answered plaintext. With
   `WithRawResponse()` it answered the raw plaintext body.
 - after: startup panics with `server: jose registration failed for POST /tokens: asymmetric jose
-  policy: request and response must both declare jose tags or neither`.
+  policy: request and response must both declare jose tags or neither`. A payload that carries a
+  request's tag (`decrypt=`, `verify=`) panics with `outbound jose tag invalid` instead.
 - apply: tag the request type, which makes the route accept `application/jose` only, so agree the
-  change with its callers first. To keep the route plaintext, return a payload type with no tag.
+  change with its callers first. To keep the route plaintext, or when
+  the payload reuses a request type, return a payload type with no tag.
 - verify: boot the service, then assert in a test that the route's response has
   `Content-Type: application/jose`, or that it does not, as you chose.
 - ref: [ADR-207](adr_207_jose_tag_inside_result_wrappers.md) · [jose.md](jose.md) ·
