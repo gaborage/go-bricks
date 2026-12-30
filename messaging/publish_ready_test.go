@@ -51,62 +51,75 @@ func TestPublishRetryWaitsForTheNextChannel(t *testing.T) {
 	})
 }
 
+type readyWaitCase struct {
+	name       string
+	configure  func(c *AMQPClientImpl)
+	closeAfter time.Duration
+	want       error
+	elapsed    time.Duration
+}
+
 // TestPublishRetryReadyWaitIsBounded fails the first attempt of a publish whose
 // client then never becomes ready again: whichever bound ends the wait, the
 // error names it and keeps the failed attempt's cause.
 func TestPublishRetryReadyWaitIsBounded(t *testing.T) {
 	const early = retryResendDelay + time.Second
-	tests := []struct {
-		name       string
-		configure  func(c *AMQPClientImpl)
-		deadline   time.Duration
-		closeAfter time.Duration
-		want       error
-		elapsed    time.Duration
-	}{
+	tests := []readyWaitCase{
 		{name: "ready_timeout", want: ErrNotConnected, elapsed: retryResendDelay + retryReadyTimeout},
 		{name: "ready_wait_disabled", configure: func(c *AMQPClientImpl) { c.readyTimeout = 0 }, want: ErrNotConnected, elapsed: retryResendDelay},
 		{name: "publish_timeout", configure: func(c *AMQPClientImpl) { c.publishTimeout = early }, want: context.DeadlineExceeded, elapsed: early},
-		{name: "caller_deadline", deadline: early, want: context.DeadlineExceeded, elapsed: early},
 		{name: "client_close", closeAfter: early, want: ErrShutdown, elapsed: early},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ch := &fakeChannel{publishFailuresRemaining: 1}
-				c := newRetryReadyClient(t, ch)
-				log := newRecordingLogger()
-				c.log = log
-				if tc.configure != nil {
-					tc.configure(c)
-				}
-				ctx := t.Context()
-				if tc.deadline > 0 {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, tc.deadline)
-					defer cancel()
-				}
-
-				start := time.Now()
-				result := publishAsync(ctx, c)
-				synctest.Wait()
-				setNotReady(c)
-				if tc.closeAfter > 0 {
-					time.Sleep(tc.closeAfter)
-					_ = c.Close()
-				}
-				err := <-result
-
-				require.ErrorIs(t, err, tc.want)
-				require.ErrorIs(t, err, errFakePublishTransient, "the failed attempt's cause must survive")
-				assert.Equal(t, tc.elapsed, time.Since(start))
-				if errors.Is(tc.want, ErrNotConnected) {
-					line := log.Line(t, "AMQP client not ready, message not published")
-					assert.Equal(t, []string{errFakePublishTransient.Error()}, line.Values("error"))
-				}
-				assert.Len(t, ch.publishedMessages(), 1)
-			})
+			synctest.Test(t, func(t *testing.T) { runReadyWaitCase(t, &tc) })
 		})
+	}
+}
+
+func runReadyWaitCase(t *testing.T, tc *readyWaitCase) {
+	t.Helper()
+	ch := &fakeChannel{publishFailuresRemaining: 1}
+	c := newRetryReadyClient(t, ch)
+	log := newRecordingLogger()
+	c.log = log
+	if tc.configure != nil {
+		tc.configure(c)
+	}
+
+	start := time.Now()
+	result := publishAsync(t.Context(), c)
+	synctest.Wait()
+	setNotReady(c)
+	if tc.closeAfter > 0 {
+		time.Sleep(tc.closeAfter)
+		_ = c.Close()
+	}
+	err := <-result
+
+	require.ErrorIs(t, err, tc.want)
+	require.ErrorIs(t, err, errFakePublishTransient, "the failed attempt's cause must survive")
+	assert.Equal(t, tc.elapsed, time.Since(start))
+	assert.Len(t, ch.publishedMessages(), 1)
+	if errors.Is(tc.want, ErrNotConnected) {
+		line := log.Line(t, "AMQP client not ready, message not published")
+		assert.Equal(t, []string{errFakePublishTransient.Error()}, line.Values("error"))
+	}
+}
+
+// TestPublishReadyWaitDisabledReportsTheCallersCancel pins that a client with no
+// ready wait still names a canceled caller, never the not-ready client. It
+// repeats because a wait that raced the two would be right half of the time.
+func TestPublishReadyWaitDisabledReportsTheCallersCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range slotContentionRounds {
+		c := newRetryReadyClient(t, &fakeChannel{})
+		c.readyTimeout = 0
+		setNotReady(c)
+
+		err := c.publishBytes(ctx, publishOptions{Exchange: "ex", RoutingKey: "rk"}, []byte("msg"))
+		require.ErrorIs(t, err, context.Canceled)
 	}
 }
 

@@ -87,7 +87,7 @@ const (
 	defaultReinitDelay       = 2 * time.Second  // Delay after a channel that failed to open
 	defaultResendDelay       = 5 * time.Second  // Delay before retrying failed publishes
 	defaultConnectionTimeout = 30 * time.Second // Per-publish broker confirmation (ACK/NACK) wait
-	defaultReadyTimeout      = 5 * time.Second  // Pre-flight wait for a not-yet-ready client before a publish begins
+	defaultReadyTimeout      = 5 * time.Second  // Each wait a publish makes for a not-ready client
 	defaultMaxReconnectDelay = 60 * time.Second // Maximum delay for exponential backoff cap
 	defaultMaxPublishers     = 50               // Maximum publisher clients in cache
 	defaultPublisherIdleTTL  = 1 * time.Hour    // Time before idle publishers are evicted (single-tenant)
