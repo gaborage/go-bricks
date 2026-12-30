@@ -20049,10 +20049,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   When a hit in either search declares another type, by embedding, alias or definition
   (`type Response struct { server.Result[Token] }`), search for that type's name too, until no new
   type appears, so that the handlers returning it are found. Keep each typed handler whose wrapper
-  payload is one of the tagged types, then read its request type. Neither search reaches a type declared in another module. For a payload type or a handler's
-  response type that comes from one, open its source, in the directory
-  `go list -f '{{.Dir}}' <package>` prints: read the payload type's tags, and check whether the
-  response type embeds `server.Result` or `server.ResultWithMeta` around a tagged type.
+  payload is one of the tagged types, then read its request type. Neither search reaches a type
+  declared in another module. For a payload type or a handler's response type that comes from one,
+  open its source, in the directory `go list -f '{{.Dir}}' <package>` prints: read the payload
+  type's tags, and check whether the response type embeds `server.Result` or
+  `server.ResultWithMeta` around a tagged type.
 - gate: match = a kept handler's request type carries no `jose:` tag, or its payload type carries a
   request's. no-match = neither holds, or no handler wraps a tagged type.
 - scope: routes registered with the typed doors (`server.POST`, …) whose response type is
@@ -20072,11 +20073,12 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   - Plaintext: tag neither side. Return a payload type with no tag, and if the request type carries
     one, take a request type with no tag too. `WithRawResponse()` can stay.
 - verify: boot the service, then assert in a test, per route:
-  - Protected: a sealed request gets a response with `Content-Type: application/jose`. A route that
-    answers 204 or 304 has no body to seal: assert on an error it returns after the request is
-    verified instead.
-  - Plaintext: an ordinary request gets a response whose `Content-Type` is not `application/jose`.
-    If the route answers 204 or 304, assert on an error it returns to an ordinary request instead.
+  - Protected: a sealed request gets the handler's own status and `Content-Type: application/jose`.
+    A route that answers 204 or 304 has no body to seal: also assert that an error the handler
+    returns is sealed.
+  - Plaintext: an ordinary request gets the handler's own status and a `Content-Type` other than
+    `application/jose`. Check the status too: a route that is still protected answers such a request
+    with a plaintext 415. For a route that answers 204 or 304, the status alone is enough.
 - ref: [ADR-207](adr_207_jose_tag_inside_result_wrappers.md) · [jose.md](jose.md) ·
   `server/jose.go` (`scanResponseJOSE`) · related to [C75.14]
 
