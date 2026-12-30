@@ -884,9 +884,9 @@ and `remove-self-assignments` (on since v0.9.0) would widen the gate, so no `&&`
 or `||` is mutated. The nightly `Mutation Baseline`
 workflow runs every package except `scripts/`, for which the job has no time
 budget left (the gate still judges it), in advisory mode (one engine process
-per package, so a crashed engine process only loses that package's shard; the artifact
-carries the raw per-package shards alongside the merged report, so even a
-failed merge keeps the run's data) and publishes overall efficacy
+per package, so a crashed engine process only loses that package's shard; the raw per-package
+shards are uploaded as `gremlins-shards-heavy` and `gremlins-shards-rest`, apart from
+the merged `gremlins-report`, so even a failed merge keeps the run's data) and publishes overall efficacy
 plus a table of files with LIVED / NOT COVERED findings (first 50 rows) to the
 job summary; the JSON artifact is the complete record. The merge tallies undecided mutants
 from the per-mutant statuses, with the gate's own classes: the merged report adds `mutants_timed_out`,
