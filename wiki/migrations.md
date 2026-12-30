@@ -20056,9 +20056,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   version, boot the service, or run a test that registers its routes, once per configuration that
   registers different routes. Registration panics at the first affected route and names it, so fix
   that route and repeat until none panics.
-- gate: match = the response type itself carries no `jose:` tag (one there already wins), and the
-  request type carries none or the payload type carries a request's; or registration panics on the
-  new version. no-match = registration completes there in every configuration.
+- gate: match = registration panics on the new version. no-match = registration completes there in
+  every configuration.
 - scope: routes registered with the typed doors (`server.POST`, …) whose response type is
   `Result[R]` or `ResultWithMeta[R]`, a pointer to either, or a struct embedding either.
   **Unchanged**: a handler that returns the tagged type itself, a result type whose own field
@@ -20078,7 +20077,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - verify: boot the service, then assert in a test, per route:
   - Protected: a sealed request gets the handler's own status and `Content-Type: application/jose`,
     and the body, opened with the caller's keys, holds the expected payload. A 204 or 304 has no
-    body to seal: assert its status alone, and make these checks on an error the handler returns.
+    body to seal: assert its status, and that a plaintext request gets a 415 with the code
+    `JOSE_PLAINTEXT_REJECTED`, which shows that the route is protected.
   - Plaintext: an ordinary request, one the handler answers with a status other than 415, gets that
     status and a `Content-Type` other than `application/jose`. Assert the status: a route that is
     still protected answers such a request with a plaintext 415 (`JOSE_PLAINTEXT_REJECTED`) before
