@@ -320,6 +320,10 @@ mutate: $(GREMLINS_BIN) ## Diff-scoped mutation gate: mutants on changed lines v
 # than moving on, and make fails, reporting that status in its error line. Any
 # other non-zero exit is advisory.
 mutate-baseline: $(GREMLINS_BIN) ## Full-repo mutation baseline, one engine process per package (advisory; consumed by the nightly workflow)
+	@for re in "$$MUTATE_BASELINE_ONLY" "$$MUTATE_BASELINE_SKIP"; do \
+		rc=0; grep -Eq -e "$$re" < /dev/null || rc=$$?; \
+		[ "$$rc" -le 1 ] || { echo "ERROR: invalid package filter '$$re'"; exit 1; }; \
+	done
 	@rm -rf .gremlins-reports gremlins-report.json && mkdir -p .gremlins-reports
 	@go list ./... > /dev/null   # fail fast on a broken tree — inside the dirs=$$(...) pipeline a go list failure would vanish into sort's exit status
 	@for v in $$(env | sed -n 's/^\(GREMLINS_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$$v"; done; \
