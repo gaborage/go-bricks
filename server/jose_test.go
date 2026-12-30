@@ -480,6 +480,20 @@ type nestedNilResult[R any] struct{ *innerResult[R] }
 // deeper one is declared first.
 type shallowestResult struct {
 	*innerResult[taggedResponseUnknownKid]
+	Result[taggedResp]
+}
+
+type innerResultWithMeta struct{ ResultWithMeta[taggedResp] }
+
+// deeperEnvelope and siblingEnvelope hold both wrappers. The response path takes the envelope's
+// data, even from the deeper one.
+type deeperEnvelope struct {
+	Result[plainResponse]
+	innerResultWithMeta
+}
+
+type siblingEnvelope struct {
+	Result[plainResponse]
 	ResultWithMeta[taggedResp]
 }
 
@@ -503,6 +517,8 @@ func TestJOSERegistrationReadsTheTagInsideAResultWrapper(t *testing.T) {
 		{name: "embedded_result_pointer", register: registerJOSE[taggedReq, embeddedNilResult](f.resolver)},
 		{name: "nested_result_behind_a_pointer", register: registerJOSE[taggedReq, nestedNilResult[taggedResp]](f.resolver)},
 		{name: "shallowest_result_wins", register: registerJOSE[taggedReq, shallowestResult](f.resolver)},
+		{name: "deeper_envelope_wins", register: registerJOSE[taggedReq, deeperEnvelope](f.resolver)},
+		{name: "sibling_envelope_wins", register: registerJOSE[taggedReq, siblingEnvelope](f.resolver)},
 		{name: "tag_on_the_wrapper_wins", register: registerJOSE[taggedReq, taggedWrapper](f.resolver)},
 	}
 	for _, tt := range tests {
@@ -523,6 +539,7 @@ func TestJOSERegistrationRefusesInvalidResultWrappers(t *testing.T) {
 	}{
 		{name: "result", want: "asymmetric jose policy", register: registerJOSE[plainRequest, Result[taggedResp]](f.resolver)},
 		{name: "result_with_meta", want: "asymmetric jose policy", register: registerJOSE[plainRequest, ResultWithMeta[taggedResp]](f.resolver)},
+		{name: "deeper_envelope", want: "asymmetric jose policy", register: registerJOSE[plainRequest, deeperEnvelope](f.resolver)},
 		{name: "untagged_payload", want: "asymmetric jose policy", register: registerJOSE[taggedReq, Result[plainResponse]](f.resolver)},
 		{name: "no_content", want: "asymmetric jose policy", register: registerJOSE[taggedReq, NoContentResult](f.resolver)},
 		{name: "unknown_kid", want: "outbound key resolution failed", register: registerJOSE[taggedReq, Result[taggedResponseUnknownKid]](f.resolver)},

@@ -1690,24 +1690,43 @@ func (r ResultWithMeta[R]) ResultMeta() (status int, headers http.Header, data a
 // payloadType reports R, as Result's does.
 func (*ResultWithMeta[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
 
-// payloadTyper is the Result and ResultWithMeta wrappers, and any type that embeds one.
-type payloadTyper interface{ payloadType() reflect.Type }
+// carriesEnvelope marks ResultWithMeta as envelopeWrapper.
+func (*ResultWithMeta[R]) carriesEnvelope() {}
+
+// resultWrapper is Result, ResultWithMeta and any type that embeds one. It is promoted wherever
+// ResultMeta is.
+type resultWrapper interface{ payloadType() reflect.Type }
+
+// envelopeWrapper is ResultWithMeta and any type that embeds one. It is promoted wherever
+// ResultEnvelope is.
+type envelopeWrapper interface{ carriesEnvelope() }
 
 // resultPayloadType returns the payload type of the Result or ResultWithMeta that t is, points to
-// or embeds, and nil for any other type.
+// or embeds, and nil for any other type. Of several embedded wrappers it reads the one whose data
+// readHandlerResult takes, so it asks for the envelope first, as that function does.
 func resultPayloadType(t reflect.Type) reflect.Type {
-	if !isPayloadTyper(t) {
-		return nil
+	for _, marker := range []reflect.Type{reflect.TypeFor[envelopeWrapper](), reflect.TypeFor[resultWrapper]()} {
+		if !promotes(t, marker) {
+			continue
+		}
+		if wrapper, ok := reflect.New(promotedFrom(t, marker)).Interface().(resultWrapper); ok {
+			return wrapper.payloadType()
+		}
 	}
-	// A promoted payloadType panics when the wrapper sits behind a nil embedded pointer, so it is
-	// called on the wrapper itself: the shallowest one, which is the one Go promotes.
+	return nil
+}
+
+// promotedFrom returns the wrapper t promotes marker from: the shallowest one, or t itself. A
+// promoted method panics when its wrapper sits behind a nil embedded pointer, so callers need the
+// wrapper's own type. t must promote marker.
+func promotedFrom(t, marker reflect.Type) reflect.Type {
 	level := []reflect.Type{t}
 	for {
 		var next []reflect.Type
 		for _, typ := range level {
-			embedded := embeddedPayloadTypers(typ)
-			if wrapper, ok := reflect.New(pointee(typ)).Interface().(payloadTyper); ok && len(embedded) == 0 {
-				return wrapper.payloadType()
+			embedded := embeddedPromoting(typ, marker)
+			if len(embedded) == 0 {
+				return pointee(typ)
 			}
 			next = append(next, embedded...)
 		}
@@ -1715,19 +1734,19 @@ func resultPayloadType(t reflect.Type) reflect.Type {
 	}
 }
 
-// embeddedPayloadTypers returns the types of t's embedded fields that are or embed a wrapper.
-func embeddedPayloadTypers(t reflect.Type) []reflect.Type {
+// embeddedPromoting returns the types of t's embedded fields that promote marker.
+func embeddedPromoting(t, marker reflect.Type) []reflect.Type {
 	var found []reflect.Type
 	for field := range pointee(t).Fields() {
-		if field.Anonymous && isPayloadTyper(field.Type) {
+		if field.Anonymous && promotes(field.Type, marker) {
 			found = append(found, field.Type)
 		}
 	}
 	return found
 }
 
-func isPayloadTyper(t reflect.Type) bool {
-	return t != nil && reflect.PointerTo(pointee(t)).Implements(reflect.TypeFor[payloadTyper]())
+func promotes(t, marker reflect.Type) bool {
+	return t != nil && reflect.PointerTo(pointee(t)).Implements(marker)
 }
 
 // pointee returns the type t points to, or t itself when it is not a pointer.
