@@ -626,6 +626,10 @@ func (c *AMQPClientImpl) acquireReadySlot(
 		if err := c.awaitReadyToPublish(ctx, options, publishStart, span, time.Until(giveUpAt), lastCause); err != nil {
 			return nil, 0, err
 		}
+		// The wait spent deadline the loop's guard had counted on.
+		if err := c.publishAttemptGuard(ctx, options, publishStart, span, lastCause); err != nil {
+			return nil, 0, err
+		}
 	}
 }
 

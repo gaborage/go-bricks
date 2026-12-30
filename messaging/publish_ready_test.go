@@ -103,6 +103,30 @@ func TestPublishRetryReadyWaitIsBounded(t *testing.T) {
 	}
 }
 
+// TestPublishRetryIsNotSentWithTooLittleDeadlineLeftAfterTheReadyWait has a retry
+// that could still be confirmed when it starts waiting for a channel, and no
+// longer can when it gets one: sending it would only risk a duplicate.
+func TestPublishRetryIsNotSentWithTooLittleDeadlineLeftAfterTheReadyWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ch := &fakeChannel{}
+		c := newRetryReadyClient(t, ch)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*c.connectionTimeout+retryReadyTimeout/2)
+		defer cancel()
+
+		result := publishAsync(ctx, c)
+		synctest.Wait()
+		setNotReady(c)
+		time.Sleep(c.connectionTimeout + retryReadyTimeout*3/4)
+		c.markReady()
+
+		err := <-result
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, ErrPublishConfirmTimeout)
+		require.NoError(t, ctx.Err(), "the retry must be refused before the deadline fires")
+		assert.Len(t, ch.publishedMessages(), 1)
+	})
+}
+
 // TestPublishAttemptSharesOneReadyWaitAcrossFlaps loses readiness while a first
 // attempt is queued on the publish slot, then flaps once more: the attempt
 // waits instead of failing at once, and the flap does not restart its bound.
