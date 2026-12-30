@@ -37,6 +37,11 @@ MUTATE_BASELINE_WORKERS ?= 2
 # by default only on GitHub Actions: a shared GOCACHE also receives concurrent
 # builds' files, which the prune would delete. Only 1, true, yes or on enable it.
 MUTATE_BASELINE_PRUNE ?= $(GITHUB_ACTIONS)
+# Mutate only, or all but, the packages whose directory matches this extended
+# regular expression in full. Empty means no filter. The nightly workflow gives
+# one pattern to both, in two jobs, so every package runs in exactly one.
+MUTATE_BASELINE_ONLY ?=
+MUTATE_BASELINE_SKIP ?=
 # `make mutate` runs on a developer's machine and holds the CPU busy for the whole
 # run, which is what heat-soaks a laptop. MUTATE_WORKERS alone never bounded that:
 # each worker shells out a `go test`, which compiles at `-p=GOMAXPROCS` and runs its
@@ -322,8 +327,11 @@ mutate-baseline: $(GREMLINS_BIN) ## Full-repo mutation baseline, one engine proc
 	targs=$$(go run ./scripts/mutatediff -timeout-args) || { echo "ERROR: could not compute the engine timeout flags — stopping the baseline"; exit 1; }; \
 	prune="$(MUTATE_BASELINE_PRUNE)"; case "$$prune" in 1|true|yes|on) ;; *) prune=;; esac; if [ -n "$$prune" ]; then gc=$$(go env GOCACHE); wout=$$(go test -count=1 -run '^$$' ./... 2>&1) \
 		|| { echo "WARN: build cache warm-up failed — each package will rebuild its dependencies cold (advisory)"; printf '%s\n' "$$wout" | grep -Ev '^((ok|\?|FAIL)[[:space:]]|FAIL$$)' | head -n 20; }; fi; \
+	only='$(MUTATE_BASELINE_ONLY)'; skip='$(MUTATE_BASELINE_SKIP)'; \
 	i=0; for dir in $$dirs; do \
 		i=$$((i+1)); \
+		if [ -n "$$only" ] && ! printf '%s\n' "$$dir" | grep -Eqx -e "$$only"; then continue; fi; \
+		if [ -n "$$skip" ] && printf '%s\n' "$$dir" | grep -Eqx -e "$$skip"; then continue; fi; \
 		echo "== mutating ./$$dir"; \
 		out=".gremlins-reports/$$i-$$(echo "$$dir" | tr / -).json"; \
 		case "$$dir" in .) pre=;; *) pre="$$dir/";; esac; \
