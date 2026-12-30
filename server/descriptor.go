@@ -34,7 +34,7 @@ type RouteDescriptor struct {
 	Description  string       // Optional description from comments
 	RawResponse  bool         // If true, bypass APIResponse envelope (for Strangler Fig migration)
 	InboundJOSE  *jose.Policy // Set by the registration scan from T's jose: tag (a pre-set panics); the route serves a copy; nil for raw and untagged routes
-	OutboundJOSE *jose.Policy // Set by the registration scan from R's jose: tag (a pre-set panics); the route serves a copy; nil for raw and untagged routes
+	OutboundJOSE *jose.Policy // Set by the registration scan from the jose: tag of R or its Result payload (a pre-set panics); the route serves a copy; nil for raw and untagged routes
 	// TenantOwned is true when the route was registered through a tenant-owned family or a
 	// Group below one. On a registrar the framework built (ModuleGroup, RootGroup or a Group
 	// below them), the framework stamps it after every RouteOption, so no option can forge or

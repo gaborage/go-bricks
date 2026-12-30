@@ -253,7 +253,7 @@ func scanRouteJOSE(d *RouteDescriptor, reqType, respType reflect.Type, resolver 
 	}
 
 	inboundPolicy, inErr := jose.ScanType(reqType, jose.DirectionInbound)
-	outboundPolicy, outErr := jose.ScanType(respType, jose.DirectionOutbound)
+	outboundPolicy, outErr := scanResponseJOSE(respType)
 
 	if inErr != nil {
 		panicJOSERegistration(d, "inbound jose tag invalid", inErr)
@@ -291,6 +291,17 @@ func scanRouteJOSE(d *RouteDescriptor, reqType, respType reflect.Type, resolver 
 
 	d.InboundJOSE = inboundPolicy
 	d.OutboundJOSE = outboundPolicy
+}
+
+// scanResponseJOSE reads the outbound policy from the handler's response type or, when that type
+// declares none, from the payload type of the Result or ResultWithMeta it is or embeds: the
+// payload is what the route seals. A tag on the outer type wins.
+func scanResponseJOSE(respType reflect.Type) (*jose.Policy, error) {
+	policy, err := jose.ScanType(respType, jose.DirectionOutbound)
+	if policy != nil || err != nil {
+		return policy, err
+	}
+	return jose.ScanType(resultPayloadType(respType), jose.DirectionOutbound)
 }
 
 func panicJOSERegistration(d *RouteDescriptor, msg string, cause error) {

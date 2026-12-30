@@ -1622,6 +1622,9 @@ func (r Result[R]) ResultMeta() (status int, headers http.Header, data any) {
 	return r.Status, r.Headers, r.Data
 }
 
+// payloadType reports R. The pointer receiver keeps it callable through a nil embedded *Result.
+func (*Result[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
+
 // NewResult is a convenience constructor for Result.
 func NewResult[R any](status int, data R) Result[R] {
 	return Result[R]{
@@ -1682,6 +1685,24 @@ func (r ResultWithMeta[R]) ResultEnvelope() (status int, headers http.Header, da
 // — handlers wanting envelope-meta semantics must reach a ResultEnvelopeProvider-aware writer.
 func (r ResultWithMeta[R]) ResultMeta() (status int, headers http.Header, data any) {
 	return r.Status, r.Headers, r.Data
+}
+
+// payloadType reports R, as Result's does.
+func (*ResultWithMeta[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
+
+// resultPayloadType returns the payload type of the Result or ResultWithMeta that t is, points to
+// or embeds, and nil for any other type.
+func resultPayloadType(t reflect.Type) reflect.Type {
+	if t == nil {
+		return nil
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if wrapper, ok := reflect.New(t).Interface().(interface{ payloadType() reflect.Type }); ok {
+		return wrapper.payloadType()
+	}
+	return nil
 }
 
 // NewResultWithMeta is a convenience constructor for ResultWithMeta.

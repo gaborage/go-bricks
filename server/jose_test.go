@@ -464,6 +464,95 @@ func TestJOSERegistrationPanicsOnReverseAsymmetry(t *testing.T) {
 		registerJOSE[plainRequest, joseTaggedResponse](f.resolver))
 }
 
+// embeddedResult is a consumer's own wrapper: its payload type comes from the embedded Result.
+type embeddedResult struct{ Result[taggedResp] }
+
+// embeddedNilResult embeds the wrapper by pointer, so its zero value holds a nil one.
+type embeddedNilResult struct{ *Result[taggedResp] }
+
+// taggedWrapper declares the policy itself, over a payload whose own tag names an unknown kid.
+type taggedWrapper struct {
+	_ struct{} `jose:"sign=our-key,encrypt=peer-key"`
+	Result[taggedResponseUnknownKid]
+}
+
+func TestJOSERegistrationReadsTheTagInsideAResultWrapper(t *testing.T) {
+	f := newJOSEFixture(t)
+	tests := []struct {
+		name     string
+		register func()
+	}{
+		{name: "result", register: registerJOSE[taggedReq, Result[taggedResp]](f.resolver)},
+		{name: "result_of_pointer", register: registerJOSE[taggedReq, Result[*taggedResp]](f.resolver)},
+		{name: "pointer_to_result", register: registerJOSE[taggedReq, *Result[taggedResp]](f.resolver)},
+		{name: "result_with_meta", register: registerJOSE[taggedReq, ResultWithMeta[taggedResp]](f.resolver)},
+		{name: "embedded_result", register: registerJOSE[taggedReq, embeddedResult](f.resolver)},
+		{name: "embedded_result_pointer", register: registerJOSE[taggedReq, embeddedNilResult](f.resolver)},
+		{name: "tag_on_the_wrapper_wins", register: registerJOSE[taggedReq, taggedWrapper](f.resolver)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			DefaultRouteRegistry.Clear()
+			t.Cleanup(DefaultRouteRegistry.Clear)
+			require.NotPanics(t, tt.register)
+		})
+	}
+}
+
+func TestJOSERegistrationRefusesInvalidResultWrappers(t *testing.T) {
+	f := newJOSEFixture(t)
+	tests := []struct {
+		name     string
+		want     string
+		register func()
+	}{
+		{name: "result", want: "asymmetric jose policy", register: registerJOSE[plainRequest, Result[taggedResp]](f.resolver)},
+		{name: "result_with_meta", want: "asymmetric jose policy", register: registerJOSE[plainRequest, ResultWithMeta[taggedResp]](f.resolver)},
+		{name: "untagged_payload", want: "asymmetric jose policy", register: registerJOSE[taggedReq, Result[plainResponse]](f.resolver)},
+		{name: "no_content", want: "asymmetric jose policy", register: registerJOSE[taggedReq, NoContentResult](f.resolver)},
+		{name: "unknown_kid", want: "outbound key resolution failed", register: registerJOSE[taggedReq, Result[taggedResponseUnknownKid]](f.resolver)},
+		{name: "request_tag_in_the_payload", want: "outbound jose tag invalid", register: registerJOSE[taggedReq, Result[taggedReq]](f.resolver)},
+		{name: "raw_response", want: "WithRawResponse", register: registerJOSE[taggedReq, Result[taggedResp]](f.resolver, WithRawResponse())},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			DefaultRouteRegistry.Clear()
+			t.Cleanup(DefaultRouteRegistry.Clear)
+			assertRegistrationPanics(t, tt.want, tt.register, "POST /tokens")
+		})
+	}
+}
+
+func TestJOSERegistrationKeepsAPlainRouteWithAWrapperPlain(t *testing.T) {
+	DefaultRouteRegistry.Clear()
+	t.Cleanup(DefaultRouteRegistry.Clear)
+	require.NotPanics(t, registerJOSE[plainRequest, Result[plainResponse]](nil))
+	require.NotPanics(t, registerJOSE[plainRequest, any](nil))
+}
+
+func TestJOSERegisteredResultWrappersAnswerSealed(t *testing.T) {
+	f := newJOSEFixture(t)
+	const sealedToken = "tok-4111111111111111"
+
+	t.Run("result_seals_bare_data", func(t *testing.T) {
+		rec := driveSealedTokens(t, newTokensEngine(t, f, func(req taggedReq, _ HandlerContext) (Result[taggedResp], IAPIError) {
+			return Created(taggedResp{Token: "tok-" + req.Pan}), nil
+		}), f)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		assert.Equal(t, map[string]any{"token": sealedToken}, f.openResponse(t, rec))
+	})
+
+	t.Run("result_with_meta_seals_the_envelope", func(t *testing.T) {
+		rec := driveSealedTokens(t, newTokensEngine(t, f, func(req taggedReq, _ HandlerContext) (ResultWithMeta[taggedResp], IAPIError) {
+			return NewResultWithMeta(http.StatusOK, taggedResp{Token: "tok-" + req.Pan}, map[string]any{"total": 1}), nil
+		}), f)
+		require.Equal(t, http.StatusOK, rec.Code)
+		body := f.openResponse(t, rec)
+		assert.Equal(t, map[string]any{"token": sealedToken}, body["data"])
+		assert.Contains(t, body["meta"], "total")
+	})
+}
+
 func TestJOSERegistrationPanicsOnUnknownInboundKid(t *testing.T) {
 	f := newJOSEFixture(t)
 	defer DefaultRouteRegistry.Clear()
@@ -500,16 +589,24 @@ func plantJOSE(in, out *jose.Policy) RouteOption {
 	}
 }
 
-// newTaggedTokensEngine registers the taggedReq/taggedResp handler at POST /tokens on a real
-// routeGroup, so the route goes through RegisterHandler and admission into DefaultRouteRegistry.
-func newTaggedTokensEngine(t *testing.T, f *joseFixture, opts ...RouteOption) *echo.Echo {
+// newTokensEngine registers handler at POST /tokens on a real routeGroup, so the route goes
+// through RegisterHandler and admission into DefaultRouteRegistry.
+func newTokensEngine[T, R any](t *testing.T, f *joseFixture, handler HandlerFunc[T, R], opts ...RouteOption) *echo.Echo {
 	t.Helper()
+	DefaultRouteRegistry.Clear()
+	t.Cleanup(DefaultRouteRegistry.Clear)
 	e := newValidatedEngine(t)
 	hr := NewHandlerRegistry(&config.Config{App: config.AppConfig{Env: "development"}}, WithJOSEResolver(f.resolver))
-	POST(hr, newRouteGroup(e.Group(""), "", nil), "/tokens", func(req taggedReq, _ HandlerContext) (taggedResp, IAPIError) {
+	POST(hr, newRouteGroup(e.Group(""), "", nil), "/tokens", handler, opts...)
+	return e
+}
+
+// newTaggedTokensEngine is newTokensEngine with the plain taggedReq/taggedResp handler.
+func newTaggedTokensEngine(t *testing.T, f *joseFixture, opts ...RouteOption) *echo.Echo {
+	t.Helper()
+	return newTokensEngine(t, f, func(req taggedReq, _ HandlerContext) (taggedResp, IAPIError) {
 		return taggedResp{Token: "tok-" + req.Pan}, nil
 	}, opts...)
-	return e
 }
 
 // driveSealedTokens sends a sealed {"pan":"4111111111111111"} to POST /tokens.
@@ -558,9 +655,6 @@ func TestJOSERegistrationPanicsOnOptionPlantedPolicy(t *testing.T) {
 }
 
 func TestJOSERegistrationIgnoresOptionRewrittenTypes(t *testing.T) {
-	DefaultRouteRegistry.Clear()
-	t.Cleanup(DefaultRouteRegistry.Clear)
-
 	f := newJOSEFixture(t)
 	e := newTaggedTokensEngine(t, f, func(d *RouteDescriptor) {
 		d.RequestType = reflect.TypeFor[plainRequest]()
@@ -586,9 +680,6 @@ func TestJOSERegistrationIgnoresOptionRewrittenTypes(t *testing.T) {
 }
 
 func TestJOSERetainedOptionDescriptorCannotMutateLivePolicy(t *testing.T) {
-	DefaultRouteRegistry.Clear()
-	t.Cleanup(DefaultRouteRegistry.Clear)
-
 	f := newJOSEFixture(t)
 	var kept *RouteDescriptor
 	e := newTaggedTokensEngine(t, f, func(d *RouteDescriptor) { kept = d })
@@ -604,9 +695,6 @@ func TestJOSERetainedOptionDescriptorCannotMutateLivePolicy(t *testing.T) {
 }
 
 func TestRoutesCloneDoesNotMutateLiveJOSEPolicy(t *testing.T) {
-	DefaultRouteRegistry.Clear()
-	t.Cleanup(DefaultRouteRegistry.Clear)
-
 	f := newJOSEFixture(t)
 	e := newTaggedTokensEngine(t, f)
 
