@@ -739,7 +739,7 @@ database:                 # root block: the control-plane database
   # ...
 messaging:                 # root block: the control-plane broker
   broker:
-    url: amqp://control-plane-broker/
+    url: amqps://control-plane-broker/
 outbox:
   enabled: true
   tenancy: shared
