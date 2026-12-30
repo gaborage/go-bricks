@@ -102,12 +102,10 @@ type AMQPClientImpl struct {
 	reInitDelay       time.Duration
 	resendDelay       time.Duration
 	connectionTimeout time.Duration
-	// readyTimeout bounds publishBytes's pre-flight wait for a not-yet-ready
-	// client (cold start or mid-reconnect) to become ready before the publish
-	// attempt begins. Zero or negative disables the wait entirely, reproducing the
-	// pre-#655 instant fail-fast — this is the Go zero value, so struct-literal
-	// test clients that don't set the field keep their old behavior. See
-	// waitForReady.
+	// readyTimeout bounds each wait a publish makes for a not-ready client: the
+	// pre-flight one and the one inside an attempt (acquireReadySlot). Zero or
+	// negative, the zero value struct-literal test clients keep, disables both, so
+	// a not-ready publish fails at once.
 	readyTimeout time.Duration
 	// maxPublishAttempts bounds the per-publish retry loop so publishBytes
 	// always returns to its caller. A value <= 0 means unbounded (the historical
@@ -273,8 +271,9 @@ func WithMaxPublishAttempts(n int) ClientOption {
 	}
 }
 
-// WithReadyTimeout bounds publishBytes's pre-flight wait for a not-yet-ready
-// client to become ready before the publish attempt begins (see waitForReady).
+// WithReadyTimeout bounds each wait a publish makes for a not-ready client: once
+// before its first attempt, and once in any attempt that finds the client between
+// channels (see acquireReadySlot).
 // The wait does not consume a maxPublishAttempts slot. Non-positive values are
 // ignored, leaving the 5s default in place.
 func WithReadyTimeout(d time.Duration) ClientOption {
@@ -526,9 +525,11 @@ func (c *AMQPClientImpl) publishPrologue(
 	startTime := time.Now()
 	ctx, span = createPublishSpan(ctx, options, dataLen, startTime)
 
-	if err := c.publishPreflight(ctx, options, startTime, span); err != nil {
-		span.End()
-		return ctx, nil, time.Time{}, err
+	if c.readyTimeout > 0 {
+		if err := c.awaitReadyToPublish(ctx, options, startTime, span, c.readyTimeout, nil); err != nil {
+			span.End()
+			return ctx, nil, time.Time{}, err
+		}
 	}
 
 	return ctx, span, time.Now(), nil
@@ -542,8 +543,8 @@ func (c *AMQPClientImpl) publishPrologue(
 //
 // The two error results are deliberately distinct. termErr is terminal: the
 // caller must return it unchanged (a bounded-wait abort routed through
-// publishAbort, or the bare errNotConnected of a not-ready client). publishErr
-// is the raw PublishWithContext failure the caller retries on — the pending
+// publishAbort, or the errNotConnected of a client that stayed not ready).
+// publishErr is the raw PublishWithContext failure the caller retries on — the pending
 // registration is still live on that path, and the caller drops it.
 func (c *AMQPClientImpl) publishSlotted(
 	ctx context.Context,
@@ -553,7 +554,7 @@ func (c *AMQPClientImpl) publishSlotted(
 	span trace.Span,
 	lastCause error,
 ) (confirmCh chan publishConfirm, key confirmKey, publishErr, termErr error) {
-	// publishSerial guards the full critical section: readiness check,
+	// The slot guards the full critical section: readiness check,
 	// channel snapshot, generation snapshot, GetNextPublishSeqNo,
 	// trackPending, and PublishWithContext. Holding it across
 	// all of these means:
@@ -567,25 +568,9 @@ func (c *AMQPClientImpl) publishSlotted(
 	// stays concurrent. Acquiring the slot is bounded by ctx, so a publisher
 	// queued behind a stalled write aborts on its own deadline like every
 	// other wait here.
-	if err := c.publishSerial.acquire(ctx, c.done); err != nil {
-		return nil, confirmKey{}, nil, c.publishAbort(ctx, options, publishStart, span, err, lastCause)
-	}
-	c.m.RLock()
-	isReady := c.isReady
-	channel := c.channel
-	gen := c.generation
-	c.m.RUnlock()
-	if !isReady {
-		c.publishSerial.release()
-		c.log.Warn().
-			Str("exchange", options.Exchange).
-			Str("routing_key", options.RoutingKey).
-			Msg("AMQP client not ready, message not published")
-		observability.RecordErrorByType(span, errNotConnected)
-		// BREAKING CHANGE: previously returned nil, silently dropping the message.
-		// Returning the error gives callers a chance to retry, log, or escalate
-		// instead of believing publish succeeded.
-		return nil, confirmKey{}, nil, errNotConnected
+	channel, gen, err := c.acquireReadySlot(ctx, options, publishStart, span, lastCause)
+	if err != nil {
+		return nil, confirmKey{}, nil, err
 	}
 	expectedTag := channel.GetNextPublishSeqNo()
 	key = confirmKey{generation: gen, tag: expectedTag}
@@ -606,6 +591,46 @@ func (c *AMQPClientImpl) publishSlotted(
 	c.publishSerial.release()
 
 	return confirmCh, key, publishErr, nil
+}
+
+// acquireReadySlot takes publishSerial on a ready client and returns the channel
+// and generation to publish on, with the slot HELD. On an error, which is
+// terminal, the slot is free.
+//
+// The client can lose its channel after publishPrologue's wait: between two
+// attempts, or just before the first. One attempt then waits for the next
+// channel up to readyTimeout in total, however often the client flaps, and
+// without the slot, which changeChannel needs to install that channel. Like a
+// retry's backoff, this wait counts toward publish latency.
+func (c *AMQPClientImpl) acquireReadySlot(
+	ctx context.Context, options publishOptions, publishStart time.Time, span trace.Span, lastCause error,
+) (amqpChannel, uint64, error) {
+	var giveUpAt time.Time
+	for {
+		if err := c.publishSerial.acquire(ctx, c.done); err != nil {
+			return nil, 0, c.publishAbort(ctx, options, publishStart, span, err, lastCause)
+		}
+		c.m.RLock()
+		isReady := c.isReady
+		channel := c.channel
+		gen := c.generation
+		c.m.RUnlock()
+		if isReady {
+			return channel, gen, nil
+		}
+		c.publishSerial.release()
+
+		if giveUpAt.IsZero() {
+			giveUpAt = time.Now().Add(c.readyTimeout)
+		}
+		if err := c.awaitReadyToPublish(ctx, options, publishStart, span, time.Until(giveUpAt), lastCause); err != nil {
+			return nil, 0, err
+		}
+		// The wait spent deadline the loop's guard had counted on.
+		if err := c.publishAttemptGuard(ctx, options, publishStart, span, lastCause); err != nil {
+			return nil, 0, err
+		}
+	}
 }
 
 // publishBytes publishes data to the exchange and routing key in options — the
@@ -825,27 +850,28 @@ func (c *AMQPClientImpl) publishAttempt(
 	}
 }
 
-// publishPreflight runs waitForReady ahead of publishBytes's retry loop and
-// translates the outcome into the same terminal-error shape as every other exit
-// path: a readyTimeout expiry logs the same WARN production always emitted for a
-// not-ready client and returns the raw errNotConnected; a ctx cancel or shutdown
-// is routed through publishAbort like every other abort. Split out of
-// publishBytes to keep its cyclomatic complexity within budget (gocyclo).
-func (c *AMQPClientImpl) publishPreflight(ctx context.Context, options publishOptions, startTime time.Time, span trace.Span) error {
-	err := c.waitForReady(ctx)
+// awaitReadyToPublish runs waitForReady for a publish and translates the outcome
+// into the same terminal-error shape as every other exit path: an expired wait is
+// logged and returns errNotConnected, a ctx cancel or shutdown is routed through
+// publishAbort. Both carry lastCause, which is nil until an attempt has failed.
+func (c *AMQPClientImpl) awaitReadyToPublish(
+	ctx context.Context, options publishOptions, startTime time.Time, span trace.Span, timeout time.Duration, lastCause error,
+) error {
+	err := c.waitForReady(ctx, timeout)
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, errNotConnected) {
-		c.log.Warn().
-			Str("exchange", options.Exchange).
-			Str("routing_key", options.RoutingKey).
-			Dur("ready_timeout", c.readyTimeout).
-			Msg("AMQP client still not ready after waiting, message not published")
-		observability.RecordErrorByType(span, errNotConnected)
-		return errNotConnected
+	if !errors.Is(err, errNotConnected) {
+		return c.publishAbort(ctx, options, startTime, span, err, lastCause)
 	}
-	return c.publishAbort(ctx, options, startTime, span, err, nil)
+	c.log.Warn().
+		Err(lastCause).
+		Str("exchange", options.Exchange).
+		Str("routing_key", options.RoutingKey).
+		Dur("ready_timeout", c.readyTimeout).
+		Msg("AMQP client not ready, message not published")
+	observability.RecordErrorByType(span, errNotConnected)
+	return wrapCause(errNotConnected, lastCause)
 }
 
 // readyWaitOutcome reports why pollUntilReady's bounded wait ended. Callers
@@ -902,27 +928,19 @@ func pollUntilReady(ctx context.Context, timeout, interval time.Duration, isRead
 	}
 }
 
-// waitForReady blocks publishBytes's pre-flight check until the client
-// becomes ready, the bounded readyTimeout elapses, the context is canceled, or
-// the client is shut down — whichever comes first. A readyTimeout <= 0 disables
-// the wait entirely (returns nil immediately without even checking IsReady),
-// reproducing the pre-#655 instant fail-fast for callers that opt out or for
-// struct-literal test clients that never set the field.
+// waitForReady blocks until the client becomes ready. It returns errNotConnected
+// once timeout elapses, which a non-positive one already has, and ctx.Err() or
+// errShutdown on cancellation or shutdown.
 //
 // Reuses the same readinessCheckInterval poll cadence (via pollUntilReady) as
 // Registry.DeclareInfrastructure so both "wait for ready" call sites share one
-// mental model. Returns errNotConnected (unwrapped) on timeout expiry — the
-// caller re-raises it as-is; ctx.Err() or errShutdown on cancellation/shutdown
-// — the caller wraps those through publishAbort like every other exit path.
-func (c *AMQPClientImpl) waitForReady(ctx context.Context) error {
-	if c.readyTimeout <= 0 {
-		return nil
-	}
+// mental model.
+func (c *AMQPClientImpl) waitForReady(ctx context.Context, timeout time.Duration) error {
 	if c.IsReady() {
 		return nil
 	}
 
-	switch pollUntilReady(ctx, c.readyTimeout, readinessCheckInterval, c.IsReady, c.done, nil) {
+	switch pollUntilReady(ctx, timeout, readinessCheckInterval, c.IsReady, c.done, nil) {
 	case readyWaitBecameReady:
 		return nil
 	case readyWaitCanceled:

@@ -695,7 +695,7 @@ type StreamsOffsetStoreConfig struct {
 //   - ReinitDelay: 2s (delay after a channel that failed to open)
 //   - ResendDelay: 5s (delay before retrying failed publishes)
 //   - ConnectionTimeout: 30s (per-publish broker ACK/NACK confirmation wait)
-//   - ReadyTimeout: 5s (pre-flight wait for a not-yet-ready client, before a publish begins)
+//   - ReadyTimeout: 5s (each wait a publish makes for a not-ready client)
 //   - MaxPublishAttempts: 5 (bounded publish retry attempts before giving up)
 //   - MaxDelay: 60s (cap of every reconnect backoff ladder)
 type ReconnectConfig struct {
@@ -723,9 +723,9 @@ type ReconnectConfig struct {
 	// not by this value. Default: 30s. Set higher for high-latency networks.
 	ConnectionTimeout time.Duration `koanf:"connectiontimeout" json:"connectiontimeout" yaml:"connectiontimeout" toml:"connectiontimeout" mapstructure:"connectiontimeout"`
 
-	// ReadyTimeout bounds how long a publish will wait, before entering the
-	// bounded retry loop, for a not-yet-ready client (cold start or
-	// mid-reconnect) to become ready. The wait does not consume a
+	// ReadyTimeout bounds each wait a publish makes for a not-ready client: before
+	// the bounded retry loop (cold start or mid-reconnect), and inside any attempt
+	// that finds the client between channels. The wait does not consume a
 	// MaxPublishAttempts slot. Default: 5s. Must be >= 0.
 	ReadyTimeout time.Duration `koanf:"readytimeout" json:"readytimeout" yaml:"readytimeout" toml:"readytimeout" mapstructure:"readytimeout"`
 
