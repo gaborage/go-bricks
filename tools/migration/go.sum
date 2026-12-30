@@ -12,8 +12,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/aws/aws-sdk-go-v2 v1.51.4 h1:GlwLeoRkWwnPuTeQtDUeU4czLjZVcvqamX1bNWpMWgM=
 github.com/aws/aws-sdk-go-v2 v1.51.4/go.mod h1:2gmK0xucibOai5nN6h1dtS9iQdD+c2qRDehFyBzDab0=
-github.com/aws/aws-sdk-go-v2/config v1.34.3 h1:K+c3C9B9iI58hB83GlvC2ZboPzkvtzpugy057DOoNT8=
-github.com/aws/aws-sdk-go-v2/config v1.34.3/go.mod h1:+jq38uz7DWPbfVGly4YYafdJATT9wECkM7mriASSlcg=
+github.com/aws/aws-sdk-go-v2/config v1.34.5 h1:gisB91wRfPp7dx6v8SDQSh3YJoEm5zRmzLdR9Xk9VgU=
+github.com/aws/aws-sdk-go-v2/config v1.34.5/go.mod h1:uvX4JdGDQa23wP/SHTStl4He0IZnP5NoJrffq/M5yOU=
 github.com/aws/aws-sdk-go-v2/credentials v1.22.5 h1:pGznbqQSqT/ftjPEnThppFtKjBWhkl1pc/ZhFVqvXBU=
 github.com/aws/aws-sdk-go-v2/credentials v1.22.5/go.mod h1:WB30gvz8eiutBxWcVxgWavarHT8E0BxZqq5BFqnDPVk=
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.19 h1:dqUe0h7rGUsOUtDDLo0txRM8M9OyO36lKTnYeJJsKHM=
@@ -28,8 +28,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.34 h1:1q/NSh
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.34/go.mod h1:KWYy6LIvkVp+AOnQX2Eq963oMwgbDIKXMtdyXrTz5xA=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.22 h1:dEb6dNUkIwRRwlfXxIom0djHV7lknFsMkuEzIZP64R8=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.22/go.mod h1:SZfQt8wjVPZNQ0P3t3paMzmpAsWcMYriUBlwLsNoayM=
-github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.3 h1:URIJgzk1Z9iCy2HK8XRpgB2WHyCwU+8OVH9YfN5Nbmo=
-github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.3/go.mod h1:u62lqFUVHX8Mg9EoYXvk193cgx5g7k1eRybFZ5n+bo0=
+github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.5 h1:9ALwVXcuIaz/wx71+EKdYS4aIITy33h4HUhSJLgZ8io=
+github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.5/go.mod h1:5r4Rde0LzLcUT/1AwtApkwWHW6gCfKX9/gMY98KMqiw=
 github.com/aws/aws-sdk-go-v2/service/signin v1.16.5 h1:jvlGAuZTgB14WtvxVQEA7TKR5bZUIxlOqTdXzedA2PY=
 github.com/aws/aws-sdk-go-v2/service/signin v1.16.5/go.mod h1:+5b0PxG3jhPY6kLj2f/ova8Fbbq18aSZrzgWlKZaqAY=
 github.com/aws/aws-sdk-go-v2/service/sso v1.41.5 h1:m93rIaSWfT3zNhjYUbiwEF5OZdxvmNpz1AZ4qO5CjT0=

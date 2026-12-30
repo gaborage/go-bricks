@@ -6,8 +6,8 @@ toolchain go1.27.5
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.51.4
-	github.com/aws/aws-sdk-go-v2/config v1.34.3
-	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.3
+	github.com/aws/aws-sdk-go-v2/config v1.34.5
+	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.5
 	github.com/gaborage/go-bricks v0.77.0
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/knadh/koanf/parsers/yaml v1.1.1
