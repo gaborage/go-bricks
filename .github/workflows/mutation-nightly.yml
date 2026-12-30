@@ -34,7 +34,12 @@ jobs:
         # the runner context is unavailable in a job-level env.
         env:
           TMPDIR: ${{ runner.temp }}
-        run: make mutate-baseline || echo "::warning::gremlins exited non-zero (advisory job)"
+        # A mutant can turn a loop into one that allocates without end. The limit
+        # (KiB of address space per process) ends that test binary before the 16 GB
+        # runner runs out of memory and takes the whole report with it.
+        run: |
+          ulimit -v 6291456
+          make mutate-baseline || echo "::warning::gremlins exited non-zero (advisory job)"
 
       - name: Disk headroom after the baseline
         if: always()
