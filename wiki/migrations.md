@@ -20078,7 +20078,8 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
     returns is sealed.
   - Plaintext: an ordinary request gets the handler's own status and a `Content-Type` other than
     `application/jose`. Check the status too: a route that is still protected answers such a request
-    with a plaintext 415. For a route that answers 204 or 304, the status alone is enough.
+    with a plaintext 415 and the code `JOSE_PLAINTEXT_REJECTED`, so if you assert on an error, check
+    its code as well. For a route that answers 204 or 304, the status alone is enough.
 - ref: [ADR-207](adr_207_jose_tag_inside_result_wrappers.md) · [jose.md](jose.md) ·
   `server/jose.go` (`scanResponseJOSE`) · related to [C75.14]
 
