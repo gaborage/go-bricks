@@ -20078,10 +20078,10 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   - Protected: a sealed request gets the handler's own status and `Content-Type: application/jose`,
     and the body, opened with the caller's keys, holds the expected payload. A route that answers
     204 or 304 has no body to seal: also assert that an error the handler returns is sealed.
-  - Plaintext: an ordinary request gets the handler's own status and a `Content-Type` other than
-    `application/jose`. Check the status too: a route that is still protected answers such a request
-    with a plaintext 415 and the code `JOSE_PLAINTEXT_REJECTED`, so if you assert on an error, check
-    its code as well. For a route that answers 204 or 304, the status alone is enough.
+  - Plaintext: an ordinary request, one the handler answers with a status other than 415, gets that
+    status and a `Content-Type` other than `application/jose`. Assert the status: a route that is
+    still protected answers such a request with a plaintext 415 (`JOSE_PLAINTEXT_REJECTED`) before
+    the handler runs. For a route that answers 204 or 304, the status alone is enough.
 - ref: [ADR-207](adr_207_jose_tag_inside_result_wrappers.md) · [jose.md](jose.md) ·
   `server/jose.go` (`scanResponseJOSE`) · related to [C75.14]
 
