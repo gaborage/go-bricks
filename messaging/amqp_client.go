@@ -864,11 +864,8 @@ func (c *AMQPClientImpl) awaitReadyToPublish(
 	if !errors.Is(err, errNotConnected) {
 		return c.publishAbort(ctx, options, startTime, span, err, lastCause)
 	}
-	event := c.log.Warn()
-	if lastCause != nil {
-		event = event.Err(lastCause)
-	}
-	event.
+	c.log.Warn().
+		Err(lastCause).
 		Str("exchange", options.Exchange).
 		Str("routing_key", options.RoutingKey).
 		Dur("ready_timeout", c.readyTimeout).
@@ -932,16 +929,13 @@ func pollUntilReady(ctx context.Context, timeout, interval time.Duration, isRead
 }
 
 // waitForReady blocks until the client becomes ready. It returns errNotConnected
-// once timeout elapses, at once for a non-positive one, and ctx.Err() or
+// once timeout elapses, which a non-positive one already has, and ctx.Err() or
 // errShutdown on cancellation or shutdown.
 //
 // Reuses the same readinessCheckInterval poll cadence (via pollUntilReady) as
 // Registry.DeclareInfrastructure so both "wait for ready" call sites share one
 // mental model.
 func (c *AMQPClientImpl) waitForReady(ctx context.Context, timeout time.Duration) error {
-	if timeout <= 0 {
-		return errNotConnected
-	}
 	if c.IsReady() {
 		return nil
 	}

@@ -2,6 +2,7 @@ package messaging
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -74,6 +75,8 @@ func TestPublishRetryReadyWaitIsBounded(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ch := &fakeChannel{publishFailuresRemaining: 1}
 				c := newRetryReadyClient(t, ch)
+				log := newRecordingLogger()
+				c.log = log
 				if tc.configure != nil {
 					tc.configure(c)
 				}
@@ -97,6 +100,10 @@ func TestPublishRetryReadyWaitIsBounded(t *testing.T) {
 				require.ErrorIs(t, err, tc.want)
 				require.ErrorIs(t, err, errFakePublishTransient, "the failed attempt's cause must survive")
 				assert.Equal(t, tc.elapsed, time.Since(start))
+				if errors.Is(tc.want, ErrNotConnected) {
+					line := log.Line(t, "AMQP client not ready, message not published")
+					assert.Equal(t, []string{errFakePublishTransient.Error()}, line.Values("error"))
+				}
 				assert.Len(t, ch.publishedMessages(), 1)
 			})
 		})
