@@ -20049,13 +20049,15 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   When a hit in either search declares another type, by embedding, alias or definition
   (`type Response struct { server.Result[Token] }`), search for that type's name too, until no new
   type appears, so that the handlers returning it are found. Keep each typed handler whose wrapper
-  payload is one of the tagged types, then read its request type. Neither search reaches a type
-  declared in another module. For a payload type or a handler's response type that comes from one,
-  open its source, in the directory `go list -f '{{.Dir}}' <package>` prints: read the payload
-  type's tags, and check whether the response type embeds `server.Result` or
-  `server.ResultWithMeta` around a tagged type.
+  payload is one of the tagged types, then read its request type.
+
+  The searches read only this module, so they miss a handler whose response or payload type is
+  declared in a dependency. The check that misses nothing is the upgrade itself: on a branch with the
+  new version, boot the service with every module enabled, or run a test that registers every
+  module's routes. Registration panics at the first affected route and names it, so fix that route
+  and repeat until none panics.
 - gate: match = a kept handler's request type carries no `jose:` tag, or its payload type carries a
-  request's. no-match = neither holds, or no handler wraps a tagged type.
+  request's, or registration panics on the new version. no-match = registration completes there.
 - scope: routes registered with the typed doors (`server.POST`, …) whose response type is
   `Result[R]` or `ResultWithMeta[R]`, a pointer to either, or a struct embedding either.
   **Unchanged**: a handler that returns the tagged type itself, a result type whose own field
@@ -20073,9 +20075,9 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   - Plaintext: tag neither side. Return a payload type with no tag, and if the request type carries
     one, take a request type with no tag too. `WithRawResponse()` can stay.
 - verify: boot the service, then assert in a test, per route:
-  - Protected: a sealed request gets the handler's own status and `Content-Type: application/jose`.
-    A route that answers 204 or 304 has no body to seal: also assert that an error the handler
-    returns is sealed.
+  - Protected: a sealed request gets the handler's own status and `Content-Type: application/jose`,
+    and the body, opened with the caller's keys, holds the expected payload. A route that answers
+    204 or 304 has no body to seal: also assert that an error the handler returns is sealed.
   - Plaintext: an ordinary request gets the handler's own status and a `Content-Type` other than
     `application/jose`. Check the status too: a route that is still protected answers such a request
     with a plaintext 415 and the code `JOSE_PLAINTEXT_REJECTED`, so if you assert on an error, check
