@@ -1690,8 +1690,9 @@ func (r ResultWithMeta[R]) ResultMeta() (status int, headers http.Header, data a
 // payloadType reports R, as Result's does.
 func (*ResultWithMeta[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
 
-// carriesEnvelope marks ResultWithMeta as envelopeWrapper.
-func (*ResultWithMeta[R]) carriesEnvelope() {}
+func (*ResultWithMeta[R]) carriesEnvelope() {
+	// Empty: only its presence matters, as the mark of an envelopeWrapper.
+}
 
 // resultWrapper is Result, ResultWithMeta and any type that embeds one. It is promoted wherever
 // ResultMeta is.
