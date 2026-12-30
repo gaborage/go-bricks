@@ -943,7 +943,7 @@ cross-field validators like the outbox `publishtimeout` guards read these effect
 | `reconnect.reinitdelay` | 2s | Delay after a channel that failed to open; one that opened and then closed is replaced at once, or paced by `reconnect.delay` on the registry's client |
 | `reconnect.resenddelay` | 5s | Delay before resending failed messages |
 | `reconnect.connectiontimeout` | 30s | Per-publish broker confirmation (ACK/NACK) timeout |
-| `reconnect.readytimeout` | 5s | Bounded pre-flight wait for a not-yet-ready client before a publish begins (see below) |
+| `reconnect.readytimeout` | 5s | Bound on each wait a publish makes for a not-ready client: before it begins, and in any attempt that finds the client between channels (see below) |
 | `reconnect.maxpublishattempts` | 5 | Max publish attempts before returning `ErrPublishRetriesExhausted` (see below) |
 | `reconnect.maxdelay` | 60s | Cap of every backoff ladder: dial failures, and connections, or the registry client's channels, that close within `reconnect.delay` of opening |
 | `messaging.publishtimeout` | unset (unbounded) | Aggregate bound on one whole publish — pre-flight plus the entire retry loop (see below). Spelled in full because it is the one key here that is NOT under `reconnect.` |
@@ -998,7 +998,8 @@ The worst-case wall clock of one call **at default backoff settings** is
 **155s ceiling**). The confirmation-timeout path applies no extra backoff, so that product is
 the timeout-path ceiling, not a mixed-mode estimate. A warm client skips the readiness
 pre-flight (~0), so `5 × 30s = 150s`; a cold or mid-reconnect client can also burn the
-full 5s `readytimeout`.
+full 5s `readytimeout`. A client that loses its channel again during the call can add up to
+one more `readytimeout` to each attempt that finds it not ready.
 
 A publish-error retry waits `reconnect.resenddelay` (default 5s) between attempts —
 up to `maxpublishattempts - 1` waits. At defaults that is 20s and does not outrun the
@@ -1093,17 +1094,13 @@ is the *consume* side's rule, for a different reason (ADR-070) — and `Declarat
 applies the same bound at startup so an over-long declared name never reaches a publish.
 
 > `messaging.ErrNotConnected` is **not** one of the wrapped causes above — it is returned directly
-> (unwrapped), most commonly by the readiness pre-flight described below, timing out after waiting
-> up to `reconnect.readytimeout`. That case means "still not ready after the bounded wait," not
-> "not connected right now." The retry loop's own per-attempt readiness check — which pre-dates the
-> pre-flight and still runs on every iteration — can also raise it immediately, with no wait, if the
-> client drops connectivity again between two retry attempts (e.g. a broker blip during a NACK
-> backoff).
+> by the [readiness wait](#cold-client-readiness-pre-flight-reconnectreadytimeout) below, and means
+> "still not ready after the bounded wait," not "not connected right now." It is unwrapped until an
+> attempt has failed, and wraps that attempt's cause afterwards.
 
 Cancel / shutdown / deadline returns are also wrapped with the last cause, so a deadline that
 fires after a NACK still reports `ErrPublishNacked` — **match with `errors.Is`, not `==`**
-(use `errors.Is` for the raw `ErrNotConnected` sentinel too: it works on unwrapped errors, and
-it keeps working if a future version ever wraps it).
+(`ErrNotConnected` included).
 Between NACK or return retries the client waits a small cancelable `nackBackoff` (100ms) rather than
 busy-spinning. These causes are informational for logging/observability; the outbox relay treats
 **every** publish failure as a recoverable *connectivity* failure that retries and never parks —
@@ -1138,6 +1135,11 @@ retry loop described above. The wait polls every 100ms (the same cadence
   starts.
 - If the context is canceled/deadlined, or the client is shutting down, while waiting, the
   pre-flight returns that error (`ctx.Err()` / `messaging.ErrShutdown`) instead.
+
+An attempt inside the retry loop that finds the client between channels, for example while a closed
+channel is being replaced, waits the same way before it publishes. Each attempt has one such wait
+of up to `reconnect.readytimeout`, and it does not consume another attempt. When it expires, the
+publish ends with `messaging.ErrNotConnected`.
 
 There is no circuit breaker or single-flight coalescing at the client level: during a sustained
 broker outage, every publish independently waits up to `min(readytimeout, ctx deadline)` before

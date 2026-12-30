@@ -4603,6 +4603,7 @@ func TestAMQPClientInFlightPublishRidesOutThePacedReopen(t *testing.T) {
 		h, _ := newReopenHarness(t, first, second)
 		defer h.stop()
 		h.c.connectionTimeout = defaultConnectionTimeout
+		h.c.readyTimeout = reopenMaxDelay
 
 		result := make(chan error, 1)
 		go func() {
