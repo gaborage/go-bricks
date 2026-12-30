@@ -3583,6 +3583,18 @@ argument, and surfaces wherever the filter is nested. See [migrations.md](migrat
 
 **Key Benefits:** raw text that went missing is a build error, not a wider statement.
 
+### [ADR-207: The JOSE Scan Reads the Tag Inside a Result Wrapper](adr_207_jose_tag_inside_result_wrappers.md)
+
+**Date:** 2026-12-30 | **Status:** Accepted | **Breaking:** an untagged request whose handler returns `Result[R]` or `ResultWithMeta[R]` over a tagged `R` is refused at startup
+
+The registration scan looked for the response's `jose:` tag on the return type itself, so a tag on
+the payload of `Result[R]` or `ResultWithMeta[R]` went unseen: a properly tagged route panicked as
+asymmetric, and one with an untagged request started and answered plaintext. The scan now reads the
+payload type when the return type declares no tag. See [migrations.md](migrations.md) `[C78.1]`.
+
+**Key Benefits:** a JOSE route can set a status, headers or envelope `meta`, and a tagged payload
+inside either wrapper no longer goes out in plaintext.
+
 ---
 
 ### [ADR-106: The Dead-Letter Helper Declares Quorum Queues on Both Sides](adr_106_dlq_helper_declares_quorum_queues.md)
@@ -4444,7 +4456,7 @@ every client back at once, and a module's session is tested as two plain functio
 
 ### Numbering Policy
 
-ADR numbers (ADR-001 through ADR-206) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
+ADR numbers (ADR-001 through ADR-207) reflect **decision/adoption sequence**, not strict chronological order. The authoritative timeline for each decision is the date in its individual ADR header (e.g., ADR-008 is dated 2025-01-10 while ADR-011 is dated 2025-11-09). When reviewing historical chronology, sort by the dates in the ADR index rather than by number. For example, [ADR-011](adr_011_redis_cache.md) introduced the `ModuleDeps` Cache extension — a breaking API change — and its number simply indicates it was the eleventh decision adopted, not that it followed ADR-010 temporally.
 
 ## Writing New ADRs
 

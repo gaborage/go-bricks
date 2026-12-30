@@ -1622,6 +1622,9 @@ func (r Result[R]) ResultMeta() (status int, headers http.Header, data any) {
 	return r.Status, r.Headers, r.Data
 }
 
+// payloadType reports R, for resultPayloadType.
+func (*Result[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
+
 // NewResult is a convenience constructor for Result.
 func NewResult[R any](status int, data R) Result[R] {
 	return Result[R]{
@@ -1682,6 +1685,77 @@ func (r ResultWithMeta[R]) ResultEnvelope() (status int, headers http.Header, da
 // — handlers wanting envelope-meta semantics must reach a ResultEnvelopeProvider-aware writer.
 func (r ResultWithMeta[R]) ResultMeta() (status int, headers http.Header, data any) {
 	return r.Status, r.Headers, r.Data
+}
+
+// payloadType reports R, as Result's does.
+func (*ResultWithMeta[R]) payloadType() reflect.Type { return reflect.TypeFor[R]() }
+
+func (*ResultWithMeta[R]) carriesEnvelope() {
+	// Empty: only its presence matters, as the mark of an envelopeWrapper.
+}
+
+// resultWrapper is Result, ResultWithMeta and any type that embeds one. It is promoted wherever
+// ResultMeta is.
+type resultWrapper interface{ payloadType() reflect.Type }
+
+// envelopeWrapper is ResultWithMeta and any type that embeds one. It is promoted wherever
+// ResultEnvelope is.
+type envelopeWrapper interface{ carriesEnvelope() }
+
+// resultPayloadType returns the payload type of the Result or ResultWithMeta that t is, points to
+// or embeds, and nil for any other type. Of several embedded wrappers it reads the one whose data
+// readHandlerResult takes, so it asks for the envelope first, as that function does.
+func resultPayloadType(t reflect.Type) reflect.Type {
+	for _, marker := range []reflect.Type{reflect.TypeFor[envelopeWrapper](), reflect.TypeFor[resultWrapper]()} {
+		if !promotes(t, marker) {
+			continue
+		}
+		if wrapper, ok := reflect.New(promotedFrom(t, marker)).Interface().(resultWrapper); ok {
+			return wrapper.payloadType()
+		}
+	}
+	return nil
+}
+
+// promotedFrom returns the wrapper t promotes marker from: the shallowest one, or t itself. A
+// promoted method panics when its wrapper sits behind a nil embedded pointer, so callers need the
+// wrapper's own type. t must promote marker.
+func promotedFrom(t, marker reflect.Type) reflect.Type {
+	level := []reflect.Type{t}
+	for {
+		var next []reflect.Type
+		for _, typ := range level {
+			embedded := embeddedPromoting(typ, marker)
+			if len(embedded) == 0 {
+				return pointee(typ)
+			}
+			next = append(next, embedded...)
+		}
+		level = next
+	}
+}
+
+// embeddedPromoting returns the types of t's embedded fields that promote marker.
+func embeddedPromoting(t, marker reflect.Type) []reflect.Type {
+	var found []reflect.Type
+	for field := range pointee(t).Fields() {
+		if field.Anonymous && promotes(field.Type, marker) {
+			found = append(found, field.Type)
+		}
+	}
+	return found
+}
+
+func promotes(t, marker reflect.Type) bool {
+	return t != nil && reflect.PointerTo(pointee(t)).Implements(marker)
+}
+
+// pointee returns the type t points to, or t itself when it is not a pointer.
+func pointee(t reflect.Type) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		return t.Elem()
+	}
+	return t
 }
 
 // NewResultWithMeta is a convenience constructor for ResultWithMeta.
