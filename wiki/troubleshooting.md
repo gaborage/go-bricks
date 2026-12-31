@@ -391,7 +391,7 @@ observability:
 
 ### Windows: `exception dispatched below goroutine stack bottom`
 
-`framework-test (windows-latest)` dies in the Go runtime, with no test name in the log:
+A `framework-test (windows-latest, …)` leg dies in the Go runtime, with no test name in the log:
 
 ```text
 fatal error: exception dispatched below goroutine stack bottom

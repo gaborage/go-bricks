@@ -1,4 +1,4 @@
-.PHONY: all help build test test-integration integration-leg test-all test-alloc test-coverage test-coverage-integration test-coverage-combined coverage-report lint lint-md fmt update clean check check-tags lint-race docker-check vuln sec install-gosec verify-mod mutate mutate-baseline release release-cli
+.PHONY: all help build test test-integration unit-leg integration-leg test-all test-alloc test-coverage test-coverage-integration test-coverage-combined coverage-report lint lint-md fmt update clean check check-tags lint-race docker-check vuln sec install-gosec verify-mod mutate mutate-baseline release release-cli
 # verify-mod mutates go.mod/go.sum/go.work.sum via `go mod tidy` — under `make
 # -j check` that would race lint/test reading the same module files. Force
 # check's prerequisites to run serially regardless of -j.
@@ -97,40 +97,57 @@ test-integration: docker-check ## Run integration tests (requires Docker)
 	@echo "Running integration tests with testcontainers..."
 	go test -v -race -count=1 -tags=integration $(INTEGRATION_PKGS)
 
-# ci-v2.yml's framework-integration-test legs. INTEGRATION_LEGS names the legs
-# that run a fixed package group, each listed in INTEGRATION_LEG_<name> in the
-# order go test starts them; leg rest runs every other integration package, so
-# a new package lands there. Moving a package between legs is an edit here;
-# adding or renaming a leg also edits the workflow's matrix.leg list, which must
-# keep two or more legs (download-artifact extracts a lone pattern match flat,
-# failing SonarCloud's proof; the Flyway save assumes leg db holds ./migration).
-# SonarCloud then proves each package ran in exactly one leg.
-INTEGRATION_LEGS := db
-INTEGRATION_LEG_db := ./migration ./messaging ./database/oracle ./inbox ./outbox ./database ./migration/provisioning ./database/postgresql ./database/internal/builder
+# ci-v2.yml splits each suite over machines. <SUITE>_LEGS names the legs that run
+# a fixed package group, each listed in <SUITE>_LEG_<name> in the order go test
+# starts them, slowest first; leg rest runs every other package, so a new package
+# lands there. Moving a package between legs is an edit here; adding or renaming a
+# leg also edits the workflow's matrix.leg lists, which must keep two or more legs
+# (download-artifact extracts a lone pattern match flat, failing SonarCloud's
+# proof; the workflow installs Flyway only in leg migration, for
+# ./migration, and pre-pulls each leg's container images by leg name). SonarCloud then
+# proves each package ran in exactly one leg. The Oracle-bound packages stay spread
+# over legs migration and messaging: each boots its own container, and too many
+# booting at once overrun the 120s startup wait.
+HEAVY_PKGS := ./scripts/mutatediff ./auth ./config ./httpclient ./server ./observability ./websocket ./cmd/open-event ./jose ./scheduler
+UNIT_LEGS := heavy
+UNIT_LEG_heavy := ./messaging $(HEAVY_PKGS)
+INTEGRATION_LEGS := migration messaging heavy
+INTEGRATION_LEG_migration := ./migration ./inbox ./migration/provisioning ./database ./database/internal/builder
+INTEGRATION_LEG_messaging := ./messaging ./outbox ./database/oracle ./database/postgresql
+INTEGRATION_LEG_heavy := $(HEAVY_PKGS)
 
-# Prints LEG's import paths, a named leg's in listed order. Fails on a group
-# named rest, a go list error, an unknown LEG, a directory that is not exactly
-# one integration package of ./... or is listed in two legs, or an empty leg.
-integration-leg: ## Print one CI integration leg's import paths (LEG=rest or an INTEGRATION_LEGS name)
-	@$(if $(filter rest,$(INTEGRATION_LEGS)),$(error integration-leg: rest cannot be an INTEGRATION_LEGS name))
-	@all="$$(go list -e -tags=integration ./...)" && [ -n "$$all" ] \
-		|| { echo "integration-leg: go list -e -tags=integration ./... failed or found nothing" >&2; exit 1; }; \
-	case " rest $(strip $(INTEGRATION_LEGS)) " in *" $(LEG) "*) ;; *) \
-		echo "integration-leg: unknown LEG '$(LEG)': rest or an INTEGRATION_LEGS name" >&2; exit 1;; esac; \
-	own=; out=; for e in $(foreach l,$(INTEGRATION_LEGS),$(addprefix $(l):,$(INTEGRATION_LEG_$(l)))); do \
+# Prints LEG's import paths, a named leg's in listed order. $(1) is the suite's
+# variable prefix, $(2) its go list flags. Fails on a group named rest, a go list
+# error, an unknown LEG, a directory that is not exactly one package of ./... or
+# is listed in two legs, or an empty leg.
+define print-leg
+	@$(if $(filter rest,$($(1)_LEGS)),$(error $@: rest cannot be a $(1)_LEGS name))
+	@all="$$(go list -e $(2) ./...)" && [ -n "$$all" ] \
+		|| { echo "$@: go list -e $(2) ./... failed or found nothing" >&2; exit 1; }; \
+	case " rest $(strip $($(1)_LEGS)) " in *" $(LEG) "*) ;; *) \
+		echo "$@: unknown LEG '$(LEG)': rest or a $(1)_LEGS name" >&2; exit 1;; esac; \
+	mod="$$(GOWORK=off go list -m)" || exit 1; \
+	own=; out=; for e in $(foreach l,$($(1)_LEGS),$(addprefix $(l):,$($(1)_LEG_$(l)))); do \
 		l="$${e%%:*}"; p="$${e#*:}"; \
-		ip="$$(go list -e -tags=integration "$$p")" || exit 1; \
+		ip="$$mod/$${p#./}"; \
 		[ "$$(printf '%s\n' "$$all" | grep -cxF -- "$$ip")" = 1 ] \
-			|| { echo "integration-leg: $$p is not exactly one integration package of ./..." >&2; exit 1; }; \
-		case "$$own " in *" $$ip "*) echo "integration-leg: $$p is listed twice across the legs" >&2; exit 1;; esac; \
+			|| { echo "$@: $$p is not exactly one package of ./..." >&2; exit 1; }; \
+		case "$$own " in *" $$ip "*) echo "$@: $$p is listed twice across the legs" >&2; exit 1;; esac; \
 		own="$$own $$ip"; \
 		if [ "$$l" = "$(LEG)" ]; then out="$$out $$ip"; fi; \
 	done; \
 	if [ "$(LEG)" = rest ]; then \
 		out="$$(printf '%s\n' "$$all" | awk -v own="$$own" 'BEGIN { n = split(own, o, " "); for (i = 1; i <= n; i++) skip[o[i]] } !($$0 in skip)')"; \
 	fi; \
-	[ -n "$$out" ] || { echo "integration-leg: leg $(LEG) is empty" >&2; exit 1; }; \
+	[ -n "$$out" ] || { echo "$@: leg $(LEG) is empty" >&2; exit 1; }; \
 	printf '%s\n' $$out
+endef
+
+unit-leg: ## Print one CI unit-test leg's import paths (LEG=rest or a UNIT_LEGS name)
+	$(call print-leg,UNIT,)
+
+integration-leg: ## Print one CI integration leg's import paths (LEG=rest or an INTEGRATION_LEGS name)
+	$(call print-leg,INTEGRATION,-tags=integration)
 
 test-all: test test-integration ## Run all tests (unit + integration)
 
