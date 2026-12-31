@@ -1161,6 +1161,8 @@ func clearEnvironmentVariables() {
 		"SERVER_TIMEOUT_IDLE", "SERVER_TIMEOUT_MIDDLEWARE", "SERVER_TIMEOUT_SHUTDOWN",
 		"SERVER_PATH_BASE", "SERVER_PATH_HEALTH", "SERVER_PATH_READY", "SERVER_GZIP_MINLENGTH",
 		"SERVER_BODYLIMIT", "SERVER_RESPONSETIME_ENABLED",
+		// ADR-208: the slow query switch, and two retired keys that fail Load when delivered.
+		"DATABASE_QUERY_SLOW_ENABLED", "APP_NAMESPACE", "LOG_OUTPUT_FILE",
 		// ADR-120: the probe listener is opt-in, and a delivered-empty host fails Load.
 		"SERVER_PROBES_PORT", "SERVER_PROBES_HOST",
 		// The sys listener is opt-in, and its host refuses anything but a loopback literal.

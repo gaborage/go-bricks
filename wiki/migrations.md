@@ -20116,7 +20116,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
   ```bash
   # the environment variables, in any file that sets one
-  git grep -nE '(^|[^A-Za-z0-9_])(APP_NAMESPACE|LOG_OUTPUT_FILE)([^A-Za-z0-9_]|$)'
+  git grep -niE '(^|[^A-Za-z0-9_])(APP_NAMESPACE|LOG_OUTPUT_FILE)([^A-Za-z0-9_]|$)'
   # the YAML keys: keep a namespace directly under app, and a file directly under log.output
   git grep -nE '^[[:space:]]+(namespace|file)[[:space:]]*:' -- '*.yaml' '*.yml'
   # the removed fields
@@ -20124,7 +20124,7 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   ```
 
   Check the deployed environment too: a chart, a secret or the platform can set either variable
-  outside this repository.
+  outside this repository, and the loader reads their names in any letter case.
 - gate: match = a config layer or the process environment delivers either key, with any value, an
   empty one included, or Go code names `AppConfig.Namespace` or `OutputConfig.File`. no-match =
   neither.
@@ -20147,14 +20147,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - detect:
 
   ```bash
-  git grep -nE 'QUERY_SLOW_ENABLED'
+  git grep -niE 'QUERY_SLOW_ENABLED'
   # keep an enabled directly under query.slow
   git grep -nE -A3 '^[[:space:]]+slow[[:space:]]*:' -- '*.yaml' '*.yml'
   git grep -nE 'Slow\.Enabled|SlowQueryConfig\{' -- '*.go'
   ```
 
   Read the per-tenant database documents of a secret store too: `query.slow.enabled` in one is the
-  same setting.
+  same setting. In a deployed environment, look for the variable in any letter case.
 - gate: match = the key is `false` for any database (`database`, `databases.<name>`,
   `multitenant.tenants.<id>.database`, a tenant secret), or Go code reads or assigns
   `SlowQueryConfig.Enabled`. no-match = the key is absent or `true` everywhere and no code names the
