@@ -55,16 +55,44 @@ func TestNewSettingsIgnoresNonPositiveOverrides(t *testing.T) {
 	}
 }
 
+// TestNewSettingsSlowQueryEnabled pins the tri-state (ADR-208): only an explicit false turns
+// the slow query WARN off, so a section that omits the key and a zero config both keep it.
+func TestNewSettingsSlowQueryEnabled(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *config.DatabaseConfig
+		want bool
+	}{
+		{name: "nil_config", want: true},
+		{name: "absent", cfg: slowQueryConfig(nil), want: true},
+		{name: "explicit_true", cfg: slowQueryConfig(new(true)), want: true},
+		{name: "explicit_false", cfg: slowQueryConfig(new(false)), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			settings := NewSettings(tt.cfg)
+
+			if got := settings.isSlow(DefaultSlowQueryThreshold + time.Nanosecond); got != tt.want {
+				t.Fatalf("isSlow above the threshold = %v, want %v", got, tt.want)
+			}
+			if settings.isSlow(DefaultSlowQueryThreshold) {
+				t.Fatal("isSlow at the threshold = true, want false")
+			}
+		})
+	}
+}
+
+func slowQueryConfig(enabled *bool) *config.DatabaseConfig {
+	return &config.DatabaseConfig{Query: config.QueryConfig{Slow: config.SlowQueryConfig{Enabled: enabled}}}
+}
+
 func TestSettingsAccessorsReturnStoredValues(t *testing.T) {
 	settings := Settings{
-		slowQueryThreshold: 7 * time.Second,
 		maxQueryLength:     42,
 		logQueryParameters: true,
 	}
 
-	if settings.SlowQueryThreshold() != 7*time.Second {
-		t.Fatalf("unexpected SlowQueryThreshold value: %v", settings.SlowQueryThreshold())
-	}
 	if settings.MaxQueryLength() != 42 {
 		t.Fatalf("unexpected MaxQueryLength value: %d", settings.MaxQueryLength())
 	}

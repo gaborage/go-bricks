@@ -470,7 +470,7 @@ func TestTrackDBOperationSlowQueryThreshold(t *testing.T) {
 	ctx := context.Background()
 	settings := tracking.NewSettings(&config.DatabaseConfig{Query: config.QueryConfig{Slow: config.SlowQueryConfig{Threshold: tracking.DefaultSlowQueryThreshold}}})
 
-	slowStart := time.Now().Add(-settings.SlowQueryThreshold() - 10*time.Millisecond)
+	slowStart := time.Now().Add(-tracking.DefaultSlowQueryThreshold - 10*time.Millisecond)
 
 	assert.NotPanics(t, func() {
 		tc := &tracking.Context{Logger: log, Vendor: "postgresql", Settings: settings}

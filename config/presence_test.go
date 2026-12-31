@@ -23,8 +23,8 @@ func TestPresenceRecordsWhatTheLayersDelivered(t *testing.T) {
 	}{
 		{
 			name:          "base_yaml_key_is_delivered",
-			files:         map[string]string{testConfigFileYAML: "app:\n  namespace: from-base\n"},
-			wantDelivered: []string{"app.namespace"},
+			files:         map[string]string{testConfigFileYAML: "app:\n  version: from-base\n"},
+			wantDelivered: []string{"app.version"},
 		},
 		{
 			name: "overlay_only_key_is_delivered",

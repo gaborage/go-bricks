@@ -43,8 +43,8 @@ func normalize(cfg *Config) error {
 		return err
 	}
 
-	// A retired key is refused on presence alone, before the messaging normalizer, which
-	// cannot see the koanf tree (ADR-153).
+	// A retired key is refused on presence alone, before the section normalizers, which
+	// cannot see the koanf tree (ADR-153, ADR-208).
 	if err := validateNoRetiredKeys(cfg); err != nil {
 		return err
 	}
