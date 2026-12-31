@@ -40,7 +40,6 @@ func TestLoadWithDefaults(t *testing.T) {
 	assert.False(t, cfg.App.Debug)
 	assert.Equal(t, 100, cfg.App.Rate.Limit)
 	assert.Equal(t, 200, cfg.App.Rate.Burst)
-	assert.Equal(t, "default", cfg.App.Namespace)
 
 	assert.Equal(t, serverHost, cfg.Server.Host)
 	assert.Equal(t, 8080, cfg.Server.Port)
@@ -69,7 +68,6 @@ func TestLoadWithDefaults(t *testing.T) {
 	assert.Equal(t, "info", cfg.Log.Level)
 	assert.False(t, cfg.Log.Pretty)
 	assert.Equal(t, "auto", cfg.Log.Output.Format)
-	assert.Empty(t, cfg.Log.Output.File)
 }
 
 func TestLoadWithEnvironmentVariables(t *testing.T) {
@@ -311,6 +309,32 @@ func TestLoadExplicitBoolEnvUnchanged(t *testing.T) {
 		require.NotNil(t, cfg.Database.Pool.KeepAlive.Enabled)
 		assert.False(t, cfg.Database.Pool.KeepAlive.IsEnabled())
 	})
+}
+
+// TestLoadSlowQueryEnabled pins ADR-208: database.query.slow.enabled reads as on when the key
+// is absent, and an explicit false reaches the decoded section from either layer.
+func TestLoadSlowQueryEnabled(t *testing.T) {
+	const slowOffYAML = keepAliveFixtureYAML + "  query:\n    slow:\n      enabled: false\n"
+	tests := []struct {
+		name string
+		yaml string
+		env  map[string]string
+		want bool
+	}{
+		{name: "absent", yaml: keepAliveFixtureYAML, want: true},
+		{name: "yaml_false", yaml: slowOffYAML, want: false},
+		{name: "env_false", yaml: keepAliveFixtureYAML, env: map[string]string{"DATABASE_QUERY_SLOW_ENABLED": "false"}, want: false},
+		{name: "env_true_over_yaml_false", yaml: slowOffYAML, env: map[string]string{"DATABASE_QUERY_SLOW_ENABLED": "true"}, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadDeliveredEmptyFixture(t, tt.yaml, tt.env)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Database.Query.Slow.IsEnabled())
+		})
+	}
 }
 
 // TestLoadEmptyBoolYAMLStringRejected covers the same rule arriving through YAML: an
@@ -645,7 +669,6 @@ func TestLoadDefaultsInternalFunction(t *testing.T) {
 	assert.Equal(t, "info", k.String("log.level"))
 	assert.False(t, k.Bool("log.pretty"))
 	assert.Equal(t, "auto", k.String("log.output.format"))
-	assert.Empty(t, k.String("log.output.file"))
 
 	// KeyStore symmetric-secret floor defaults to 32 bytes.
 	assert.Equal(t, DefaultKeyStoreSecretMinLength, k.Int("keystore.secretminlength"))
@@ -1133,7 +1156,7 @@ func TestEnvNestedScalarCollisionDroppedThroughLoad(t *testing.T) {
 func clearEnvironmentVariables() {
 	envVars := []string{
 		"DEBUG", // Clear system DEBUG variable that can conflict with our debug config
-		"APP_NAME", "APP_VERSION", "APP_ENV", "APP_DEBUG", "APP_RATE_LIMIT", "APP_RATE_BURST", "APP_NAMESPACE",
+		"APP_NAME", "APP_VERSION", "APP_ENV", "APP_DEBUG", "APP_RATE_LIMIT", "APP_RATE_BURST",
 		"SERVER_HOST", "SERVER_PORT", "SERVER_TIMEOUT_READ", "SERVER_TIMEOUT_WRITE",
 		"SERVER_TIMEOUT_IDLE", "SERVER_TIMEOUT_MIDDLEWARE", "SERVER_TIMEOUT_SHUTDOWN",
 		"SERVER_PATH_BASE", "SERVER_PATH_HEALTH", "SERVER_PATH_READY", "SERVER_GZIP_MINLENGTH",
@@ -1147,9 +1170,10 @@ func clearEnvironmentVariables() {
 		testDatabaseMaxConns, "DATABASE_POOL_IDLE_CONNECTIONS",
 		"DATABASE_POOL_LIFETIME_MAX", "DATABASE_POOL_IDLE_TIME",
 		"DATABASE_ORACLE_SERVICE_NAME", "DATABASE_ORACLE_SERVICE_SID", "DATABASE_CONNECTIONSTRING",
-		"LOG_LEVEL", "LOG_PRETTY", "LOG_OUTPUT_FORMAT", "LOG_OUTPUT_FILE",
+		"LOG_LEVEL", "LOG_PRETTY", "LOG_OUTPUT_FORMAT",
 		"MESSAGING_BROKER_URL", "MESSAGING_CONSUMERS_CRITICAL",
-		// ADR-153: a retired key fails Load, so an ambient value would fail every test here.
+		// ADR-153, ADR-208: a retired key fails Load, so an ambient value would fail every test here.
+		"APP_NAMESPACE", "LOG_OUTPUT_FILE",
 		"MESSAGING_BROKER_VIRTUALHOST", "MESSAGING_ROUTING_EXCHANGE", "MESSAGING_ROUTING_KEY",
 		// ADR-119: an ambient value would reach every Load() in this file, and a
 		// positive one also arms the startup wait.

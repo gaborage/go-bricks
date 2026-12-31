@@ -8,11 +8,13 @@ type retiredKey struct {
 	instead string
 }
 
-// retiredKeys are refused at startup instead of ignored (ADR-153). They decoded into
-// MessagingConfig for their whole history while the AMQP client dialed messaging.broker.url
-// verbatim, so a delivered value configured nothing and said so nowhere. Kept in key order,
-// which is the order the refusals are reported in.
+// retiredKeys are refused at startup instead of ignored (ADR-153, ADR-208). They decoded
+// into Config for their whole history while nothing read them, so a delivered value
+// configured nothing and said so nowhere. Kept in key order, which is the order the refusals
+// are reported in.
 var retiredKeys = []retiredKey{
+	{key: "app.namespace", instead: "keep a value your own code reads under custom.*"},
+	{key: "log.output.file", instead: "collect the log from stdout; the logger never wrote a file"},
 	{
 		key:     "messaging.broker.virtualhost",
 		instead: "put the vhost in the broker URL path, amqps://host:port/<vhost>, with each / in the name encoded as %2F",

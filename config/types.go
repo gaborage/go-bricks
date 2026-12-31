@@ -35,13 +35,12 @@ type Config struct {
 
 // AppConfig holds general application settings.
 type AppConfig struct {
-	Name      string        `koanf:"name" json:"name" yaml:"name" toml:"name" mapstructure:"name"`
-	Version   string        `koanf:"version" json:"version" yaml:"version" toml:"version" mapstructure:"version"`
-	Env       string        `koanf:"env" json:"env" yaml:"env" toml:"env" mapstructure:"env"`
-	Debug     bool          `koanf:"debug" json:"debug" yaml:"debug" toml:"debug" mapstructure:"debug"`
-	Namespace string        `koanf:"namespace" json:"namespace" yaml:"namespace" toml:"namespace" mapstructure:"namespace"`
-	Rate      RateConfig    `koanf:"rate" json:"rate" yaml:"rate" toml:"rate" mapstructure:"rate"`
-	Startup   StartupConfig `koanf:"startup" json:"startup" yaml:"startup" toml:"startup" mapstructure:"startup"`
+	Name    string        `koanf:"name" json:"name" yaml:"name" toml:"name" mapstructure:"name"`
+	Version string        `koanf:"version" json:"version" yaml:"version" toml:"version" mapstructure:"version"`
+	Env     string        `koanf:"env" json:"env" yaml:"env" toml:"env" mapstructure:"env"`
+	Debug   bool          `koanf:"debug" json:"debug" yaml:"debug" toml:"debug" mapstructure:"debug"`
+	Rate    RateConfig    `koanf:"rate" json:"rate" yaml:"rate" toml:"rate" mapstructure:"rate"`
+	Startup StartupConfig `koanf:"startup" json:"startup" yaml:"startup" toml:"startup" mapstructure:"startup"`
 }
 
 // StartupConfig holds application startup settings.
@@ -335,8 +334,20 @@ type QueryConfig struct {
 
 // SlowQueryConfig holds settings for slow query detection.
 type SlowQueryConfig struct {
+	// Threshold is the elapsed time above which a successful operation logs at WARN.
+	// Default: 200ms.
 	Threshold time.Duration `koanf:"threshold" json:"threshold" yaml:"threshold" toml:"threshold" mapstructure:"threshold"`
-	Enabled   bool          `koanf:"enabled" json:"enabled" yaml:"enabled" toml:"enabled" mapstructure:"enabled"`
+
+	// Enabled turns the slow query WARN on. Default: true. A pointer, so a section that
+	// omits the key, or a DatabaseConfig built by hand, keeps the WARN: only an explicit
+	// false turns it off (ADR-208). Use IsEnabled for nil-safe reads.
+	Enabled *bool `koanf:"enabled" json:"enabled" yaml:"enabled" toml:"enabled" mapstructure:"enabled"`
+}
+
+// IsEnabled reports whether slow operations log at WARN, treating an absent (nil) Enabled
+// as enabled. Validation leaves nil in place, unlike PoolKeepAliveConfig.Enabled.
+func (c SlowQueryConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }
 
 // QueryLogConfig holds settings for query logging.
@@ -565,7 +576,6 @@ type LogConfig struct {
 // panics at startup via logger.WithOTelProvider.
 type OutputConfig struct {
 	Format string `koanf:"format" json:"format" yaml:"format" toml:"format" mapstructure:"format"`
-	File   string `koanf:"file" json:"file" yaml:"file" toml:"file" mapstructure:"file"`
 }
 
 // MessagingConfig holds messaging/broker settings.

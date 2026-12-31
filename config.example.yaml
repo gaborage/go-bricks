@@ -8,7 +8,6 @@ app:
   version: v1.0.0
   env: development
   debug: true
-  namespace: default
   rate:
     limit: 100
     burst: 200
@@ -77,7 +76,7 @@ database:
   query:
     slow:
       threshold: 100ms
-      enabled: true
+      enabled: true          # false: a slow operation logs at DEBUG like any other success
     log:
       # SECURITY: bound parameter VALUES are logged verbatim when true, and
       # exported with the logs when OTLP log export is on — on cardholder
@@ -245,7 +244,6 @@ log:
   pretty: true
   output:
     format: json
-    file: ""
   # sensitivefields extends logger.DefaultFilterConfig (password, api_key,
   # token, cvv, otp, …) with extra field names whose values must be masked
   # in every log line — including framework middleware. Substring match,

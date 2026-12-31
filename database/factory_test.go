@@ -573,7 +573,7 @@ func TestNewConnectionSuccessfulWrapping(t *testing.T) {
 			},
 			Slow: config.SlowQueryConfig{
 				Threshold: 200 * time.Millisecond,
-				Enabled:   true,
+				Enabled:   new(true),
 			},
 		},
 	}

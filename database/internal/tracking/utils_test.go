@@ -266,7 +266,7 @@ func TestTrackDBOperationRecordsSuccess(t *testing.T) {
 }
 
 // TestTrackDBOperationSlowQueryBoundary pins both arms of the slow-query selector
-// (utils.go: `case elapsed > tc.Settings.SlowQueryThreshold()`) — a fast operation
+// (utils.go: `case settings.isSlow(elapsed)`) — a fast operation
 // logs at DEBUG, a slow one at WARN — without letting the host clock decide.
 //
 // Why this cannot flake on a coarse-tick platform: TrackDBOperation takes `start`
@@ -293,9 +293,10 @@ func TestTrackDBOperationSlowQueryBoundary(t *testing.T) {
 		// startOffset is added to time.Now() to build the start passed to
 		// TrackDBOperation: negative puts the start in the past (positive
 		// elapsed), positive puts it in the future (negative elapsed).
-		startOffset time.Duration
-		wantLevel   string
-		wantMsg     string
+		startOffset  time.Duration
+		slowDisabled bool
+		wantLevel    string
+		wantMsg      string
 	}{
 		{
 			name:        "negative_elapsed_logs_debug",
@@ -308,13 +309,20 @@ func TestTrackDBOperationSlowQueryBoundary(t *testing.T) {
 			startOffset: -400 * time.Millisecond,
 			wantLevel:   levelWarn,
 		},
+		{
+			name:         "well_over_threshold_logs_debug_when_disabled",
+			startOffset:  -400 * time.Millisecond,
+			slowDisabled: true,
+			wantLevel:    levelDebug,
+			wantMsg:      msgDBOperationExecuted,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := logger.WithRequestCounters(context.Background())
 			recLogger := newRecordingLogger()
-			settings := Settings{slowQueryThreshold: threshold, maxQueryLength: 50}
+			settings := Settings{slowQueryThreshold: threshold, slowQueryDisabled: tt.slowDisabled, maxQueryLength: 50}
 			tc := &Context{Logger: recLogger, Vendor: "postgresql", Settings: settings}
 
 			start := time.Now().Add(tt.startOffset)
