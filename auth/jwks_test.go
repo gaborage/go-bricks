@@ -975,12 +975,11 @@ func TestSummarizeDroppedBoundsTheNamedKids(t *testing.T) {
 		return out
 	}
 	tests := []struct {
-		name        string
-		dropped     []string
-		wantNamed   int
-		wantSuffix  string
-		wantAbsent  string
-		wantPresent string
+		name       string
+		dropped    []string
+		wantNamed  int
+		wantSuffix string
+		wantAbsent string
 	}{
 		{name: "one_below_the_naming_cap", dropped: kids(maxDroppedKidsNamed - 1), wantNamed: maxDroppedKidsNamed - 1},
 		{name: "exactly_at_the_naming_cap", dropped: kids(maxDroppedKidsNamed), wantNamed: maxDroppedKidsNamed},
@@ -1018,7 +1017,6 @@ func TestTruncateKidBoundsOneKidsLength(t *testing.T) {
 	tests := []struct {
 		name      string
 		kid       string
-		want      string
 		wantRunes int
 	}{
 		{name: "one_rune_below_the_cap", kid: strings.Repeat("a", maxDroppedKidRunes-1), wantRunes: maxDroppedKidRunes - 1},

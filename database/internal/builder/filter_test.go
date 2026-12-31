@@ -1542,7 +1542,6 @@ func TestBetweenRefusesNilAndSetBoundsAtBothFactories(t *testing.T) {
 	}
 	families := []struct {
 		name string
-		op   string
 		call func(qb *QueryBuilder, lower, upper any) (string, []any, error)
 	}{
 		{

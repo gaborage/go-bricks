@@ -24,7 +24,6 @@ const (
 	serviceNameKey = semconv.ServiceNameKey
 	serviceVerKey  = semconv.ServiceVersionKey
 	deployEnvKey   = semconv.DeploymentEnvironmentNameKey
-	hostNameKey    = semconv.HostNameKey
 )
 
 // fakeLogExporter records what the exporter receives.

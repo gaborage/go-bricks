@@ -91,7 +91,6 @@ const (
 	// AMQP URLs (for manager/connection tests)
 	amqpURLA       = "amqp://a/"
 	amqpURLB       = "amqp://b/"
-	amqpURLC       = "amqp://c/"
 	amqpURLIdle    = "amqp://idle/"
 	amqpURLTenant1 = "amqp://tenant1/"
 	amqpURLTenant2 = "amqp://tenant2/"

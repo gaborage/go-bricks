@@ -25,7 +25,6 @@ const (
 	correlationRoute     = "/cards/:id"
 	correlationNeedle    = "needle-4242"
 	correlationTarget    = "/cards/" + correlationNeedle
-	correlationMasked    = "/cards/" + maskToken
 	correlationRequestID = "req-l5-correlation"
 	correlationTraceHex  = "0af7651916cd43dd8448eb211c80319c"
 	correlationSpanHex   = "b7ad6b7169203331"
