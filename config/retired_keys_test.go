@@ -7,10 +7,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// retiredKeysHeader is the smallest config.yaml Load accepts; each case appends to it.
-const retiredKeysHeader = "app:\n  name: a\n  version: v1\nserver:\n  port: 8080\n"
+// retiredKeysHeader is the smallest config.yaml Load accepts; each case appends to it. The
+// app section comes last so that a case can add a key to it.
+const retiredKeysHeader = "server:\n  port: 8080\napp:\n  name: a\n  version: v1\n"
 
 const (
+	retiredAppNamespace    = "app.namespace"
+	retiredLogFile         = "log.output.file"
 	retiredVirtualHost     = "messaging.broker.virtualhost"
 	retiredRoutingExchange = "messaging.routing.exchange"
 	retiredRoutingKey      = "messaging.routing.key"
@@ -18,11 +21,13 @@ const (
 	retiredVirtualHostEnv  = "MESSAGING_BROKER_VIRTUALHOST"
 )
 
-// TestLoadRefusesRetiredMessagingKeys pins ADR-153: no framework code ever read these four
+// TestLoadRefusesRetiredKeys pins ADR-153 and ADR-208: no framework code ever read these
 // keys, so every delivery of one — YAML or environment, a value, an empty string or a YAML
 // null — fails startup naming the key and where the setting belongs.
-func TestLoadRefusesRetiredMessagingKeys(t *testing.T) {
+func TestLoadRefusesRetiredKeys(t *testing.T) {
 	wantAction := map[string][]string{
+		retiredAppNamespace:    {"APP_NAMESPACE", "custom.*"},
+		retiredLogFile:         {"LOG_OUTPUT_FILE", "stdout"},
 		retiredVirtualHost:     {retiredVirtualHostEnv, "amqps://host:port/<vhost>, with each / in the name encoded as %2F"},
 		retiredRoutingExchange: {"MESSAGING_ROUTING_EXCHANGE", "messaging.PublisherOptions.Exchange"},
 		retiredRoutingKey:      {"MESSAGING_ROUTING_KEY", "messaging.PublisherOptions.RoutingKey"},
@@ -34,6 +39,12 @@ func TestLoadRefusesRetiredMessagingKeys(t *testing.T) {
 		env   map[string]string
 		field string
 	}{
+		{name: "yaml_app_namespace", yaml: "  namespace: default\n", field: retiredAppNamespace},
+		{name: "env_app_namespace", env: map[string]string{"APP_NAMESPACE": "default"}, field: retiredAppNamespace},
+		{name: "yaml_log_output_file", yaml: "log:\n  output:\n    file: /var/log/app.log\n", field: retiredLogFile},
+		// The shipped template carried it empty.
+		{name: "yaml_log_output_file_empty", yaml: "log:\n  output:\n    file: \"\"\n", field: retiredLogFile},
+		{name: "env_log_output_file", env: map[string]string{"LOG_OUTPUT_FILE": "/var/log/app.log"}, field: retiredLogFile},
 		{name: "yaml_virtualhost", yaml: "messaging:\n  broker:\n    virtualhost: orders\n", field: retiredVirtualHost},
 		{name: "env_virtualhost", env: map[string]string{retiredVirtualHostEnv: "orders"}, field: retiredVirtualHost},
 		{name: "env_virtualhost_empty", env: map[string]string{retiredVirtualHostEnv: ""}, field: retiredVirtualHost},
@@ -72,18 +83,19 @@ func TestLoadRefusesRetiredMessagingKeys(t *testing.T) {
 }
 
 // TestLoadReportsEveryRetiredKeyWithoutTheBrokerURL pins that a verbatim template copy,
-// which delivers all four, is refused once with every key named in key order, and that the
+// which delivers all six, is refused once with every key named in key order, and that the
 // refusal never echoes the configured URL or its credentials (#2192).
 func TestLoadReportsEveryRetiredKeyWithoutTheBrokerURL(t *testing.T) {
 	const secret = "s3cr3t-pa55"
-	yaml := "messaging:\n  broker:\n    url: amqps://svc-user:" + secret + "@broker.internal:5671/vh\n" +
+	yaml := "  namespace: default\nlog:\n  output:\n    file: \"\"\n" +
+		"messaging:\n  broker:\n    url: amqps://svc-user:" + secret + "@broker.internal:5671/vh\n" +
 		"    virtualhost: orders\n  routing:\n    exchange: events\n    key: default\n  headers:\n    x-app-name: svc\n"
 
 	_, err := loadDeliveredEmptyFixture(t, retiredKeysHeader+yaml, nil)
 
 	require.Error(t, err)
 	assertDeliveredEmptyError(t, err.Error(), nil, []string{secret, "svc-user", "broker.internal"},
-		[]string{retiredVirtualHost, retiredHeaders, retiredRoutingExchange, retiredRoutingKey})
+		[]string{retiredAppNamespace, retiredLogFile, retiredVirtualHost, retiredHeaders, retiredRoutingExchange, retiredRoutingKey})
 }
 
 // TestLoadWithoutRetiredKeysUnchanged pins the other half: a config that delivers none of the

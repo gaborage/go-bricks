@@ -8,6 +8,9 @@
 > paths are matched through the shared key lookup, segment by segment with `strings.EqualFold`
 > instead of `strings.ToLower`, so a segment spelled with a Unicode simple fold such as U+017F for
 > `s`, which mapstructure decodes, is refused too.
+>
+> **Amended (2026-12-31, [ADR-208](adr_208_config_keys_nothing_read.md)):** `app.namespace` and
+> `log.output.file`, which nothing read either, join the retired keys.
 
 ## Context
 

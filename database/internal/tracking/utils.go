@@ -95,7 +95,7 @@ func SetObservabilityEnabled(enabled bool) {
 // enabled — includes a sanitized form of parameters suitable for logging. If err is non-nil the
 // error is logged (with sql.ErrNoRows, sql.ErrTxDone and errors declared via WithExpectedError
 // logged at debug level as benign, non-error cases); if there is no error and the duration exceeds the configured slow-query
-// threshold a warning is emitted, otherwise a debug message is emitted.
+// threshold a warning is emitted, unless query.slow.enabled is false; otherwise a debug message is emitted.
 //
 // The rowsAffected parameter represents the number of rows affected by write operations (INSERT, UPDATE, DELETE).
 // For read operations (SELECT), pass 0.
@@ -149,7 +149,7 @@ func TrackDBOperation(ctx context.Context, tc *Context, query string, args []any
 	// Msg to escalate. The Enabled() short-circuit below preserves this exactly: it still
 	// calls event.Msg before returning, so severity escalation is unchanged; only the field
 	// construction is skipped (the allocation win).
-	event, message, driverErr := selectLogEvent(ctx, tc.Logger.WithContext(ctx), err, elapsed, tc.Settings.SlowQueryThreshold())
+	event, message, driverErr := selectLogEvent(ctx, tc.Logger.WithContext(ctx), err, elapsed, tc.Settings)
 
 	// Short-circuit before building any fields when the chosen level is disabled. This
 	// is below the metric/span/counter block so observability is never gated by LOG_LEVEL.
@@ -210,7 +210,7 @@ func TrackDBOperation(ctx context.Context, tc *Context, query string, args []any
 // severity; ErrNoRows and ErrTxDone keep their own messages, and a caller-declared
 // expected error keeps its error_type. errors.Is(nil, target) is false, so a nil err
 // falls through to the slow/default branches.
-func selectLogEvent(ctx context.Context, log logger.Logger, err error, elapsed, slowThreshold time.Duration) (event logger.LogEvent, message string, driverErr error) {
+func selectLogEvent(ctx context.Context, log logger.Logger, err error, elapsed time.Duration, settings Settings) (event logger.LogEvent, message string, driverErr error) {
 	switch {
 	case err != nil && !isBenignError(ctx, err):
 		return log.Error(), msgDBOperationError, err
@@ -222,7 +222,7 @@ func selectLogEvent(ctx context.Context, log logger.Logger, err error, elapsed, 
 		return log.Debug(), msgDBTxFinalized, nil
 	case err != nil:
 		return log.Debug(), msgDBOperationExpectedError, err
-	case elapsed > slowThreshold:
+	case settings.isSlow(elapsed):
 		return log.Warn(), fmt.Sprintf("Slow database operation detected (%s)", elapsed), nil
 	default:
 		return log.Debug(), msgDBOperationExecuted, nil

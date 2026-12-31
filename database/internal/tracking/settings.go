@@ -23,6 +23,8 @@ type Settings struct {
 	slowQueryThreshold time.Duration
 	maxQueryLength     int
 	logQueryParameters bool
+	// slowQueryDisabled is inverted so that a zero Settings keeps the slow query WARN.
+	slowQueryDisabled bool
 }
 
 // Context groups tracking-related parameters to reduce function parameter count.
@@ -45,7 +47,8 @@ type Context struct {
 // It initializes defaults from DefaultSlowQueryThreshold, DefaultMaxQueryLength,
 // and a default of false for logging query parameters. If cfg is nil the defaults
 // are returned. When cfg is provided, cfg.Query.Slow.Threshold > 0 overrides
-// the slow query threshold, cfg.Query.Log.MaxLength > 0 overrides the max
+// the slow query threshold, an explicit cfg.Query.Slow.Enabled false turns the slow query
+// WARN off, cfg.Query.Log.MaxLength > 0 overrides the max
 // query length, and cfg.Query.Log.Parameters is copied into the logQueryParameters flag.
 func NewSettings(cfg *config.DatabaseConfig) Settings {
 	settings := Settings{
@@ -61,6 +64,7 @@ func NewSettings(cfg *config.DatabaseConfig) Settings {
 	if cfg.Query.Slow.Threshold > 0 {
 		settings.slowQueryThreshold = cfg.Query.Slow.Threshold
 	}
+	settings.slowQueryDisabled = !cfg.Query.Slow.IsEnabled()
 	if cfg.Query.Log.MaxLength > 0 {
 		settings.maxQueryLength = cfg.Query.Log.MaxLength
 	}
@@ -69,9 +73,9 @@ func NewSettings(cfg *config.DatabaseConfig) Settings {
 	return settings
 }
 
-// SlowQueryThreshold returns the threshold for slow query detection
-func (s Settings) SlowQueryThreshold() time.Duration {
-	return s.slowQueryThreshold
+// isSlow reports whether a successful operation that took elapsed logs at WARN.
+func (s Settings) isSlow(elapsed time.Duration) bool {
+	return !s.slowQueryDisabled && elapsed > s.slowQueryThreshold
 }
 
 // MaxQueryLength returns the maximum query length for logging

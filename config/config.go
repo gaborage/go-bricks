@@ -658,7 +658,6 @@ func koanfOnlyDefaults() map[string]any {
 		"app.version":                   "v1.0.0",
 		fieldAppEnv:                     EnvDevelopment,
 		"app.debug":                     false,
-		"app.namespace":                 "default",
 		fieldAppRateLimit:               100,
 		"app.rate.burst":                200,
 		"app.rate.ippreguard.enabled":   true,
@@ -692,7 +691,6 @@ func koanfOnlyDefaults() map[string]any {
 		fieldLogLevel:       logger.LevelInfo,
 		"log.pretty":        false,
 		"log.output.format": "auto",
-		"log.output.file":   "",
 
 		// Debug endpoints defaults (disabled by default for security)
 		"debug.enabled":              false,
