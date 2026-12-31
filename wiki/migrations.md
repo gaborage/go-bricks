@@ -20136,16 +20136,17 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 
   | deleted | write instead |
   | --- | --- |
-  | `MockRegistry`, `NewWorkingRegistry`, `NewFailingRegistry` | `messaging.NewRegistry(mocks.NewMockAMQPClient(), log)`; replay the declarations into it and read `Exchanges()`, `Queues()`. For a test that calls `DeclareInfrastructure`, first set `ExpectDeclareExchangeAny`, `ExpectDeclareQueueAny` and `ExpectBindQueueAny` on the client, with `nil` or the error it should return |
+  | `MockRegistry`, `NewWorkingRegistry`, `NewFailingRegistry` | `messaging.NewRegistry(mocks.NewMockAMQPClient(), log)`; replay the declarations into it and read `Exchanges()`, `Queues()`. For a test that calls `DeclareInfrastructure`, first set `ExpectDeclareExchangeAny`, `ExpectDeclareQueueAny` and `ExpectBindQueueAny` on the client, with `nil` or the error it should return. An empty registry declares nothing and returns `nil`, so a failure test registers at least one declaration |
   | `MockStatement` | a small type of your own that implements `types.Statement` |
   | `NewWorkingMessagingClient`, `NewWorkingAMQPClient` | `mocks.NewMockAMQPClient()`, which is ready by default, with the `Expect*Any(nil)` helpers the test needs, and `ExpectClose(nil)` when it closes the client |
-  | `NewFailingMessagingClient`, `NewFailingAMQPClient` | the same mock with `Expect*Any(err)`; for a failed publish, `messaging/testing.CapturePublisher[T].Fail(err)` |
+  | `NewFailingMessagingClient`, `NewFailingAMQPClient` | the same mock with `Expect*Any(err)`, and `SetReady(false)` for `NewFailingAMQPClient` and `NewFailingMessagingClient(0)`, which reported not ready. `NewFailingMessagingClient(n)` let `n` consume calls succeed first: call `ExpectConsumeFromQueueAny(nil).Times(n)` before the failing expectation. For a failed publish, `messaging/testing.CapturePublisher[T].Fail(err)` |
   | `NewDisconnectedMessagingClient` | `mocks.NewMockMessagingClient()` with `ExpectIsReady(false)` |
-  | `NewMessageSimulator` | `mocks.NewMockAMQPClient()` with `ExpectConsumeFromQueueAny(nil)` and `SimulateMessage(queue, body)` |
-  | the delivery and declaration builders | an `amqp.Delivery` or `messaging.*Declaration` literal |
-  | `NewFailingDatabase`, `NewReadOnlyDatabase` | `mocks.MockDatabase` with the error on the `Expect*` helper of each call the test makes |
-  | `NewDatabaseWithData` | `mocks.MockDatabase` with `ExpectQuery(sql, fixtures.NewMockRows(columns, rows), nil)`, or `database/testing.NewTestDB` |
-  | `NewPostgreSQLDatabase`, `NewOracleDatabase` | `mocks.MockDatabase` with `ExpectDatabaseType(database.PostgreSQL)` or `ExpectDatabaseType(database.Oracle)`; the first is `postgresql`, where the fixture reported `postgres` |
+  | `NewMessageSimulator` | `mocks.NewMockAMQPClient()` with `ExpectConsumeFromQueueAny(nil)` and `SimulateMessage(queue, body)`, and `ExpectClose(nil)` when the test closes the client |
+  | the delivery and declaration builders | an `amqp.Delivery` or `messaging.*Declaration` literal. The builders set `Durable: true` on an exchange or queue, and `DeliveryMode: amqp.Persistent`, `DeliveryTag: 1` and a JSON content type on a delivery |
+  | `NewFailingDatabase` | `mocks.MockDatabase` with `ExpectHealthCheck(false)`, and the error on the expectation of each call the test makes |
+  | `NewReadOnlyDatabase` | `fixtures.NewHealthyDatabase` with the error on the expectation of each write the test makes, and an expectation for each read |
+  | `NewDatabaseWithData` | `fixtures.NewHealthyDatabase` with `ExpectQuery(sql, fixtures.NewMockRows(columns, rows), nil)`, or `database/testing.NewTestDB` |
+  | `NewPostgreSQLDatabase`, `NewOracleDatabase` | `mocks.MockDatabase` with `ExpectDatabaseType(database.PostgreSQL)` or `ExpectDatabaseType(database.Oracle)`; the first is `postgresql`, where the fixture reported `postgres`. The fixtures also answered `Health`, `Stats` and `MigrationTable`, so a test that calls them adds `ExpectHealthCheck(true)`, `ExpectStats(stats, nil)` and `On("MigrationTable").Return(table)`, where the table was `schema_migrations` for PostgreSQL and `SCHEMA_MIGRATIONS` for Oracle |
   | the constants | the literal |
 
 - verify: `go vet ./...`, plus `go vet -tags=<tag> ./...` for each build tag your test files carry,
