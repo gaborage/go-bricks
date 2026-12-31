@@ -376,8 +376,9 @@ func TestQuotePGStringLiteral(t *testing.T) {
 		{"empty", "", "''"},
 		{"simple", "simple", "'simple'"},
 		{"single_quote_is_doubled", "O'Brien", "'O''Brien'"},
-		// Backslashes are literal under standard_conforming_strings=on.
-		{"backslash_is_literal", `back\slash`, `'back\slash'`},
+		// E'...' reads the same whatever standard_conforming_strings is.
+		{"backslash_uses_an_escape_constant", `back\slash`, `E'back\\slash'`},
+		{"backslash_before_quote_stays_inside", `\'; --`, `E'\\''; --'`},
 		{"two_doubles_become_four", "two''doubles", "'two''''doubles'"},
 	}
 	for _, tt := range tests {
