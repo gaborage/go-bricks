@@ -434,8 +434,9 @@ func provisionPGRoles(ctx context.Context, spec *PGRoleSpec, run func(ctx contex
 //
 // SECURITY: when spec.MigratorPassword or spec.RuntimePassword is non-empty,
 // the returned statements include a credential literal
-// (`ALTER ROLE "..." PASSWORD '<secret>'`): the password in clear in plaintext
-// mode, its SCRAM-SHA-256 verifier in PGPasswordSCRAMSHA256 mode. A verifier is
+// (`ALTER ROLE "..." PASSWORD '<secret>'`, or `E'<secret>'` when the password
+// holds a backslash): the password in clear in plaintext mode, its
+// SCRAM-SHA-256 verifier in PGPasswordSCRAMSHA256 mode. A verifier is
 // still a credential — it allows offline password guessing and impersonating
 // the server to a client. Treat the returned slice as a sensitive value: do not
 // echo it to logs, CI build artifacts, or anywhere the original credential
@@ -643,12 +644,16 @@ func quotePGIdent(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
-// quotePGStringLiteral returns the PostgreSQL-safe quoted form of a string
-// literal under standard_conforming_strings=on (the default since PG 9.1).
-// Doubles embedded single quotes; backslashes are literal under this setting
-// and need no escaping.
+// quotePGStringLiteral returns s as a PostgreSQL string literal that reads the
+// same under either standard_conforming_strings setting. With it off, a backslash
+// escapes the character after it, so a value holding one is written as an E'...'
+// constant with its backslashes doubled, as libpq's PQescapeLiteral does.
 func quotePGStringLiteral(s string) string {
-	return "'" + strings.ReplaceAll(s, `'`, `''`) + "'"
+	quoted := "'" + strings.ReplaceAll(s, `'`, `''`) + "'"
+	if !strings.Contains(s, `\`) {
+		return quoted
+	}
+	return "E" + strings.ReplaceAll(quoted, `\`, `\\`)
 }
 
 // summarizeStmt returns the first line of stmt, trimmed and truncated to 80
