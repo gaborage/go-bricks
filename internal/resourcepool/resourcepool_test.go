@@ -1027,6 +1027,11 @@ func TestPoolCloserPanicIsNotConvertedToAnAcquisitionError(t *testing.T) {
 		// maxSize is 1, so this create evicts keyOne and calls the panicking Closer AFTER
 		// installing keyTwo's entry.
 		_, _, _ = p.GetOrCreate(ctx, keyTwo, keyedCreate(keyTwo))
+
+		// Returning does not mean the panic was converted: the install closes c.done as the panic
+		// unwinds, which wakes this waiter before the runtime ends the process. Hold the test open
+		// so it cannot exit first. Only a child that survives sits out the whole wait.
+		time.Sleep(10 * time.Second)
 		t.Errorf("child survived the closer panic")
 		return
 	}
