@@ -16,8 +16,8 @@ This guide provides comprehensive information on testing applications built with
 
 Go-bricks provides a comprehensive testing framework that includes:
 
-- **Mocks**: Testify-based mock implementations for all major interfaces
-- **Fixtures**: Pre-configured mocks and helpers for common scenarios
+- **Mocks**: Testify-based mock implementations of the database and messaging interfaces
+- **Fixtures**: Pre-configured database mocks and result builders
 - **Demo Repository**: Real-world testing patterns and integration examples in [go-bricks-demo-project](https://github.com/gaborage/go-bricks-demo-project)
 
 The testing utilities are designed to make testing go-bricks applications straightforward and consistent.
@@ -28,15 +28,12 @@ The testing utilities are designed to make testing go-bricks applications straig
 github.com/gaborage/go-bricks/testing/
 ├── mocks/           # Mock implementations
 │   ├── database.go      # Database interface mocks
-│   ├── statement.go     # Statement interface mocks
 │   ├── transaction.go   # Transaction interface mocks
 │   ├── messaging.go     # Messaging client mocks
 │   ├── amqp.go          # AMQP client mocks
-│   ├── registry.go      # Registry interface mocks
 │   └── query_builder.go # Query builder interface mocks
 ├── fixtures/        # Helper functions and pre-configured mocks
-│   ├── database.go      # Database fixtures and builders
-│   └── messaging.go     # Messaging fixtures and builders
+│   └── database.go      # Database fixtures and builders
 └── containers/      # Testcontainers helpers (integration tests)
     ├── docker.go        # Docker availability detection
     ├── postgresql.go    # PostgreSQL container
@@ -99,8 +96,8 @@ func TestUserService_HealthyDatabase(t *testing.T) {
 }
 
 func TestUserService_FailingDatabase(t *testing.T) {
-    // Use a pre-configured failing database
-    mockDB := fixtures.NewFailingDatabase(sql.ErrConnDone)
+    mockDB := &mocks.MockDatabase{}
+    mockDB.ExpectHealthCheck(false)
 
     service := NewUserService(mockDB)
     err := service.CheckHealth(context.Background())
@@ -136,59 +133,52 @@ func TestUserService_CreateUser(t *testing.T) {
 ### Database-Specific Testing
 
 ```go
-func TestUserService_PostgreSQL(t *testing.T) {
-    mockDB := fixtures.NewPostgreSQLDatabase()
+func TestUserServicePostgreSQL(t *testing.T) {
+    mockDB := &mocks.MockDatabase{}
+    mockDB.ExpectDatabaseType(database.PostgreSQL)
 
     // PostgreSQL-specific behavior testing
     service := NewUserService(mockDB)
-    assert.Equal(t, "postgres", service.GetDatabaseType())
-}
-
-func TestUserService_Oracle(t *testing.T) {
-    mockDB := fixtures.NewOracleDatabase()
-
-    // Oracle-specific behavior testing
-    service := NewUserService(mockDB)
-    assert.Equal(t, "oracle", service.GetDatabaseType())
+    assert.Equal(t, database.PostgreSQL, service.GetDatabaseType())
 }
 ```
 
+Use `database.Oracle` for the Oracle case.
+
 ## Messaging Testing
 
-### Basic Messaging Mock Usage
+### Testing a Publish
+
+No exported client publishes bytes, so assert on the typed publisher. The service stores it as a
+`messaging.EventPublisher[T]`, and the test injects `CapturePublisher[T]` from
+`github.com/gaborage/go-bricks/messaging/testing`:
 
 ```go
-func TestEventService_PublishEvent(t *testing.T) {
-    mockClient := &mocks.MockMessagingClient{}
+func TestEventServicePublishEvent(t *testing.T) {
+    capture := messagingtesting.NewCapturePublisher[UserCreated]()
 
-    // Set up publish expectation
-    expectedData := []byte(`{"event": "user.created", "user_id": 1}`)
-    mockClient.ExpectPublish("user.events", expectedData, nil)
-    mockClient.ExpectIsReady(true)
-
-    service := NewEventService(mockClient)
+    service := NewEventService(capture)
     err := service.PublishUserCreated(context.Background(), 1)
 
     assert.NoError(t, err)
-    mockClient.AssertExpectations(t)
+    evt, ok := capture.Last()
+    require.True(t, ok)
+    assert.Equal(t, 1, evt.UserID)
 }
 ```
 
 ### Message Simulation
 
 ```go
-func TestMessageSimulatorDeliversToConsumer(t *testing.T) {
-    mockClient := fixtures.NewMessageSimulator(
-        []byte(`{"event": "user.created", "user_id": 1}`),
-        []byte(`{"event": "user.updated", "user_id": 1}`),
-    )
+func TestSimulatedMessageReachesConsumer(t *testing.T) {
+    mockClient := mocks.NewMockAMQPClient()
+    mockClient.ExpectConsumeFromQueueAny(nil)
 
-    q := fixtures.TestQueueName
-    deliveries, err := mockClient.ConsumeFromQueue(context.Background(), messaging.ConsumeOptions{Queue: q})
+    const queue = "user.notifications"
+    deliveries, err := mockClient.ConsumeFromQueue(context.Background(), messaging.ConsumeOptions{Queue: queue})
     require.NoError(t, err)
 
-    // Simulate additional messages on the same queue
-    mockClient.SimulateMessage(q, []byte(`{"event": "user.deleted", "user_id": 1}`))
+    mockClient.SimulateMessage(queue, []byte(`{"event": "user.created", "user_id": 1}`))
 
     first := <-deliveries
     assert.JSONEq(t, `{"event": "user.created", "user_id": 1}`, string(first.Body))
@@ -199,34 +189,25 @@ func TestMessageSimulatorDeliversToConsumer(t *testing.T) {
 ### AMQP Infrastructure Testing
 
 ```go
-func TestModule_RegisterInfrastructure(t *testing.T) {
-    mockRegistry := fixtures.NewWorkingRegistry()
-
-    // DeclareMessaging only populates a *messaging.Declarations value; replay
-    // it into the registry mock to exercise the same path the framework uses
-    // per tenant at startup.
+func TestModuleDeclareMessaging(t *testing.T) {
+    // DeclareMessaging only populates a *messaging.Declarations value. Validate it as
+    // startup does, then replay it into a registry to read back what was declared.
     module := &UserModule{}
     decls := messaging.NewDeclarations()
     module.DeclareMessaging(decls)
-    require.NoError(t, decls.ReplayToRegistry(mockRegistry))
+    require.NoError(t, decls.Validate())
 
-    // Verify infrastructure was registered
-    exchanges := mockRegistry.Exchanges()
-    assert.Contains(t, exchanges, "user.events")
+    registry := messaging.NewRegistry(mocks.NewMockAMQPClient(), logger.New("info", true))
+    require.NoError(t, decls.ReplayToRegistry(registry))
 
-    queues := mockRegistry.Queues()
-    assert.Contains(t, queues, "user.notifications")
+    assert.Contains(t, registry.Exchanges(), "user.events")
+    assert.Contains(t, registry.Queues(), "user.notifications")
 }
 ```
 
-**Don't call `AssertExpectations` on the pre-configured fixtures.** Each registers its
-whole working surface with no `.Maybe()`, so testify fails every expectation your test
-doesn't happen to exercise: `NewWorkingRegistry` expects all five declaration kinds
-(exchange, queue, binding, publisher, consumer), `NewHealthyDatabase` expects
-Health/DatabaseType/Stats, and `NewWorkingMessagingClient` expects
-IsReady/ConsumeFromQueue/Close. Assert on observed state — `mockRegistry.Exchanges()`,
-`mockRegistry.Queues()` — or build a bare `mocks.NewMockRegistry()` and set the
-expectations you actually want to verify.
+**Don't call `AssertExpectations` on `NewHealthyDatabase`.** It registers Health, DatabaseType and
+Stats with no `.Maybe()`, so testify fails every expectation your test doesn't happen to exercise.
+To verify calls, build a bare `&mocks.MockDatabase{}` and set the expectations you want.
 
 ### Testing Message Handlers
 
@@ -234,14 +215,13 @@ expectations you actually want to verify.
 func TestUserMessageHandler_HandleUserCreated(t *testing.T) {
     handler := &UserMessageHandler{}
 
-    // Create a mock delivery
-    delivery := fixtures.NewJSONDelivery([]byte(`{
-        "event": "user.created",
-        "user_id": 1,
-        "user_name": "John Doe"
-    }`))
+    // amqp is github.com/rabbitmq/amqp091-go
+    delivery := &amqp.Delivery{
+        ContentType: "application/json",
+        Body:        []byte(`{"event": "user.created", "user_id": 1, "user_name": "John Doe"}`),
+    }
 
-    err := handler.Handle(context.Background(), &delivery)
+    err := handler.Handle(context.Background(), delivery)
 
     assert.NoError(t, err)
     // Assert side effects of message processing
@@ -251,27 +231,16 @@ func TestUserMessageHandler_HandleUserCreated(t *testing.T) {
 ### Failure Scenarios
 
 ```go
-func TestEventService_PublishFailure(t *testing.T) {
-    mockClient := fixtures.NewFailingMessagingClient(0) // Fail immediately
-
-    service := NewEventService(mockClient)
-    err := service.PublishUserCreated(context.Background(), 1)
-
-    assert.Error(t, err)
-    assert.Contains(t, err.Error(), "not open")
-}
-
-func TestEventService_RetryLogic(t *testing.T) {
-    mockClient := fixtures.NewFailingMessagingClient(2) // Succeed twice, then fail
-
-    service := NewEventService(mockClient)
-
-    // First two calls should succeed
+func TestEventServicePublishFailure(t *testing.T) {
+    capture := messagingtesting.NewCapturePublisher[UserCreated]()
+    service := NewEventService(capture)
     assert.NoError(t, service.PublishUserCreated(context.Background(), 1))
-    assert.NoError(t, service.PublishUserCreated(context.Background(), 2))
 
-    // Third call should fail
-    assert.Error(t, service.PublishUserCreated(context.Background(), 3))
+    // Every later publish fails; the attempt is still recorded
+    capture.Fail(errors.New("broker unavailable"))
+
+    assert.Error(t, service.PublishUserCreated(context.Background(), 2))
+    assert.Len(t, capture.Events(), 2)
 }
 ```
 
@@ -283,8 +252,7 @@ func TestEventService_RetryLogic(t *testing.T) {
 func TestUserModule_Integration(t *testing.T) {
     // Set up mocks
     mockDB := fixtures.NewHealthyDatabase()
-    mockMessaging := fixtures.NewWorkingMessagingClient()
-    mockRegistry := fixtures.NewWorkingRegistry()
+    mockMessaging := mocks.NewMockAMQPClient()
     mockLogger := logger.New("info", true) // Use a real logger (no framework logger mock exists)
     mockConfig := &config.Config{}         // Use real config or mock
 
@@ -312,22 +280,18 @@ func TestUserModule_Integration(t *testing.T) {
     // Test messaging registration (replay pattern as above).
     decls := messaging.NewDeclarations()
     module.DeclareMessaging(decls)
-    require.NoError(t, decls.ReplayToRegistry(mockRegistry))
+    registry := messaging.NewRegistry(mockMessaging, mockLogger)
+    require.NoError(t, decls.ReplayToRegistry(registry))
 
     // Verify registrations
-    exchanges := mockRegistry.Exchanges()
-    assert.NotEmpty(t, exchanges)
+    assert.NotEmpty(t, registry.Exchanges())
 
     // Test cleanup
     err = module.Shutdown()
     assert.NoError(t, err)
 
-    // No AssertExpectations here. All three fixtures pre-register their whole
-    // working surface with no .Maybe() — NewHealthyDatabase expects
-    // Health/DatabaseType/Stats, NewWorkingMessagingClient expects
-    // IsReady/ConsumeFromQueue/Close, NewWorkingRegistry expects all five
-    // declaration kinds — so asserting them fails for every call this example
-    // does not make. Assert on observed state instead, as above.
+    // No AssertExpectations here: NewHealthyDatabase registers Health, DatabaseType and
+    // Stats with no .Maybe(), so asserting it fails for every call this example does not make.
 }
 ```
 
@@ -335,11 +299,12 @@ func TestUserModule_Integration(t *testing.T) {
 
 ```go
 func TestUserHandlerGetUser(t *testing.T) {
-    mockDB := fixtures.NewDatabaseWithData(map[string][]any{
-        "SELECT * FROM users WHERE id = ?": {
-            []any{1, "John Doe", "john@example.com"},
-        },
-    })
+    rows := fixtures.NewMockRows(
+        []string{"id", "name", "email"},
+        [][]any{{1, "John Doe", "john@example.com"}},
+    )
+    mockDB := &mocks.MockDatabase{}
+    mockDB.ExpectQuery("SELECT * FROM users WHERE id = ?", rows, nil)
 
     cfg := &config.Config{}
     handler := &UserHandler{db: mockDB}
@@ -388,7 +353,8 @@ func TestUserService_GetUser(t *testing.T) {
     })
 
     t.Run("database_failure", func(t *testing.T) {
-        mockDB := fixtures.NewFailingDatabase(sql.ErrConnDone)
+        mockDB := &mocks.MockDatabase{}
+        mockDB.ExpectQuery("SELECT * FROM users", nil, sql.ErrConnDone)
         // ... test failure case
     })
 

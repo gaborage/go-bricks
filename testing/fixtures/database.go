@@ -5,33 +5,20 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"fmt"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/stretchr/testify/mock"
 
-	"github.com/gaborage/go-bricks/database/types"
 	"github.com/gaborage/go-bricks/testing/mocks"
 )
 
-// Database type constants
-const (
-	MockDatabaseType     = "mock"
-	PostgresDatabaseType = "postgres"
-	OracleDatabaseType   = "oracle"
-)
+// MockDatabaseType is the database type NewHealthyDatabase reports.
+const MockDatabaseType = "mock"
 
 // Database stats field constants
 const (
 	OpenConnectionsField = "open_connections"
 	InUseField           = "in_use"
 	IdleField            = "idle"
-)
-
-// Migration table constants
-const (
-	DefaultMigrationTable = "schema_migrations"
-	OracleMigrationTable  = "SCHEMA_MIGRATIONS"
 )
 
 // Default database stats values
@@ -52,40 +39,6 @@ func getDefaultStats() map[string]any {
 	}
 }
 
-// createFailingRow returns a types.Row whose Scan will return the provided error.
-// The err parameter is the error that will be produced when scanning the returned Row.
-func createFailingRow(err error) types.Row {
-	// Create a mock database connection that will return an error
-	db, sqlMock, mockErr := sqlmock.New()
-	if mockErr != nil {
-		panic(mockErr) // NOSONAR: Test fixture - panic on setup failure is intentional
-	}
-	defer db.Close()
-
-	sqlMock.ExpectQuery(".*").WillReturnError(err)
-
-	row := db.QueryRowContext(context.Background(), "SELECT")
-	return types.NewRowFromSQL(row)
-}
-
-// failingResult implements sql.Result to return errors from its methods
-type failingResult struct {
-	err error
-}
-
-func (r failingResult) LastInsertId() (int64, error) {
-	return 0, r.err
-}
-
-func (r failingResult) RowsAffected() (int64, error) {
-	return 0, r.err
-}
-
-// createFailingResult creates a sql.Result that will return the specified error from its methods
-func createFailingResult(err error) sql.Result {
-	return failingResult{err: err}
-}
-
 // NewHealthyDatabase creates a mock database that responds positively to health checks
 // and basic operations. This is useful for testing happy path scenarios.
 func NewHealthyDatabase() *mocks.MockDatabase {
@@ -94,91 +47,6 @@ func NewHealthyDatabase() *mocks.MockDatabase {
 	mockDB.ExpectHealthCheck(true)
 	mockDB.ExpectDatabaseType(MockDatabaseType)
 	mockDB.ExpectStats(getDefaultStats(), nil)
-
-	return mockDB
-}
-
-// NewFailingDatabase creates a mock database that fails health checks and operations.
-// This is useful for testing error scenarios and failure handling.
-func NewFailingDatabase(err error) *mocks.MockDatabase {
-	if err == nil {
-		err = sql.ErrConnDone
-	}
-
-	mockDB := &mocks.MockDatabase{}
-
-	// Setup failing responses
-	mockDB.ExpectHealthCheck(false)
-	mockDB.On("Query", mock.Anything, mock.Anything, mock.Anything).Return((*sql.Rows)(nil), err)
-	// QueryRow should result in an error when called
-	mockDB.On("QueryRow", mock.Anything, mock.Anything, mock.Anything).Return(createFailingRow(err))
-	mockDB.On("Exec", mock.Anything, mock.Anything, mock.Anything).Return(createFailingResult(err), nil)
-	mockDB.On("Begin", mock.Anything).Return((*mocks.MockTx)(nil), err)
-
-	return mockDB
-}
-
-// NewDatabaseWithData creates a mock database pre-configured with data responses.
-// The data map keys are SQL queries (can be partial matches) and values are the rows to return.
-//
-// Example:
-//
-//	data := map[string][]any{
-//	  "SELECT * FROM users": {
-//	    []any{1, "John", "john@example.com"},
-//	    []any{2, "Jane", "jane@example.com"},
-//	  },
-//	}
-//	mockDB := fixtures.NewDatabaseWithData(data)
-func NewDatabaseWithData(data map[string][]any) *mocks.MockDatabase {
-	mockDB := NewHealthyDatabase()
-
-	for query, rowData := range data {
-		if len(rowData) == 0 {
-			continue
-		}
-		// Convert the data to the correct format
-		rowsData := make([][]any, len(rowData))
-		for i, row := range rowData {
-			cells, ok := row.([]any)
-			if !ok {
-				// NOSONAR: Test fixture - panic on setup failure is intentional
-				panic(fmt.Sprintf("fixtures: NewDatabaseWithData query %q row %d is %T, want []any", query, i, row))
-			}
-			rowsData[i] = cells
-		}
-
-		// Assume first row defines column structure
-		columns := make([]string, len(rowsData[0]))
-		for i := range columns {
-			columns[i] = "col" + string(rune('A'+i)) // Generate column names like "colA", "colB"
-		}
-		rows := NewMockRows(columns, rowsData)
-		if rows.Err() != nil {
-			panic(rows.Err()) // NOSONAR: Test fixture - panic on setup failure is intentional
-		}
-		mockDB.ExpectQuery(query, rows, nil)
-	}
-
-	return mockDB
-}
-
-// NewReadOnlyDatabase creates a mock database that only allows read operations.
-// Write operations will fail with an appropriate error.
-func NewReadOnlyDatabase() *mocks.MockDatabase {
-	mockDB := NewHealthyDatabase()
-
-	rows := NewMockRows([]string{"colA"}, [][]any{{1}, {2}, {3}})
-	if rows.Err() != nil {
-		panic(rows.Err()) // NOSONAR: Test fixture - panic on setup failure is intentional
-	}
-	mockDB.On("Query", mock.Anything, mock.Anything, mock.Anything).Return(rows, nil)
-	mockDB.On("QueryRow", mock.Anything, mock.Anything, mock.Anything).Return(createFailingRow(sql.ErrNoRows))
-
-	// Fail write operations
-	readOnlyErr := errors.New("database is read-only")
-	mockDB.On("Exec", mock.Anything, mock.Anything, mock.Anything).Return(nil, readOnlyErr)
-	mockDB.On("Begin", mock.Anything).Return((*mocks.MockTx)(nil), readOnlyErr)
 
 	return mockDB
 }
@@ -285,32 +153,4 @@ func NewFailedTransaction(commitErr error) *mocks.MockTx {
 	mockTx.ExpectFailedTransaction(commitErr)
 
 	return mockTx
-}
-
-// Database Type Helpers
-
-// NewPostgreSQLDatabase creates a mock database that behaves like PostgreSQL.
-func NewPostgreSQLDatabase() *mocks.MockDatabase {
-	mockDB := &mocks.MockDatabase{}
-
-	// Setup healthy responses for PostgreSQL
-	mockDB.ExpectHealthCheck(true)
-	mockDB.ExpectDatabaseType(PostgresDatabaseType)
-	mockDB.ExpectStats(getDefaultStats(), nil)
-	mockDB.On("MigrationTable").Return(DefaultMigrationTable)
-
-	return mockDB
-}
-
-// NewOracleDatabase creates a mock database that behaves like Oracle.
-func NewOracleDatabase() *mocks.MockDatabase {
-	mockDB := &mocks.MockDatabase{}
-
-	// Setup healthy responses for Oracle
-	mockDB.ExpectHealthCheck(true)
-	mockDB.ExpectDatabaseType(OracleDatabaseType)
-	mockDB.ExpectStats(getDefaultStats(), nil)
-	mockDB.On("MigrationTable").Return(OracleMigrationTable)
-
-	return mockDB
 }
