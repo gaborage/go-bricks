@@ -2278,7 +2278,8 @@ under an alias that does not end in `trace`; `httpclient.IsJOSEError` becomes `j
 `messaging.Client` keeps `Close` and `IsReady` and drops only `Consume`; three
 `testing/fixtures` constructors return `*mocks.MockAMQPClient`, with the new
 `ExpectConsumeFromQueueAny`. A consumer inlines the literal of any removed `testing` constant, and
-the deprecated cache assertion becomes `AssertOperationCountAtLeast`. See [migrations.md](migrations.md) `[C71.13]`–`[C71.17]`.
+the deprecated cache assertion becomes `AssertOperationCountAtLeast`. See [migrations.md](migrations.md) `[C71.13]`–`[C71.17]`. Amended 2026-12-31:
+the `testing/fixtures` and `testing/mocks` helpers with no known caller are deleted too (`[C78.5]`).
 
 **Key Benefits:** one spelling per name, so a consumer's grep for a call site finds all of them.
 

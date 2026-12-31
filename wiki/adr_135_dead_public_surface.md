@@ -6,6 +6,27 @@
 its detection grep) · [ADR-008](adr_008_database_testing_interface_segregation.md) (the narrow
 `messaging.Client`) · [ADR-096](adr_096_typed_publish_door.md) (`messaging.Client` carries no publish)
 
+## Amendment (2026-12-31): the test helpers nothing uses are deleted
+
+Much of `testing/fixtures` and `testing/mocks` had no caller, in the framework or in any known
+service. Each unused name was put to the same test as the names below and is gone; the helpers with
+a known caller, such as `MockTx` and `fixtures.NewHealthyDatabase`, stay.
+
+| Removed | Replacement |
+| --- | --- |
+| `mocks.MockRegistry`, `NewMockRegistry`, `fixtures.NewWorkingRegistry`, `NewFailingRegistry` | `messaging.NewRegistry(mocks.NewMockAMQPClient(), log)`, the registry itself |
+| `mocks.MockStatement` | a type of your own that implements `types.Statement` |
+| `fixtures.NewWorkingMessagingClient`, `NewWorkingAMQPClient`, `NewMessageSimulator` | `mocks.NewMockAMQPClient()` with the `Expect*Any` helpers and `SimulateMessage` |
+| `fixtures.NewFailingMessagingClient`, `NewFailingAMQPClient`, `NewDisconnectedMessagingClient` | the same mock with an error, or `ExpectIsReady(false)`; for a failed publish, `messaging/testing.CapturePublisher[T].Fail` |
+| `fixtures.NewMockDelivery`, `NewJSONDelivery`, `NewTextDelivery` | an `amqp.Delivery` literal |
+| `fixtures.New{Exchange,Queue,Binding,Publisher,Consumer}Declaration` | the `messaging` declaration literal |
+| `fixtures.NewFailingDatabase`, `NewDatabaseWithData`, `NewReadOnlyDatabase`, `NewPostgreSQLDatabase`, `NewOracleDatabase` | `mocks.MockDatabase` with `Expect*`, `fixtures.NewMockRows`, or `database/testing.NewTestDB` |
+| the constants of `testing/fixtures`, except `MockDatabaseType` and the stats ones | the literal |
+
+A mock of a registry agrees with whatever the test tells it, while the real one applies the
+framework's own rules and needs no broker to register a declaration, so the replacement tests more.
+Atom: `[C78.5]`.
+
 ## Context
 
 A sweep of the exported surface found names that only forward to another exported name, and names
@@ -57,7 +78,7 @@ trace-context middleware, and now uses `trace`.
 `NewFailingMessagingClient` and `NewMessageSimulator` now return `*mocks.MockAMQPClient`, which
 embeds `*MockMessagingClient` and still satisfies `messaging.Client`, and set their consume
 expectations with `ExpectConsumeFromQueueAny`. A simulator's preloaded messages arrive through
-`ConsumeFromQueue`. `NewDisconnectedMessagingClient` is unchanged, and the three logger-level
+`ConsumeFromQueue`. `NewDisconnectedMessagingClient` is unchanged (all four are deleted by the 2026-12-31 amendment), and the three logger-level
 constants in `testing` stay.
 
 ## Alternatives considered
