@@ -20114,13 +20114,14 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
 - detect:
 
   ```bash
-  git grep -nE '(^|[^A-Za-z0-9_])(New)?MockRegistry([^A-Za-z0-9_]|$)|[.]MockStatement([^A-Za-z0-9_]|$)' -- '*.go'
-  git grep -nE '[.]New(Failing|ReadOnly|PostgreSQL|Oracle)Database[(]|[.]NewDatabaseWithData[(]|[.]New(Working|Failing|Disconnected)(MessagingClient|AMQPClient|Registry)[(]|[.]NewMessageSimulator[(]|[.]New(Mock|JSON|Text)Delivery[(]|[.]New(Exchange|Queue|Binding|Publisher|Consumer)Declaration[(]' -- '*.go'
+  git grep -nE '(^|[^A-Za-z0-9_])(New)?MockRegistry([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])MockStatement([^A-Za-z0-9_]|$)' -- '*.go'
+  git grep -nE '(^|[^A-Za-z0-9_])New((Failing|ReadOnly|PostgreSQL|Oracle)Database|DatabaseWithData|(Working|Failing|Disconnected)(MessagingClient|AMQPClient|Registry)|MessageSimulator|(Mock|JSON|Text)Delivery|(Exchange|Queue|Binding|Publisher|Consumer)Declaration)([^A-Za-z0-9_]|$)' -- '*.go'
   git grep -nE 'fixtures[.]([A-Za-z]+Header|[A-Za-z]+ContentType|Test(QueueName|ConsumerTag)|(Postgres|Oracle)DatabaseType|(Default|Oracle)MigrationTable)([^A-Za-z0-9_]|$)' -- '*.go'
   ```
 
   Keep only hits in a file that imports `github.com/gaborage/go-bricks/testing/mocks` or
-  `testing/fixtures`. An import under another alias needs that alias in the third command.
+  `testing/fixtures`. An import under another alias needs that alias in the third command, and a
+  dot-import uses the constants bare; let the build name those.
 - gate: match = a kept hit. no-match = none.
 - scope: deleted from `testing/mocks`: `MockRegistry`, `NewMockRegistry`, `MockStatement`. Deleted
   from `testing/fixtures`: everything `messaging.go` exported, `NewFailingDatabase`,
@@ -20144,10 +20145,11 @@ ADR-065 made `keystore.secretminlength` a tri-state pointer and kept `0` as a
   | the delivery and declaration builders | an `amqp.Delivery` or `messaging.*Declaration` literal |
   | `NewFailingDatabase`, `NewReadOnlyDatabase` | `mocks.MockDatabase` with the error on the `Expect*` helper of each call the test makes |
   | `NewDatabaseWithData` | `mocks.MockDatabase` with `ExpectQuery(sql, fixtures.NewMockRows(columns, rows), nil)`, or `database/testing.NewTestDB` |
-  | `NewPostgreSQLDatabase`, `NewOracleDatabase` | `mocks.MockDatabase` with `ExpectDatabaseType(database.PostgreSQL)`; that value is `postgresql`, where the fixture reported `postgres` |
+  | `NewPostgreSQLDatabase`, `NewOracleDatabase` | `mocks.MockDatabase` with `ExpectDatabaseType(database.PostgreSQL)` or `ExpectDatabaseType(database.Oracle)`; the first is `postgresql`, where the fixture reported `postgres` |
   | the constants | the literal |
 
-- verify: `go vet ./...`, plus `go vet -tags=<tag> ./...` for each build tag your test files carry.
+- verify: `go vet ./...`, plus `go vet -tags=<tag> ./...` for each build tag your test files carry,
+  and for each combination (`-tags=<a>,<b>`) that a file requires together.
 - ref: [ADR-135](adr_135_dead_public_surface.md) · [TESTING.md](../TESTING.md)
 
 ---
