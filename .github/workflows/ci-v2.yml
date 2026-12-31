@@ -153,9 +153,10 @@ jobs:
               - 'sonar-project.properties'
               - '.github/workflows/ci-v2.yml'
               - '.github/actions/**'
-              # The coverage producers and SonarCloud's merge run it, so an awk-only
-              # change must reach the coverage and Sonar jobs that gate on `code`.
+              # The coverage producers and SonarCloud's merge run these, so a change to
+              # either must reach the coverage and Sonar jobs that gate on `code`.
               - 'scripts/cover-dedup.awk'
+              - 'scripts/test-leg.sh'
               - 'tools/migration/go.mod'
               - 'tools/migration/go.sum'
               - 'tools/migration/Makefile'
@@ -197,11 +198,13 @@ jobs:
     # ANY non-doc change — including tools/migration-only bumps — keeping the
     # merged SonarCloud report complete. See the `code` filter rationale.
     if: needs.changes.outputs.code == 'true'
-    # The Windows leg is framework-test-windows below. This one-entry matrix
-    # keeps the check name framework-test (ubuntu-latest).
+    # Windows runs in framework-test-windows below. The Makefile's UNIT_LEGS owns
+    # the split; a new package lands in rest.
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest]
+        leg: &unit-legs [heavy, rest]
     # Pinned ahead of ubuntu-latest's move to 26.04: the Go cache keys by
     # runner image, so jobs alternating images miss it. matrix.os stays
     # ubuntu-latest to keep the check names (and migrate-tool-build's guards).
@@ -226,7 +229,7 @@ jobs:
         uses: ./.github/actions/go-cache
         with:
           family: fw-test
-          writer: 'true'
+          writer: ${{ matrix.leg == 'rest' }}
 
       # Only the proxy fetch is retried: a go.sum mismatch fails every attempt
       # alike. bash, not the Windows default, so the Windows aliases run it too.
@@ -255,41 +258,23 @@ jobs:
           key: ${{ steps.gocache.outputs.primary-key }}
 
       - name: Run tests (Unix)
-        run: |
-          set -euo pipefail
-          # Test all packages - tools/* are separate modules, excluded automatically
-          go test -race -cover -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
-          # -coverpkg writes every block once per test binary; collapse the copies.
-          # Plain commands, not an && chain, so errexit sees awk's exit status.
-          awk -f scripts/cover-dedup.awk coverage.out > coverage.out.dedup
-          # The deduped profile must give go test's own -func report and block set
-          # (the block set catches a change -func's 0.1% rounding hides).
-          go tool cover -func=coverage.out > cover-func-raw.txt
-          go tool cover -func=coverage.out.dedup > cover-func-dedup.txt
-          if ! cmp -s cover-func-raw.txt cover-func-dedup.txt; then
-            echo "::error::cover-dedup.awk changed the go tool cover -func report"
-            diff cover-func-raw.txt cover-func-dedup.txt | head -n 20 || true
-            exit 1
-          fi
-          sed '1d; s/ [0-9][0-9]*$//' coverage.out | LC_ALL=C sort -u > cover-blocks-raw.txt
-          sed '1d; s/ [0-9][0-9]*$//' coverage.out.dedup | LC_ALL=C sort > cover-blocks-dedup.txt
-          if ! cmp -s cover-blocks-raw.txt cover-blocks-dedup.txt; then
-            echo "::error::cover-dedup.awk changed the set of coverage blocks"
-            diff cover-blocks-raw.txt cover-blocks-dedup.txt | head -n 20 || true
-            exit 1
-          fi
-          mv coverage.out.dedup coverage.out
+        env:
+          LEG: ${{ matrix.leg }}
+        run: scripts/test-leg.sh unit "$LEG"
 
       # framework-build runs the guards whenever `framework` is true (see there).
       - name: Enforce ADR-026 allocation guards (no -race)
-        if: needs.changes.outputs.framework != 'true'
+        if: matrix.leg == 'rest' && needs.changes.outputs.framework != 'true'
         run: make test-alloc
 
       - name: Upload unit test coverage artifact (Ubuntu only)
         uses: actions/upload-artifact@v7
         with:
-          name: coverage-unit
-          path: coverage.out
+          name: coverage-unit-${{ matrix.leg }}
+          path: &leg-artifact |
+            coverage-leg.out
+            leg-full.txt
+            leg-ran.txt
           retention-days: 7
           overwrite: true
 
@@ -304,8 +289,10 @@ jobs:
     # of scripts/**) or a saving run, so the job runs on either filter.
     if: needs.changes.outputs.code == 'true' || needs.changes.outputs.framework == 'true'
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest]
+        leg: *unit-legs
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
 
@@ -325,17 +312,17 @@ jobs:
 
       - *fw-setup-go
 
-      # This job writes fw-build's Windows entry.
+      # Leg rest writes fw-build's Windows entry.
       - name: Restore Go cache
         id: gocache
         uses: ./.github/actions/go-cache
         with:
           family: fw-build
-          writer: 'true'
+          writer: ${{ matrix.leg == 'rest' }}
 
       - *go-mod-download
 
-      # framework-build's Windows leg, overlapping the tests. It gates in its
+      # framework-build's Windows leg, overlapping leg rest's tests. It gates in its
       # body, not with if: (a wait on a skipped background step is
       # undocumented), and always builds on a saving run (push with an
       # exact-key miss) so the saved entry holds the plain build output. Wait
@@ -348,7 +335,9 @@ jobs:
         env:
           FW: ${{ needs.changes.outputs.framework }}
           SAVE: ${{ steps.gocache.outputs.save }}
+          LEG: ${{ matrix.leg }}
         run: |
+          if ($env:LEG -ne 'rest') { exit 0 }
           if ($env:FW -ne 'true' -and $env:SAVE -ne 'true') { exit 0 }
           $packages = go list ./... | Where-Object { $_ -notmatch '/tools(/|$)' }
           if (-not $packages) {
@@ -367,10 +356,11 @@ jobs:
           # cache: the work disk, or '' (Go's default) when the work-disk step
           # set none. A bare '' would put it back on C:.
           GOCACHE: ${{ steps.gocache.outputs.save == 'true' && format('{0}\go-build-race', runner.temp) || env.GOCACHE }}
+          LEG: ${{ matrix.leg }}
         run: |
-          $packages = go list ./... | Where-Object { $_ -notmatch '/tools(/|$)' }
-          if (-not $packages) {
-            Write-Host "No packages found to test"
+          $packages = make -s --no-print-directory unit-leg "LEG=$env:LEG"
+          if ($LASTEXITCODE -ne 0 -or -not $packages) {
+            Write-Host "No packages found to test in leg $env:LEG"
             exit 1
           }
 
@@ -472,14 +462,11 @@ jobs:
     needs: changes
     # Gates on `code` so integration coverage is part of every merged report.
     if: needs.changes.outputs.code == 'true'
-    # Leg db runs ./migration (PostgreSQL plus the Flyway JVM) with every
-    # Oracle-bound package and ./messaging, leg rest the remainder, to balance
-    # the legs. The Makefile's INTEGRATION_LEGS owns the split; a new package
-    # lands in rest.
+    # The Makefile's INTEGRATION_LEGS owns the split; a new package lands in rest.
     strategy:
       fail-fast: false
       matrix:
-        leg: [db, rest]
+        leg: [migration, messaging, heavy, rest]
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -517,14 +504,16 @@ jobs:
         background: true
         timeout-minutes: 10
         run: |
+          # Leg heavy starts no container.
+          [ "$INTEG_LEG" != heavy ] || exit 0
           echo "Warming Docker cache with container images..."
           pids=""
           # renovate: datasource=docker depName=postgres
           docker pull postgres:19.0-alpine &
           pids="$pids $!"
-          # Only leg db starts Oracle and only leg rest Redis; testcontainers
-          # pulls any other image on demand.
-          if [ "$INTEG_LEG" = db ]; then
+          # Only legs migration and messaging start Oracle and only leg rest
+          # Redis; testcontainers pulls any other image on demand.
+          if [ "$INTEG_LEG" = migration ] || [ "$INTEG_LEG" = messaging ]; then
           # renovate: datasource=docker depName=gvenzl/oracle-free
           docker pull gvenzl/oracle-free:23.26.4-slim &
           pids="$pids $!"
@@ -532,7 +521,7 @@ jobs:
           # renovate: datasource=docker depName=rabbitmq
           docker pull rabbitmq:4.4.2-management-alpine &
           pids="$pids $!"
-          if [ "$INTEG_LEG" != db ]; then
+          if [ "$INTEG_LEG" = rest ]; then
           # renovate: datasource=docker depName=redis
           docker pull redis:8.12.2-alpine &
           pids="$pids $!"
@@ -607,7 +596,7 @@ jobs:
       # Only push runs save, so pull requests never store a copy of their own,
       # and only one leg, so the legs never race to reserve the key.
       - name: Save Flyway CLI
-        if: matrix.leg == 'db' && github.event_name == 'push' && steps.cache-flyway.outputs.cache-hit != 'true'
+        if: matrix.leg == 'migration' && github.event_name == 'push' && steps.cache-flyway.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: /tmp/flyway-${{ env.FLYWAY_VERSION }}
@@ -621,59 +610,18 @@ jobs:
       - name: Wait for container image pre-pull
         wait: prepull
 
+      # The integration tag adds the integration tests to each package's unit
+      # tests; both run.
       - name: Run integration tests
         run: |
-          set -euo pipefail
           docker info >/dev/null 2>&1 || { echo "Docker is not running"; exit 1; }
-          echo "Running integration tests with testcontainers..."
-          # integration-leg fails closed; the Makefile lists the cases. -e
-          # leaves package load errors to go test's per-package report.
-          # SonarCloud checks integ-full.txt and every leg's integ-ran.txt.
-          make -s --no-print-directory integration-leg LEG="$INTEG_LEG" > integ-leg.txt
-          mapfile -t pkgs < integ-leg.txt
-          go list -e -tags=integration ./... | LC_ALL=C sort > integ-full.txt
-          # The integration tag adds the integration tests to each package's
-          # unit tests; both run.
-          # -timeout 15m is an interim safeguard for the ADR-020 rollout window;
-          # revert (or hold at 15m) once schema-per-test proves stable across
-          # 20 consecutive green runs (issue #404).
-          go test -race -parallel 2 -timeout 15m -tags=integration -covermode=atomic -coverpkg=./... -coverprofile=coverage-integration.out "${pkgs[@]}" | tee go-test.log
-          # Each package of the leg reports once: `ok`, `?` (no test files), or
-          # a tab-led coverage-only line (no tests, under -coverpkg).
-          awk -F'\t' '$1 ~ /^(ok|\?) *$/ || ($1 == "" && $3 == "" && $4 ~ /^coverage:/) { print $2 }' go-test.log \
-            | LC_ALL=C sort > integ-ran.txt
-          if ! LC_ALL=C sort integ-leg.txt | cmp -s - integ-ran.txt; then
-            echo "::error::the packages that reported a result differ from leg $INTEG_LEG's list"
-            diff <(LC_ALL=C sort integ-leg.txt) integ-ran.txt || true
-            exit 1
-          fi
-          # Collapse the per-test-binary block copies and check the result against
-          # go test's own profile, as framework-test does.
-          awk -f scripts/cover-dedup.awk coverage-integration.out > coverage-integration.out.dedup
-          go tool cover -func=coverage-integration.out > cover-func-raw.txt
-          go tool cover -func=coverage-integration.out.dedup > cover-func-dedup.txt
-          if ! cmp -s cover-func-raw.txt cover-func-dedup.txt; then
-            echo "::error::cover-dedup.awk changed the go tool cover -func report"
-            diff cover-func-raw.txt cover-func-dedup.txt | head -n 20 || true
-            exit 1
-          fi
-          sed '1d; s/ [0-9][0-9]*$//' coverage-integration.out | LC_ALL=C sort -u > cover-blocks-raw.txt
-          sed '1d; s/ [0-9][0-9]*$//' coverage-integration.out.dedup | LC_ALL=C sort > cover-blocks-dedup.txt
-          if ! cmp -s cover-blocks-raw.txt cover-blocks-dedup.txt; then
-            echo "::error::cover-dedup.awk changed the set of coverage blocks"
-            diff cover-blocks-raw.txt cover-blocks-dedup.txt | head -n 20 || true
-            exit 1
-          fi
-          mv coverage-integration.out.dedup coverage-integration.out
+          scripts/test-leg.sh integration "$INTEG_LEG"
 
       - name: Upload integration test coverage artifact
         uses: actions/upload-artifact@v7
         with:
           name: coverage-integration-${{ matrix.leg }}
-          path: |
-            coverage-integration.out
-            integ-full.txt
-            integ-ran.txt
+          path: *leg-artifact
           retention-days: 7
           overwrite: true
 
@@ -1525,7 +1473,7 @@ jobs:
       # All three coverage jobs gate on `code`, so on any non-doc change they
       # all ran and uploaded their artifacts. Download them unconditionally — a
       # missing named artifact fails its download step; a pattern that matches
-      # nothing does not, so the proof below counts the integration legs. The
+      # nothing does not, so the proof below counts the legs. The
       # producers keep them 7 days, so re-running this job alone finds them.
       # They unpack under runner.temp and only the profiles reach the checkout:
       # this job holds SONAR_TOKEN, so no other file an artifact carries may
@@ -1536,7 +1484,9 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with: &dl-unit
-          name: coverage-unit
+          # One subdirectory per leg's artifact (two or more legs; a lone match
+          # lands flat and fails the proof below).
+          pattern: coverage-unit-*
           path: ${{ runner.temp }}/cov/unit
 
       - name: Download unit test coverage (retry)
@@ -1550,8 +1500,6 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with: &dl-integration
-          # One subdirectory per leg's artifact (two or more legs; a lone match
-          # lands flat and fails the proof below).
           pattern: coverage-integration-*
           path: ${{ runner.temp }}/cov/integration
 
@@ -1597,47 +1545,54 @@ jobs:
             echo "::error::$1 download: no attempt passed (first: ${2:-none}, retry: ${3:-none})"
             return 1
           }
-          passed coverage-unit "$UNIT" "$UNIT_RETRY"
+          passed 'coverage-unit-*' "$UNIT" "$UNIT_RETRY"
           passed 'coverage-integration-*' "$INTEGRATION" "$INTEGRATION_RETRY"
           passed migrate-tool-coverage-report "$MIGRATE" "$MIGRATE_RETRY"
 
-      # Data only: the lists are compared, never run. Every leg lists the same
-      # full package set, and each package reported a result in exactly one.
-      - name: Prove every integration package ran in exactly one leg
+      # Data only: the lists are compared, never run. Every leg of a suite lists
+      # the same full package set, and each package reported a result in exactly
+      # one.
+      - name: Prove every package ran in exactly one leg of each suite
         run: |
           set -euo pipefail
           export LC_ALL=C
-          [ ! -e "$RUNNER_TEMP/cov/integration/integ-full.txt" ] \
-            || { echo "::error::a lone coverage-integration-* artifact was extracted flat; the matrix needs two or more legs"; exit 1; }
-          legs=("$RUNNER_TEMP"/cov/integration/coverage-integration-*/)
-          [ -d "${legs[0]}" ] || { echo "::error::no coverage-integration-* artifact was downloaded"; exit 1; }
-          for d in "${legs[@]}"; do
-            for f in coverage-integration.out integ-full.txt integ-ran.txt; do
-              [ -s "$d$f" ] || { echo "::error::$d$f is missing or empty"; exit 1; }
+          for suite in unit integration; do
+            dir="$RUNNER_TEMP/cov/$suite"
+            [ ! -e "$dir/leg-full.txt" ] \
+              || { echo "::error::a lone coverage-$suite-* artifact was extracted flat; the matrix needs two or more legs"; exit 1; }
+            legs=("$dir/coverage-$suite-"*/)
+            [ -d "${legs[0]}" ] || { echo "::error::no coverage-$suite-* artifact was downloaded"; exit 1; }
+            for d in "${legs[@]}"; do
+              for f in coverage-leg.out leg-full.txt leg-ran.txt; do
+                [ -s "$d$f" ] || { echo "::error::$d$f is missing or empty"; exit 1; }
+              done
+              cmp -s "${legs[0]}leg-full.txt" "${d}leg-full.txt" \
+                || { echo "::error::${legs[0]} and $d list different full package sets"; exit 1; }
             done
-            cmp -s "${legs[0]}integ-full.txt" "${d}integ-full.txt" \
-              || { echo "::error::${legs[0]} and $d list different full package sets"; exit 1; }
+            ran="$(sort "${legs[@]/%/leg-ran.txt}")"
+            twice="$(printf '%s\n' "$ran" | uniq -d)"
+            [ -z "$twice" ] || { echo "::error::packages that ran in more than one $suite leg: $(echo $twice)"; exit 1; }
+            full="$(sort -u "${legs[0]}leg-full.txt")"
+            if [ "$ran" != "$full" ]; then
+              echo "::error::the legs' ran lists are not the full $suite package set"
+              diff <(printf '%s\n' "$full") <(printf '%s\n' "$ran") || true
+              exit 1
+            fi
+            echo "$suite: ${#legs[@]} legs; each of $(printf '%s\n' "$ran" | wc -l) packages ran exactly once"
           done
-          ran="$(sort "${legs[@]/%/integ-ran.txt}")"
-          twice="$(printf '%s\n' "$ran" | uniq -d)"
-          [ -z "$twice" ] || { echo "::error::packages that ran in more than one leg: $(echo $twice)"; exit 1; }
-          full="$(sort -u "${legs[0]}integ-full.txt")"
-          if [ "$ran" != "$full" ]; then
-            echo "::error::the legs' ran lists are not the full integration package set"
-            diff <(printf '%s\n' "$full") <(printf '%s\n' "$ran") || true
-            exit 1
-          fi
-          echo "${#legs[@]} legs; each of $(printf '%s\n' "$ran" | wc -l) packages ran exactly once"
 
       - name: Stage coverage profiles
         run: |
           set -euo pipefail
-          cp "$RUNNER_TEMP/cov/unit/coverage.out" coverage.out
-          # The legs' profiles as one: one mode line, then cover-dedup.awk sums
+          # A suite's legs as one profile: one mode line, then cover-dedup.awk sums
           # the blocks they share, so the split leaves every count unchanged.
-          legs=("$RUNNER_TEMP"/cov/integration/coverage-integration-*/coverage-integration.out)
-          { head -n 1 "${legs[0]}"; for f in "${legs[@]}"; do tail -n +2 "$f"; done; } \
-            | awk -f scripts/cover-dedup.awk > coverage-integration.out
+          join_legs() {
+            legs=("$RUNNER_TEMP/cov/$1/coverage-$1-"*/coverage-leg.out)
+            { head -n 1 "${legs[0]}"; for f in "${legs[@]}"; do tail -n +2 "$f"; done; } \
+              | awk -f scripts/cover-dedup.awk > "$2"
+          }
+          join_legs unit coverage.out
+          join_legs integration coverage-integration.out
           cp "$RUNNER_TEMP/cov/migrate/coverage.out" tools/migration/coverage.out
           for f in coverage.out coverage-integration.out tools/migration/coverage.out; do
             test -s "$f" || { echo "::error::downloaded coverage profile $f is empty"; exit 1; }
@@ -1866,8 +1821,8 @@ jobs:
   # reference a job that is not — that job's failure would reach this gate only
   # as a tolerated 'skipped'.
   # One exception: on the code path framework-integration-test and sonarcloud
-  # must be 'success', since the exactly-once proof over the integration legs
-  # runs in sonarcloud.
+  # must be 'success', since the exactly-once proof over the test legs runs
+  # in sonarcloud.
   # vuln-weekly is schedule-only and intentionally absent.
   # When you add a new PR job, add it to `needs:` here or it stays unenforced;
   # lint-docs fails the PR when one is missing (a new schedule-only job goes in

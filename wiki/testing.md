@@ -506,7 +506,7 @@ func TestFeature(t *testing.T) {
 
 Every integration binary in one `go test` invocation shares a single Ryuk reaper: CI pins `TESTCONTAINERS_SESSION_ID` to the run id (PR #943) in each leg of `framework-integration-test`, and locally testcontainers derives the same id from the parent `go test` process.
 
-Ryuk exits 10s after its last client disconnects; `go test` starts packages in command-line order (CI's `rest` leg lists them in import-path order, leg `db` in its `INTEGRATION_LEG_db` order; the `integration-leg` Makefile target owns the split), up to `-p` at a time, and the `internal/*`, `jose`, `keystore` and `logger` packages queued between the `database` group and `messaging` fill the slots for about that long — so `messaging` can look up a reaper that is already exiting.
+Ryuk exits 10s after its last client disconnects; `go test` starts packages in command-line order (CI's `rest` leg lists them in import-path order, a named leg in its `INTEGRATION_LEG_<name>` order; the `integration-leg` Makefile target owns the split), up to `-p` at a time, and the `internal/*`, `jose`, `keystore` and `logger` packages queued between the `database` group and `messaging` fill the slots for about that long — so `messaging` can look up a reaper that is already exiting.
 
 testcontainers-go v0.44.0 then hangs until the 60s deadline (`wait for reaper <id>: context deadline exceeded`), or gets a handshake EOF and loses its freshly created container to Ryuk's exit prune (`Reaper handshake failed: read ack: EOF`, then `RWLayer of container <id> is unexpectedly nil`).
 
