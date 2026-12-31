@@ -21,11 +21,13 @@ case "$suite" in
   *) echo "test-leg: unknown suite '$suite'" >&2; exit 2 ;;
 esac
 
-# same A B MESSAGE: fail with MESSAGE and the first differences unless A equals B.
+# same A B MESSAGE: fail with MESSAGE and the first differences unless file A
+# equals file B.
 same() {
-  cmp -s "$1" "$2" && return
-  echo "::error::$3"
-  diff "$1" "$2" | head -n 20 || true
+  local a="$1" b="$2" message="$3"
+  cmp -s "$a" "$b" && return
+  echo "::error::$message"
+  diff "$a" "$b" | head -n 20 || true
   exit 1
 }
 

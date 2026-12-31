@@ -1591,9 +1591,10 @@ jobs:
           # A suite's legs as one profile: one mode line, then cover-dedup.awk sums
           # the blocks they share, so the split leaves every count unchanged.
           join_legs() {
-            legs=("$RUNNER_TEMP/cov/$1/coverage-$1-"*/coverage-leg.out)
+            local suite="$1" out="$2" legs
+            legs=("$RUNNER_TEMP/cov/$suite/coverage-$suite-"*/coverage-leg.out)
             { head -n 1 "${legs[0]}"; for f in "${legs[@]}"; do tail -n +2 "$f"; done; } \
-              | awk -f scripts/cover-dedup.awk > "$2"
+              | awk -f scripts/cover-dedup.awk > "$out"
           }
           join_legs unit coverage.out
           join_legs integration coverage-integration.out
