@@ -1550,7 +1550,6 @@ func TestRunRetriesAHandlerErrorUpToTheBound(t *testing.T) {
 		panics        bool
 		wantOutcome   Outcome
 		wantAttempts  int
-		wantCalls     int
 		wantErr       error
 		wantPermanent bool
 	}{

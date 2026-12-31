@@ -541,10 +541,9 @@ func TestDelete(t *testing.T) {
 // Test WHERE clause methods
 func TestWhereClauseMethods(t *testing.T) {
 	tests := []struct {
-		name         string
-		setupQuery   func(*QueryBuilder) string
-		expectedSQL  string
-		expectedArgs []any
+		name        string
+		setupQuery  func(*QueryBuilder) string
+		expectedSQL string
 	}{
 		{
 			name: "WhereLte",

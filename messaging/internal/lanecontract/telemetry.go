@@ -17,11 +17,10 @@ import (
 	obtest "github.com/gaborage/go-bricks/observability/testing"
 )
 
-// The metrics the pipeline records for one delivery, and the attributes both
-// lanes' spans and records carry.
+// The consume count the pipeline records for one delivery, and the attributes
+// both lanes' spans and records carry.
 const (
-	metricConsumeDuration = "messaging.client.operation.duration"
-	metricConsumeCount    = "messaging.client.consumed.messages"
+	metricConsumeCount = "messaging.client.consumed.messages"
 
 	attrSystem      = "messaging.system"
 	attrOperation   = "messaging.operation.name"
