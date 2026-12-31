@@ -103,7 +103,8 @@ test-integration: docker-check ## Run integration tests (requires Docker)
 # lands there. Moving a package between legs is an edit here; adding or renaming a
 # leg also edits the workflow's matrix.leg lists, which must keep two or more legs
 # (download-artifact extracts a lone pattern match flat, failing SonarCloud's
-# proof; the Flyway save assumes leg migration holds ./migration). SonarCloud then
+# proof; the workflow installs Flyway only in leg migration, for
+# ./migration, and pre-pulls each leg's container images by leg name). SonarCloud then
 # proves each package ran in exactly one leg. The Oracle-bound packages stay spread
 # over legs migration and messaging: each boots its own container, and too many
 # booting at once overrun the 120s startup wait.
@@ -125,9 +126,10 @@ define print-leg
 		|| { echo "$@: go list -e $(2) ./... failed or found nothing" >&2; exit 1; }; \
 	case " rest $(strip $($(1)_LEGS)) " in *" $(LEG) "*) ;; *) \
 		echo "$@: unknown LEG '$(LEG)': rest or a $(1)_LEGS name" >&2; exit 1;; esac; \
+	mod="$$(GOWORK=off go list -m)" || exit 1; \
 	own=; out=; for e in $(foreach l,$($(1)_LEGS),$(addprefix $(l):,$($(1)_LEG_$(l)))); do \
 		l="$${e%%:*}"; p="$${e#*:}"; \
-		ip="$$(go list -e $(2) "$$p")" || exit 1; \
+		ip="$$mod/$${p#./}"; \
 		[ "$$(printf '%s\n' "$$all" | grep -cxF -- "$$ip")" = 1 ] \
 			|| { echo "$@: $$p is not exactly one package of ./..." >&2; exit 1; }; \
 		case "$$own " in *" $$ip "*) echo "$@: $$p is listed twice across the legs" >&2; exit 1;; esac; \

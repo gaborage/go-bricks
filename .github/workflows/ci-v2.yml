@@ -206,8 +206,8 @@ jobs:
         os: [ubuntu-latest]
         leg: &unit-legs [heavy, rest]
     # Pinned ahead of ubuntu-latest's move to 26.04: the Go cache keys by
-    # runner image, so jobs alternating images miss it. matrix.os stays
-    # ubuntu-latest to keep the check names (and migrate-tool-build's guards).
+    # runner image, so jobs alternating images miss it. matrix.os only
+    # names the check.
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -511,16 +511,18 @@ jobs:
           # renovate: datasource=docker depName=postgres
           docker pull postgres:19.0-alpine &
           pids="$pids $!"
-          # Only legs migration and messaging start Oracle and only leg rest
-          # Redis; testcontainers pulls any other image on demand.
+          # Legs migration and messaging start Oracle, messaging and rest
+          # RabbitMQ, rest Redis; testcontainers pulls any other image on demand.
           if [ "$INTEG_LEG" = migration ] || [ "$INTEG_LEG" = messaging ]; then
           # renovate: datasource=docker depName=gvenzl/oracle-free
           docker pull gvenzl/oracle-free:23.26.4-slim &
           pids="$pids $!"
           fi
+          if [ "$INTEG_LEG" != migration ]; then
           # renovate: datasource=docker depName=rabbitmq
           docker pull rabbitmq:4.4.2-management-alpine &
           pids="$pids $!"
+          fi
           if [ "$INTEG_LEG" = rest ]; then
           # renovate: datasource=docker depName=redis
           docker pull redis:8.12.2-alpine &
@@ -564,8 +566,10 @@ jobs:
           path: ${{ steps.gocache.outputs.paths }}
           key: ${{ steps.gocache.outputs.primary-key }}
 
+      # Only ./migration runs Flyway, so only leg migration sets it up.
       - name: Restore Flyway CLI
         id: cache-flyway
+        if: matrix.leg == 'migration'
         # The SHA256 is part of the cache key so a version/digest bump
         # invalidates the cached tarball automatically.
         uses: actions/cache/restore@v6
@@ -574,7 +578,7 @@ jobs:
           key: flyway-${{ env.FLYWAY_VERSION }}-${{ env.FLYWAY_SHA256 }}
 
       - name: Install Flyway CLI
-        if: steps.cache-flyway.outputs.cache-hit != 'true'
+        if: matrix.leg == 'migration' && steps.cache-flyway.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           # Flyway 12.x and later are distributed only from Redgate's server —
@@ -593,8 +597,7 @@ jobs:
           fi
           tar -xzf /tmp/flyway.tar.gz -C /tmp
 
-      # Only push runs save, so pull requests never store a copy of their own,
-      # and only one leg, so the legs never race to reserve the key.
+      # Only push runs save, so pull requests never store a copy of their own.
       - name: Save Flyway CLI
         if: matrix.leg == 'migration' && github.event_name == 'push' && steps.cache-flyway.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -603,6 +606,7 @@ jobs:
           key: ${{ steps.cache-flyway.outputs.cache-primary-key }}
 
       - name: Wire Flyway onto PATH
+        if: matrix.leg == 'migration'
         run: |
           sudo ln -sf "/tmp/flyway-${FLYWAY_VERSION}/flyway" /usr/local/bin/flyway
           flyway --version | head -3
@@ -1651,7 +1655,7 @@ jobs:
             unit_lines=$(wc -l < coverage.out)
             echo "Framework unit coverage: $unit_lines lines"
 
-            # The producer deduped it, so each line past the mode line is a distinct
+            # Deduped across legs at staging, so each line past the mode line is a distinct
             # block of the -coverpkg=./... set (~18.7k today) however few tests ran;
             # under 10k means that set collapsed or the profile is near-empty.
             if [ "$unit_lines" -lt 10000 ]; then

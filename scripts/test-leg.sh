@@ -21,6 +21,14 @@ case "$suite" in
   *) echo "test-leg: unknown suite '$suite'" >&2; exit 2 ;;
 esac
 
+# same A B MESSAGE: fail with MESSAGE and the first differences unless A equals B.
+same() {
+  cmp -s "$1" "$2" && return
+  echo "::error::$3"
+  diff "$1" "$2" | head -n 20 || true
+  exit 1
+}
+
 # The leg target fails closed; the Makefile lists the cases. -e leaves package
 # load errors to go test's per-package report.
 make -s --no-print-directory "$suite-leg" LEG="$leg" > leg.txt
@@ -34,11 +42,8 @@ go test -race "${limits[@]}" "${tags[@]}" -covermode=atomic -coverpkg=./... \
 # coverage-only line (no tests, under -coverpkg).
 awk -F'\t' '$1 ~ /^(ok|\?) *$/ || ($1 == "" && $3 == "" && $4 ~ /^coverage:/) { print $2 }' go-test.log \
   | LC_ALL=C sort > leg-ran.txt
-if ! LC_ALL=C sort leg.txt | cmp -s - leg-ran.txt; then
-  echo "::error::the packages that reported a result differ from $suite leg $leg's list"
-  diff <(LC_ALL=C sort leg.txt) leg-ran.txt || true
-  exit 1
-fi
+LC_ALL=C sort -o leg.txt leg.txt
+same leg.txt leg-ran.txt "the packages that reported a result differ from $suite leg $leg's list"
 
 # -coverpkg writes every block once per test binary; collapse the copies. The
 # deduped profile must give go test's own -func report and block set (the block
@@ -46,15 +51,7 @@ fi
 awk -f scripts/cover-dedup.awk coverage-leg.raw > coverage-leg.out
 go tool cover -func=coverage-leg.raw > cover-func-raw.txt
 go tool cover -func=coverage-leg.out > cover-func-dedup.txt
-if ! cmp -s cover-func-raw.txt cover-func-dedup.txt; then
-  echo "::error::cover-dedup.awk changed the go tool cover -func report"
-  diff cover-func-raw.txt cover-func-dedup.txt | head -n 20 || true
-  exit 1
-fi
+same cover-func-raw.txt cover-func-dedup.txt "cover-dedup.awk changed the go tool cover -func report"
 sed '1d; s/ [0-9][0-9]*$//' coverage-leg.raw | LC_ALL=C sort -u > cover-blocks-raw.txt
 sed '1d; s/ [0-9][0-9]*$//' coverage-leg.out | LC_ALL=C sort > cover-blocks-dedup.txt
-if ! cmp -s cover-blocks-raw.txt cover-blocks-dedup.txt; then
-  echo "::error::cover-dedup.awk changed the set of coverage blocks"
-  diff cover-blocks-raw.txt cover-blocks-dedup.txt | head -n 20 || true
-  exit 1
-fi
+same cover-blocks-raw.txt cover-blocks-dedup.txt "cover-dedup.awk changed the set of coverage blocks"
