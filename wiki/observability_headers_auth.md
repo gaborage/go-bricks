@@ -1,6 +1,6 @@
 # Observability Headers & Authentication
 
-**IMPORTANT:** OTLP headers (API keys, bearer tokens) are declared in YAML under `observability.{trace,metrics,logs}.headers`. An environment variable can set a header only when its name is one word, such as `authorization` ([details](#setting-a-header-from-an-environment-variable)).
+**IMPORTANT:** OTLP headers (API keys, bearer tokens) are declared in YAML under `observability.{trace,metrics,logs}.headers`. An environment variable can also set one, but a hyphenated name such as `api-key` needs a `-` in the variable name, which a shell's `export` refuses ([details](#setting-a-header-from-an-environment-variable)).
 
 **The 12-factor pattern still applies:** declare the header *structure* in YAML; keep the *secret value* out of committed YAML. Hardcoded secrets in committed YAML are forbidden.
 
@@ -117,7 +117,7 @@ A variable name is lowercased and each `_` becomes `.`, for `observability.*` as
 | Variable | Result |
 | --- | --- |
 | `OBSERVABILITY_TRACE_HEADERS_AUTHORIZATION` | sets the header `authorization` |
-| `OBSERVABILITY_TRACE_HEADERS_API-KEY` | sets `api-key`; Docker and Kubernetes accept the `-`, a POSIX `export` does not |
+| `OBSERVABILITY_TRACE_HEADERS_API-KEY` | sets `api-key`; Docker and Kubernetes accept the `-`, and so does `env 'OBSERVABILITY_TRACE_HEADERS_API-KEY=value' ./app`; a POSIX `export` does not |
 | `OBSERVABILITY_TRACE_HEADERS_API_KEY` | spells `headers.api.key`, a map where a header value belongs, so the observability config fails to decode |
 
 GoBricks never turns `_` into `-`, because it cannot know which header you meant (`api-key`? `x-api-key`?). For a hyphenated name, declaring the header *structure* in YAML and rendering *values* from env vars before GoBricks reads the file (via your deployment tooling — see Recommended Approach above) gives you the best of both:

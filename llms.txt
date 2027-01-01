@@ -4631,11 +4631,13 @@ keystore:
       private: { file: certs/our-signing.key.der }   # PKCS8 with PKCS1 fallback
     # Peer's signing public key — we VERIFY inbound JWS signatures with this
     partner-verify:
-      public:  { value: "${PARTNER_VERIFY_PUB_B64}" } # base64-encoded DER, rendered before startup, or set KEYSTORE_KEYS_PARTNER-VERIFY_PUBLIC_VALUE
+      public:  { value: "${PARTNER_VERIFY_PUB_B64}" } # base64-encoded DER
     # Peer's encryption public key — we ENCRYPT outbound JWE to this
     partner-encrypt:
       public:  { value: "${PARTNER_ENCRYPT_PUB_B64}" }
 ```
+
+GoBricks does not expand `${...}`: render both placeholders before startup, or set `KEYSTORE_KEYS_PARTNER-VERIFY_PUBLIC_VALUE` and `KEYSTORE_KEYS_PARTNER-ENCRYPT_PUBLIC_VALUE`. Docker and Kubernetes accept the `-` in those names; a shell's `export` does not, but `env 'NAME=value' ./app` does.
 
 Wire it in `main.go` — the keystore module **must** be registered before any module declaring jose-tagged routes; the framework wires `deps.KeyStore` + `deps.Logger` + `deps.Tracer` + `deps.MeterProvider` into the JOSE middleware automatically:
 

@@ -866,7 +866,7 @@ Modules access tenant resources via `deps.DB(ctx)` and `deps.Messaging(ctx)`; th
 
 Implement `app.TenantStore` to integrate with AWS Secrets Manager, HashiCorp Vault, or custom backends.
 
-See [MULTI_TENANT.md](MULTI_TENANT.md) for detailed architecture and the demo project's [AWS Secrets Manager tenant store](https://github.com/gaborage/go-bricks-demo-project/tree/main/internal/modules/shared/secrets) for an implementation.
+See [MULTI_TENANT.md](MULTI_TENANT.md) for detailed architecture and the demo project's [AWS Secrets Manager tenant store](https://github.com/gaborage/go-bricks-demo-project/tree/main/internal/modules/shared/secrets) for an example that covers the database settings.
 
 ---
 
@@ -978,9 +978,9 @@ Explore the [go-bricks-demo-project](https://github.com/gaborage/go-bricks-demo-
 - `internal/modules/payments` – sealed AMQP events and the inbox
 - `internal/modules/activity` – RabbitMQ streams
 - `internal/modules/alerts` – WebSocket routes
-- `internal/modules/webhooks` – keystore secrets and HMAC
+- `internal/modules/webhooks` – RSA signing and verification with keystore keys
 - `internal/modules/partnerportal` and `cmd/tenant-family-demo` – tenant-owned route families
-- `internal/modules/shared/secrets` – tenant store backed by AWS Secrets Manager
+- `internal/modules/shared/secrets` – tenant database settings from AWS Secrets Manager
 
 Its [code tour](https://github.com/gaborage/go-bricks-demo-project/blob/main/wiki/CODE_TOUR.md) says where each capability lives.
 
