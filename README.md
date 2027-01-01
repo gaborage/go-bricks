@@ -85,7 +85,7 @@ runs that step on its own.
 - **WebSocket routes** for native clients, where the framework owns pings, limits, database leases and shutdown ([wiki/websocket.md](wiki/websocket.md))
 - **Production-ready HTTP client** with retries, exponential backoff, W3C trace propagation, and interceptor chains
 - **AMQP messaging** with validate-once, replay-many pattern, auto-scaling consumer concurrency, and panic recovery
-- **RabbitMQ streams consumer** over the native stream protocol with server-side offset commits and single-active-consumer support (single-tenant)
+- **RabbitMQ streams** consumed and published over the native stream protocol, with server-side offset commits and single-active-consumer support (single-tenant, or multi-tenant under `messaging.tenancy: shared`)
 - **Configuration loader** merging defaults, YAML, and environment variables with struct-based injection (`config:` tags)
 - **Multi-database support** for PostgreSQL and Oracle with struct-based column extraction and type-safe query builders
 - **Named databases** for accessing multiple databases (including mixed vendors) in single-tenant mode
@@ -213,12 +213,18 @@ if err != nil {
     return fmt.Errorf("missing api key: %w", err)
 }
 
-// Structured configuration under custom.*
+// Structured configuration under custom.*: one nested struct per key segment
 var custom struct {
-    FeatureFlag bool   `koanf:"feature.flag"`
-    Endpoint    string `koanf:"api.endpoint"`
+    Feature struct {
+        Flag bool `koanf:"flag"` // custom.feature.flag
+    } `koanf:"feature"`
+    API struct {
+        Endpoint string `koanf:"endpoint"` // custom.api.endpoint
+    } `koanf:"api"`
 }
-_ = cfg.Unmarshal("custom", &custom)
+if err := cfg.Unmarshal("custom", &custom); err != nil {
+    return fmt.Errorf("custom config: %w", err)
+}
 ```
 
 ### Config Injection
@@ -254,8 +260,6 @@ DATABASE_HOST=prod-db.company.com          # maps to database.host
 DATABASE_ORACLE_SERVICE_NAME=FREEPDB1      # maps to database.oracle.service.name
 CUSTOM_API_TIMEOUT=30s                     # maps to custom.api.timeout
 ```
-
-See the [config-injection example](https://github.com/gaborage/go-bricks-demo-project/tree/main/config-injection) for advanced patterns.
 
 ---
 
@@ -422,7 +426,7 @@ AMQP/RabbitMQ support with validate-once, replay-many declaration pattern:
 - **Auto-Reconnection**: Exponential backoff for resilient operations
 - **Context Propagation**: Tenant IDs and trace information flow automatically through messaging
 - **Consumer Concurrency**: Auto-scaling workers (`NumCPU * 4`) with configurable overrides and resource safeguards
-- **RabbitMQ Streams**: `messaging/streams` consumes streams over the native protocol (port 5552) — offsets committed server-side only after successful handling, single-active-consumer, single-tenant only ([wiki/streams.md](wiki/streams.md))
+- **RabbitMQ Streams**: `messaging/streams` consumes and publishes streams over the native protocol (port 5552) — offsets committed server-side only after successful handling, single-active-consumer, confirmed publishes; single-tenant or `messaging.tenancy: shared`, never per-tenant ([wiki/streams.md](wiki/streams.md))
 
 ---
 
@@ -497,7 +501,7 @@ query := qb.Select(cols.Cols("ID", "Name")). // []string flattened by Select
 // PostgreSQL: SELECT id, name FROM users WHERE level = $1
 ```
 
-**Benefits:** DRY (define columns once), type-safe (panics on typos), vendor-aware (auto-quotes Oracle reserved words), refactor-friendly, zero overhead after first use. See [CLAUDE.md](CLAUDE.md) for table aliases, INSERT patterns, and advanced examples.
+**Benefits:** DRY (define columns once), type-safe (panics on typos), vendor-aware (auto-quotes Oracle reserved words), refactor-friendly, zero overhead after first use. See [wiki/database.md](wiki/database.md) for table aliases, INSERT patterns, and advanced examples.
 
 ### Database Support
 
@@ -726,9 +730,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, req CreateOrderReq) erro
 }
 ```
 
-The relay job polls for pending events every `pollinterval` (default 5s), publishes them to AMQP with an `x-outbox-event-id` header for deduplication, and a cleanup job removes published events after `retentionperiod` (default 72h). See [CLAUDE.md](CLAUDE.md) for full configuration options.
+The relay job polls for pending events every `pollinterval` (default 5s), publishes them to AMQP with an `x-outbox-event-id` header for deduplication, and a cleanup job removes published events after `retentionperiod` (default 72h). See [wiki/outbox.md](wiki/outbox.md#outbox-defaults) for full configuration options.
 
-**Inbox (consumer side):** the `inbox` package is the outbox's mirror — `deps.Inbox.ProcessOnce(ctx, key, fn)` takes a `messaging.DedupKey` and records it in a ledger atomically with the handler's writes, giving exactly-once processing of the handler's transactional work on top of the broker's at-least-once delivery. Effects outside that DB transaction (HTTP calls, emails, broker publishes) can still repeat on redelivery — keep them idempotent. Register `inbox.NewModule()`; take the key from `meta.DedupKey()` on a metadata-carrying typed consumer, which reads the `x-outbox-event-id` stamp, or build one yourself with `messaging.WireDedupKey(id)`. Deduplication is per service, not per consumer: the ledger is keyed on (tenant, dedup key), so two consumers in one service that receive the same event id (one event fanned out to two queues) collide — only the first runs its handler, and the other is skipped and acknowledged (#1362). For wire keys, compose a per-consumer id with `messaging.WireDedupKey("<consumer>_" + id)`, still within the grammar `[A-Za-z0-9_-]`, at most 128 bytes. Sealed keys have no safe workaround: never rebuild a sealed event's key as a wire key (for example from its `jti`), which reopens the shared-ledger suppression ADR-097 §4 closes. See [CLAUDE.md](CLAUDE.md) and [wiki/outbox.md](wiki/outbox.md#inbox-consumer-side).
+**Inbox (consumer side):** the `inbox` package is the outbox's mirror — `deps.Inbox.ProcessOnce(ctx, key, fn)` takes a `messaging.DedupKey` and records it in a ledger atomically with the handler's writes, giving exactly-once processing of the handler's transactional work on top of the broker's at-least-once delivery. Effects outside that DB transaction (HTTP calls, emails, broker publishes) can still repeat on redelivery — keep them idempotent. Register `inbox.NewModule()`; take the key from `meta.DedupKey()` on a metadata-carrying typed consumer, which reads the `x-outbox-event-id` stamp, or build one yourself with `messaging.WireDedupKey(id)`. Deduplication is per service, not per consumer: the ledger is keyed on (tenant, dedup key), so two consumers in one service that receive the same event id (one event fanned out to two queues) collide — only the first runs its handler, and the other is skipped and acknowledged (#1362). For wire keys, compose a per-consumer id with `messaging.WireDedupKey("<consumer>_" + id)`, still within the grammar `[A-Za-z0-9_-]`, at most 128 bytes. Sealed keys have no safe workaround: never rebuild a sealed event's key as a wire key (for example from its `jti`), which reopens the shared-ledger suppression ADR-097 §4 closes. See [wiki/outbox.md](wiki/outbox.md#inbox-consumer-side).
 
 ---
 
@@ -862,7 +866,7 @@ Modules access tenant resources via `deps.DB(ctx)` and `deps.Messaging(ctx)`; th
 
 Implement `app.TenantStore` to integrate with AWS Secrets Manager, HashiCorp Vault, or custom backends.
 
-See [MULTI_TENANT.md](MULTI_TENANT.md) for detailed architecture and [multitenant-aws example](https://github.com/gaborage/go-bricks-demo-project/tree/main/multitenant-aws) for implementation patterns.
+See [MULTI_TENANT.md](MULTI_TENANT.md) for detailed architecture and the demo project's [AWS Secrets Manager tenant store](https://github.com/gaborage/go-bricks-demo-project/tree/main/internal/modules/shared/secrets) for an example that covers the database settings.
 
 ---
 
@@ -967,13 +971,18 @@ See [MULTI_TENANT.md](MULTI_TENANT.md) for detailed architecture and [multitenan
 
 Explore the [go-bricks-demo-project](https://github.com/gaborage/go-bricks-demo-project) repository:
 
-- `http/handlers` – typed HTTP handler module
-- `http/client` – fluent HTTP client with retries and interceptors
-- `oracle` – Oracle insert with reserved column quoting
-- `config-injection` – custom configuration namespace demo
-- `trace-propagation` – W3C tracing demonstration
-- `openapi-demo` – OpenAPI specification generation
-- `multitenant-aws` – multi-tenant app with AWS Secrets Manager
+- `internal/modules/products` – typed HTTP handlers, repository, outbox and a scheduled job
+- `internal/modules/legacy` – raw response mode for Strangler Fig migrations
+- `internal/modules/analytics` – named databases
+- `internal/modules/tokens` – JOSE-protected routes and the HTTP client
+- `internal/modules/payments` – sealed AMQP events and the inbox
+- `internal/modules/activity` – RabbitMQ streams
+- `internal/modules/alerts` – WebSocket routes
+- `internal/modules/webhooks` – RSA signing and verification with keystore keys
+- `internal/modules/partnerportal` and `cmd/tenant-family-demo` – tenant-owned route families
+- `internal/modules/shared/secrets` – tenant database settings from AWS Secrets Manager
+
+Its [code tour](https://github.com/gaborage/go-bricks-demo-project/blob/main/wiki/CODE_TOUR.md) says where each capability lives.
 
 ### Quick Code Reference
 

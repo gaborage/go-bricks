@@ -762,7 +762,7 @@ use (ADR-041, ADR-087):
 messaging:
   tenancy: per-tenant   # default; or: shared
   broker:
-    url: ${MESSAGING_BROKER_URL}
+    url: ""             # set MESSAGING_BROKER_URL (GoBricks does not expand ${VAR} in YAML)
 ```
 
 - **`per-tenant`** (the default, and the behavior every existing deployment already has): one

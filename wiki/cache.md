@@ -58,7 +58,7 @@ cache:
     port: 6379
     mode: standalone                   # "standalone" (default) or "cluster"
     username: ""                       # Redis ACL user; requires a password when set
-    password: ${CACHE_REDIS_PASSWORD}  # From environment
+    password: ""                       # Set CACHE_REDIS_PASSWORD (GoBricks does not expand ${VAR} in YAML)
     database: 0
     poolsize: 10
     # keyprefix: orders                # key namespace, <prefix>:<key>; a tenant cache's keys are
@@ -645,8 +645,8 @@ cache:
     host: my-cache.serverless.use1.cache.amazonaws.com
     port: 6379
     mode: cluster
-    username: ${CACHE_REDIS_USERNAME}
-    password: ${CACHE_REDIS_PASSWORD}
+    username: ""                      # set CACHE_REDIS_USERNAME
+    password: ""                      # set CACHE_REDIS_PASSWORD
     keyprefix: orders                 # must match the ACL access string's key pattern
     tls:
       enabled: true

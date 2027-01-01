@@ -1,6 +1,6 @@
 # Observability Headers & Authentication
 
-**IMPORTANT:** OTLP headers (API keys, bearer tokens) are declared in YAML under `observability.{trace,metrics,logs}.headers`. GoBricks does **not** auto-derive header names from `OBSERVABILITY_*_HEADERS_*` env vars — the framework needs to know the exact header keys, which can't be reconstructed from env var paths.
+**IMPORTANT:** OTLP headers (API keys, bearer tokens) are declared in YAML under `observability.{trace,metrics,logs}.headers`. An environment variable can also set one, but a hyphenated name such as `api-key` needs a `-` in the variable name, which a shell's `export` refuses ([details](#setting-a-header-from-an-environment-variable)).
 
 **The 12-factor pattern still applies:** declare the header *structure* in YAML; keep the *secret value* out of committed YAML. Hardcoded secrets in committed YAML are forbidden.
 
@@ -58,7 +58,7 @@ The actual secret lives in the deployment environment (Kubernetes Secret, AWS Se
    - `config.production.yaml.tmpl` — Production overrides template (committed; references `${VAR}`); rendered to `config.production.yaml` (gitignored) before startup
    - `config.development.yaml` — Dev settings (committed; references `${VAR}` or default literals for local-only test keys)
 
-3. **Programmatic secret injection** (when a sidecar or secret manager provides the value at process start — e.g., rotating tokens): render the YAML file itself before calling `config.Load()` / `app.Run()`. GoBricks has no `${VAR}` interpolation step and no override hook for `observability.*` values, so the placeholder must already be a literal by the time the file is read.
+3. **Programmatic secret injection** (when a sidecar or secret manager provides the value at process start — e.g., rotating tokens): render the YAML file itself before calling `config.Load()` / `app.Run()`. GoBricks has no `${VAR}` interpolation step, so the placeholder must already be a literal by the time the file is read.
 
    ```go
    // In main.go, before app.Run()
@@ -78,7 +78,7 @@ The actual secret lives in the deployment environment (Kubernetes Secret, AWS Se
    // no ${VAR} placeholder left to resolve.
    ```
 
-   Note: `config.Config` has no `Observability` struct field, and there is no programmatic override for `observability.*` values — the rendered secret must already be present in the file GoBricks loads.
+   Note: `config.Config` has no `Observability` struct field, and there is no programmatic override for `observability.*` values — the secret must already be in the file GoBricks loads, or in an environment variable that reaches its key.
 
 ## Vendor-Specific Header Examples
 
@@ -110,9 +110,17 @@ headers:
 
 The exporters' own `OTEL_EXPORTER_OTLP_HEADERS` (and `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`) still applies, but only to a signal that ends up with no `headers`: metrics and logs inherit `trace.headers` when they set none, so a configured or inherited `headers` map replaces it whole. Unlike the endpoint and insecure variables, which no longer apply ([ADR-137](adr_137_otlp_transport_config_authoritative.md)), it never changes where or how data is sent.
 
-## Why Not Auto-Derive Header Names from Env Vars?
+## Setting a Header from an Environment Variable
 
-A flag like `OBSERVABILITY_TRACE_HEADERS_API_KEY=...` would force the framework to invent header names from env var paths (`API_KEY` → `api-key`? `Api-Key`? `X-API-Key`?). That conflicts with Koanf's nested key handling and forces a lossy convention. Declaring the header *structure* in YAML and rendering *values* from env vars before GoBricks reads the file (via your deployment tooling — see Recommended Approach above) gives you the best of both:
+A variable name is lowercased and each `_` becomes `.`, for `observability.*` as for every other key:
+
+| Variable | Result |
+| --- | --- |
+| `OBSERVABILITY_TRACE_HEADERS_AUTHORIZATION` | sets the header `authorization` |
+| `OBSERVABILITY_TRACE_HEADERS_API-KEY` | sets `api-key`; Docker and Kubernetes accept the `-`, and so does `env 'OBSERVABILITY_TRACE_HEADERS_API-KEY=value' ./app`; a POSIX `export` does not |
+| `OBSERVABILITY_TRACE_HEADERS_API_KEY` | spells `headers.api.key`, a map where a header value belongs, so the observability config fails to decode |
+
+GoBricks never turns `_` into `-`, because it cannot know which header you meant (`api-key`? `x-api-key`?). For a hyphenated name, declaring the header *structure* in YAML and rendering *values* from env vars before GoBricks reads the file (via your deployment tooling — see Recommended Approach above) gives you the best of both:
 
 - ✅ Explicit header names — no automatic `_` → `-` conversion
 - ✅ Secrets never live in YAML or source control (12-factor)

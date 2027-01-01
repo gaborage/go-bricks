@@ -62,7 +62,7 @@ database:
   port: 5432
   database: myapp_db
   username: myapp_user
-  password: ${DATABASE_PASSWORD}  # From environment variable
+  password: ""                    # Set DATABASE_PASSWORD (GoBricks does not expand ${VAR} in YAML)
   timezone: UTC                   # IANA name; default UTC; "-" disables (use DB server default)
 cache:
   enabled: true
@@ -411,7 +411,7 @@ database:
   port: 5432
   database: myapp_db
   username: myapp_user
-  password: ${DATABASE_PASSWORD}          # From env var (secrets stay out of git)
+  password: ""                            # Set DATABASE_PASSWORD (GoBricks does not expand ${VAR} in YAML)
   timezone: UTC                           # Per-session IANA tz (default UTC; "-" disables)
   pool:
     max:
@@ -435,7 +435,7 @@ Alternative — pre-built connection string (useful when a secret manager inject
 ```yaml
 database:
   type: postgresql
-  connectionstring: ${DATABASE_URL}      # e.g. postgres://user:pass@host:5432/dbname?sslmode=require
+  connectionstring: ""                   # Set DATABASE_CONNECTIONSTRING (GoBricks does not expand ${VAR} in YAML), e.g. postgres://user:pass@host:5432/dbname?sslmode=require
   # sslcertmode (the DSN key, else a set PGSSLCERTMODE, empty included) must be disable, allow or require, and
   # disable beside a client certificate is refused: either fails startup with a ConfigError (ADR-062).
   # A non-empty PGSERVICE fails startup too, beside a connectionstring or the typed fields: go-bricks reads no libpq service file.
@@ -2210,7 +2210,7 @@ cache:
     port: 6379
     mode: standalone # "cluster" for a cluster-protocol endpoint (ElastiCache Serverless); then a non-zero database is refused at startup
     # keyprefix: orders # key namespace, <prefix>:<key> (tenant: <prefix>:<tenantID>:<key>); ONE segment, no ":" in the prefix; OMIT to take app.name, "" opts that section out (a tenant's own "" still yields <tenantID>:<key>)
-    password: ${CACHE_REDIS_PASSWORD} # from env
+    password: "" # set CACHE_REDIS_PASSWORD (GoBricks does not expand ${VAR} in YAML)
     database: 0
     poolsize: 10
     tls:
@@ -3279,7 +3279,7 @@ messaging:
     reinitdelay: 2s                       # Delay after a channel that failed to open
     resenddelay: 5s                       # Delay before retrying a failed publish
     connectiontimeout: 30s                # Per-publish broker ACK/NACK confirmation wait
-    readytimeout: 5s                      # Bounded pre-flight wait for a cold/reconnecting client to become ready before a publish begins
+    readytimeout: 5s                      # Bounds each wait a publish makes for a client that is not ready: before the first attempt, and in any attempt that finds it between channels
     maxpublishattempts: 5                 # Bounded publish retries before ErrPublishRetriesExhausted
   publishtimeout: 40s                     # OPTIONAL aggregate bound on one whole publish (pre-flight + retry loop), under any tighter caller deadline; unset = unbounded. Must be >= readytimeout + connectiontimeout; a value below maxpublishattempts x connectiontimeout lowers the effective retry count on purpose
   publisher:
@@ -4631,11 +4631,13 @@ keystore:
       private: { file: certs/our-signing.key.der }   # PKCS8 with PKCS1 fallback
     # Peer's signing public key — we VERIFY inbound JWS signatures with this
     partner-verify:
-      public:  { value: ${PARTNER_VERIFY_PUB_B64} } # base64-encoded DER (EKS-friendly)
+      public:  { value: "${PARTNER_VERIFY_PUB_B64}" } # base64-encoded DER
     # Peer's encryption public key — we ENCRYPT outbound JWE to this
     partner-encrypt:
-      public:  { value: ${PARTNER_ENCRYPT_PUB_B64} }
+      public:  { value: "${PARTNER_ENCRYPT_PUB_B64}" }
 ```
+
+GoBricks does not expand `${...}`: render both placeholders before startup, or set `KEYSTORE_KEYS_PARTNER-VERIFY_PUBLIC_VALUE` and `KEYSTORE_KEYS_PARTNER-ENCRYPT_PUBLIC_VALUE`. Docker and Kubernetes accept the `-` in those names; a shell's `export` does not, but `env 'NAME=value' ./app` does.
 
 Wire it in `main.go` — the keystore module **must** be registered before any module declaring jose-tagged routes; the framework wires `deps.KeyStore` + `deps.Logger` + `deps.Tracer` + `deps.MeterProvider` into the JOSE middleware automatically:
 
@@ -4956,12 +4958,16 @@ multitenant:
       database:
         type: postgresql
         host: acme-db.example.com
-        name: acme_production
+        port: 5432
+        database: acme_production
+        username: acme_user
     globex:
       database:
         type: postgresql
         host: globex-db.example.com
-        name: globex_production
+        port: 5432
+        database: globex_production
+        username: globex_user
 ```
 
 **Subdomain (for `<tenant>.<root>` deployments):**
@@ -5094,7 +5100,7 @@ func (h *Handler) GetUser(req GetUserReq, ctx server.HandlerContext) (server.Res
         return server.Result[User]{}, server.NewInternalServerError(err.Error())
     }
 
-    return server.NewResult(http.StatusOK, user), nil
+    return server.NewResult(http.StatusOK, *user), nil
 }
 
 type GetUserReq struct {
@@ -5158,6 +5164,7 @@ type User struct {
 import (
     "context"
     "errors"
+    "fmt"
 
     "github.com/gaborage/go-bricks/database"
     dbtypes "github.com/gaborage/go-bricks/database/types"
@@ -5233,7 +5240,7 @@ func (s *UserService) Create(ctx context.Context, email, name string) (*User, er
     return &User{ID: id, TenantID: tenantID, Email: email, Name: name}, err
 }
 
-func (s *UserService) List(ctx context.Context, status string) ([]User, error) {
+func (s *UserService) List(ctx context.Context, name string) ([]User, error) {
     // Validate tenant context
     tenantID, ok := multitenant.GetTenant(ctx)
     if !ok {
@@ -5255,7 +5262,7 @@ func (s *UserService) List(ctx context.Context, status string) ([]User, error) {
         From("users").
         Where(f.And(
             f.Eq(cols.Col("TenantID"), tenantID),  // Always filter by tenant
-            f.Eq(cols.Col("Status"), status),       // Business filter
+            f.Eq(cols.Col("Name"), name),          // Business filter
         )).
         ToSQL()
     if err != nil {
@@ -5286,18 +5293,23 @@ func (s *UserService) List(ctx context.Context, status string) ([]User, error) {
 **4. Configuration (Single shared database):**
 
 ```yaml
-# Shared database for ALL tenants (no per-tenant database config)
-database:
-  type: postgresql
-  host: shared-db.example.com
-  database: app_production  # Single database
-
+# deps.DB(ctx) resolves the tenant's own entry and never falls back to the root
+# database: block, so every tenant needs an entry; a YAML anchor repeats one
 multitenant:
   enabled: true
   resolver:
     type: header
     header: X-Tenant-ID
-  # No tenants.*.database section needed - uses shared database above
+  tenants:
+    acme:
+      database: &shared
+        type: postgresql
+        host: shared-db.example.com
+        port: 5432
+        database: app_production  # Single database
+        username: app_user
+    globex:
+      database: *shared
 ```
 
 **5. Helper function to reduce boilerplate:**
@@ -5848,7 +5860,7 @@ The framework attaches `service.name`, `service.version`, and `deployment.enviro
 
 ### Secrets Hygiene
 
-Never hardcode OTLP auth headers in committed YAML. The framework declares header *structure* in YAML, but GoBricks has **no `${VAR}` interpolation** inside YAML values — a literal `${NEW_RELIC_API_KEY}` string would be sent as-is. Env vars can't carry the value either: header names like `api-key` contain dashes that the `OBSERVABILITY_*` env-to-key mapping cannot express.
+Never hardcode OTLP auth headers in committed YAML. The framework declares header *structure* in YAML, but GoBricks has **no `${VAR}` interpolation** inside YAML values — a literal `${NEW_RELIC_API_KEY}` string would be sent as-is. An env var can carry the value of a one-word header (`OBSERVABILITY_TRACE_HEADERS_AUTHORIZATION` sets `authorization`), but a POSIX shell cannot export one for a hyphenated name like `api-key`.
 
 ```yaml
 # config.production.yaml.tmpl — committed template; render to
@@ -5859,7 +5871,7 @@ observability:
       api-key: ${NEW_RELIC_API_KEY}
 ```
 
-There is no override hook for `observability.*` — `config.Config` has no observability section — so the placeholder must already be a literal when `config.Load()` runs. Render it before startup either programmatically in your own `main()` (fetch the secret, render the template, write the file — see "Programmatic secret injection" in wiki/observability_headers_auth.md) or with an infra-level step: `envsubst`, a Vault Agent template, Helm/Kustomize, or an init container.
+There is no programmatic override for `observability.*` — `config.Config` has no observability section — so the placeholder must already be a literal when `config.Load()` runs. Render it before startup either programmatically in your own `main()` (fetch the secret, render the template, write the file — see "Programmatic secret injection" in wiki/observability_headers_auth.md) or with an infra-level step: `envsubst`, a Vault Agent template, Helm/Kustomize, or an init container.
 
 ## Structured Logging with Custom Fields
 

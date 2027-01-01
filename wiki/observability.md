@@ -565,7 +565,7 @@ See [llms.txt](../llms.txt) Custom Metrics section for complete code examples in
 
 ## Observability Headers & Authentication
 
-The OTLP exporter reads headers from `observability.trace.headers` (and the equivalent `metrics.headers` / `logs.headers`) in YAML — there is no built-in support for separate `OBSERVABILITY_*_HEADERS_*` env vars. **The header structure goes in YAML; the secret value is rendered into the runtime file before startup** — GoBricks has no `${VAR}` interpolation inside YAML values, so an un-rendered placeholder would be sent to the vendor as-is. Hardcoding API keys or bearer tokens directly in committed YAML is forbidden.
+The OTLP exporter reads headers from `observability.trace.headers` (and the equivalent `metrics.headers` / `logs.headers`) in YAML. An environment variable can set a header too: `OBSERVABILITY_TRACE_HEADERS_AUTHORIZATION` sets `authorization`, but a hyphenated name such as `api-key` needs a `-` in the variable name, which a shell's `export` refuses ([why](observability_headers_auth.md#setting-a-header-from-an-environment-variable)). **Otherwise, the header structure goes in YAML; the secret value is rendered into the runtime file before startup** — GoBricks has no `${VAR}` interpolation inside YAML values, so an un-rendered placeholder would be sent to the vendor as-is. Hardcoding API keys or bearer tokens directly in committed YAML is forbidden.
 
 ```yaml
 # config.production.yaml.tmpl — committed template; rendered to config.production.yaml (gitignored) before startup
