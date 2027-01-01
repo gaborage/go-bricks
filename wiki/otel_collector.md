@@ -61,7 +61,7 @@ One collector per node, shared by all pods on that node:
 # GoBricks config (points to node-local collector)
 observability:
   trace:
-    endpoint: ${NODE_IP}:4317  # DaemonSet collector on host network
+    endpoint: ${NODE_IP}:4317  # DaemonSet collector on host network; render before startup, or set OBSERVABILITY_TRACE_ENDPOINT
     protocol: grpc
 ```
 

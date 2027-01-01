@@ -96,4 +96,4 @@ This architecture enables scalable multi-tenant applications while maintaining s
 
 ## Examples
 
-See the [multitenant-aws example](https://github.com/gaborage/go-bricks-demo-project/tree/main/multitenant-aws) for a complete implementation with AWS Secrets Manager integration.
+See the demo project's [AWS Secrets Manager tenant store](https://github.com/gaborage/go-bricks-demo-project/tree/main/internal/modules/shared/secrets) for a tenant store that reads each tenant's settings from AWS.

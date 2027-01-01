@@ -44,9 +44,9 @@ keystore:
       public:  { file: certs/our-signing.pub.der }
       private: { file: certs/our-signing.key.der }
     visa-vts-encrypt:
-      public:  { value: ${VISA_VTS_ENCRYPT_PUB_B64} }
+      public:  { value: "${VISA_VTS_ENCRYPT_PUB_B64}" }  # rendered before startup; GoBricks expands no ${VAR}
     visa-vts-verify:
-      public:  { value: ${VISA_VTS_VERIFY_PUB_B64} }
+      public:  { value: "${VISA_VTS_VERIFY_PUB_B64}" }
 ```
 
 ```go

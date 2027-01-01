@@ -82,6 +82,10 @@ func TestUserService_GetUser(t *testing.T) {
 }
 ```
 
+`ExpectQuery` and `ExpectExec`, on `MockDatabase` and `MockTx` alike, match the exact SQL text and
+exactly one bound argument. For any other number of arguments, call `On` with one
+`mock.Anything` (from `github.com/stretchr/testify/mock`) per argument, after the context and the SQL.
+
 ### Using Database Fixtures
 
 ```go
@@ -118,7 +122,8 @@ func TestUserService_CreateUser(t *testing.T) {
 
     // Expect operations within transaction
     result := fixtures.NewMockResult(1, 1) // lastInsertId=1, rowsAffected=1
-    mockTx.ExpectExec("INSERT INTO users", result, nil)
+    const insert = "INSERT INTO users (name, email) VALUES ($1, $2)"
+    mockTx.On("Exec", mock.Anything, insert, mock.Anything, mock.Anything).Return(result, nil)
 
     service := NewUserService(mockDB)
     user, err := service.CreateUser(context.Background(), "John", "john@example.com")
@@ -129,6 +134,9 @@ func TestUserService_CreateUser(t *testing.T) {
     mockTx.AssertExpectations(t)
 }
 ```
+
+`NewSuccessfulTransaction` expects `Commit` alone. If the service defers `tx.Rollback(ctx)`, add
+`mockTx.ExpectRollback(sql.ErrTxDone)`, or the unexpected call panics.
 
 ### Database-Specific Testing
 
@@ -462,8 +470,10 @@ mock.ExpectQuery("SELECT").WillReturnRows(rows)
 ```go
 mockDB := &mocks.MockDatabase{}
 rows := fixtures.NewMockRows([]string{"id", "name"}, [][]any{{1, "John"}})
-mockDB.ExpectQuery("SELECT", rows, nil)
+mockDB.ExpectQuery("SELECT id, name FROM users WHERE id = $1", rows, nil)
 ```
+
+sqlmock treats the query as a regular expression. `ExpectQuery` compares the whole text and expects one bound argument.
 
 ### Updating Test Dependencies
 
@@ -490,7 +500,7 @@ import (
 
 For more comprehensive examples, see the [go-bricks-demo-project](https://github.com/gaborage/go-bricks-demo-project) repository which contains:
 
-- Complete module testing examples in the testing directory
+- Complete module testing examples, in `*_test.go` files beside the code under `internal/modules/` and `cmd/`
 - Integration test patterns
 - HTTP handler testing
 - Message handler testing
@@ -511,7 +521,7 @@ For more comprehensive examples, see the [go-bricks-demo-project](https://github
 
 ### Getting Help
 
-- Check the examples in the [go-bricks-demo-project](https://github.com/gaborage/go-bricks-demo-project) testing directory
+- Check the `*_test.go` files in the [go-bricks-demo-project](https://github.com/gaborage/go-bricks-demo-project)
 - Review this documentation
 - Look at existing tests in the framework for patterns
 - Open an issue in the go-bricks repository for framework-specific questions

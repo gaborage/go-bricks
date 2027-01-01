@@ -25,6 +25,7 @@ database:                # Default database (unchanged - backward compatible)
   host: primary.db.example.com
   port: 5432
   database: main_db
+  username: app_user
 
 databases:               # Named databases — supports mixed vendors
   legacy:
@@ -35,12 +36,13 @@ databases:               # Named databases — supports mixed vendors
       service:
         name: LEGACYDB
     username: legacy_user
-    password: ${LEGACY_DATABASE_PASSWORD}
+    password: ""         # Set DATABASES_LEGACY_PASSWORD (GoBricks does not expand ${VAR} in YAML)
   analytics:
     type: postgresql
     host: analytics.db.example.com
     port: 5432
     database: analytics_db
+    username: app_user
 ```
 
 **Naming rule (enforced at startup).** A key under `databases` must match `^[a-z0-9-]+$` —
