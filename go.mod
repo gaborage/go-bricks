@@ -33,7 +33,7 @@ require (
 	// See gaborage/go-bricks#1014.
 	github.com/rabbitmq/rabbitmq-stream-go-client v1.10.1
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/rs/zerolog v1.35.1
+	github.com/rs/zerolog v1.36.0
 	github.com/sijms/go-ora/v2 v2.9.0
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
