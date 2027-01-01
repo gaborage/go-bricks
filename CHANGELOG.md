@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.78.0](https://github.com/gaborage/go-bricks/compare/v0.77.0...v0.78.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **testing:** remove test helpers nothing uses ([#2672](https://github.com/gaborage/go-bricks/issues/2672))
+* **config:** honor query.slow.enabled and retire two keys nothing read ([#2671](https://github.com/gaborage/go-bricks/issues/2671))
+* **server:** read the jose tag inside a Result payload ([#2663](https://github.com/gaborage/go-bricks/issues/2663))
+
+### Fixed
+
+* **cache:** bracket IPv6 hosts in Redis and quiesce addresses ([#2666](https://github.com/gaborage/go-bricks/issues/2666)) ([dbd64d5](https://github.com/gaborage/go-bricks/commit/dbd64d54b52a5d9fbf939aa073d6297863c71706))
+* **config:** honor query.slow.enabled and retire two keys nothing read ([#2671](https://github.com/gaborage/go-bricks/issues/2671)) ([ca26fb2](https://github.com/gaborage/go-bricks/commit/ca26fb234363ba866ea931765866e183db0644cf))
+* **deps:** update aws-sdk-go-v2 monorepo ([#2625](https://github.com/gaborage/go-bricks/issues/2625)) ([c1dbc82](https://github.com/gaborage/go-bricks/commit/c1dbc82b5cab293e5de5754a57dd4dfb453d6ca6))
+* **deps:** update aws-sdk-go-v2 monorepo ([#2667](https://github.com/gaborage/go-bricks/issues/2667)) ([15a4f66](https://github.com/gaborage/go-bricks/commit/15a4f66b052390a18f34d35383dfe716863091d2))
+* **messaging:** wait for the next channel before a publish retry ([#2662](https://github.com/gaborage/go-bricks/issues/2662)) ([3e97325](https://github.com/gaborage/go-bricks/commit/3e97325c8fbccd41554818ebaf0a2c479e2c90cc))
+* **migration:** write role passwords with a backslash as E'' constants ([#2668](https://github.com/gaborage/go-bricks/issues/2668)) ([97394b0](https://github.com/gaborage/go-bricks/commit/97394b0a6a320066aedbab918057bf15475717cf))
+* **server:** read the jose tag inside a Result payload ([#2663](https://github.com/gaborage/go-bricks/issues/2663)) ([df8f0ca](https://github.com/gaborage/go-bricks/commit/df8f0cac8ce19807b5bdbe63af45e26e5fd561ea))
+
+
+### Changed
+
+* **testing:** remove test helpers nothing uses ([#2672](https://github.com/gaborage/go-bricks/issues/2672)) ([095b999](https://github.com/gaborage/go-bricks/commit/095b9996b22c40501ea63b7f0b86fdcb8c1bd7f7))
+
 ## [0.77.0](https://github.com/gaborage/go-bricks/compare/v0.76.0...v0.77.0) (2026-12-29)
 
 
