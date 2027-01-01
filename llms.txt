@@ -5164,6 +5164,7 @@ type User struct {
 import (
     "context"
     "errors"
+    "fmt"
 
     "github.com/gaborage/go-bricks/database"
     dbtypes "github.com/gaborage/go-bricks/database/types"
@@ -5239,7 +5240,7 @@ func (s *UserService) Create(ctx context.Context, email, name string) (*User, er
     return &User{ID: id, TenantID: tenantID, Email: email, Name: name}, err
 }
 
-func (s *UserService) List(ctx context.Context, status string) ([]User, error) {
+func (s *UserService) List(ctx context.Context, name string) ([]User, error) {
     // Validate tenant context
     tenantID, ok := multitenant.GetTenant(ctx)
     if !ok {
@@ -5261,7 +5262,7 @@ func (s *UserService) List(ctx context.Context, status string) ([]User, error) {
         From("users").
         Where(f.And(
             f.Eq(cols.Col("TenantID"), tenantID),  // Always filter by tenant
-            f.Eq(cols.Col("Status"), status),       // Business filter
+            f.Eq(cols.Col("Name"), name),          // Business filter
         )).
         ToSQL()
     if err != nil {
